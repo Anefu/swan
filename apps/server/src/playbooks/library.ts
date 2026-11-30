@@ -259,6 +259,15 @@ export class PlaybookLibrary extends TypedEmitter<{ changed: [string] }> {
     this.emit("changed", personaId);
   }
 
+  /** The persona was deleted: its own playbooks and their approvals go too (a repo's stay in the repo). */
+  async removePersona(personaId: string) {
+    await fs.rm(path.dirname(personaPlaybookDir(personaId)), { recursive: true, force: true });
+    const approved = await this.loadApproved();
+    for (const k of Object.keys(approved)) if (k.startsWith(`${personaId}/`)) delete approved[k];
+    await this.saveApproved();
+    this.emit("changed", personaId);
+  }
+
   /** Only for tests and first-run seeding: the version on disk is approved as it is. */
   async trustOnDisk(personaId: string, name: string) {
     const f = await this.found(personaId, name);

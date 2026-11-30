@@ -1063,9 +1063,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       openRunDialog: (dialog) => dispatch({ type: "run.dialog", dialog }),
       startRun: async (personaId, name, inputs) => {
         try {
-          const s = stateRef.current;
-          const sid = s.runPage ? undefined : s.conversations[personaId];
-          const r = await api.runPlaybook(personaId, name, inputs, sid);
+          // Started by hand: it reports on its page and by notification, not into the open conversation.
+          const r = await api.runPlaybook(personaId, name, inputs);
           dispatch({ type: "run.upsert", run: r });
           dispatch({ type: "run.page", id: r.id });
           return true;

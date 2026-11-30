@@ -2964,10 +2964,10 @@ export class SessionManager {
     return this.sessions.get(id);
   }
 
-  /** Conversations; sessions that host a run are shown on the run's page instead. */
-  list(personaId?: string) {
+  /** Conversations; sessions that host a run are shown on the run's page instead (withRuns: those too). */
+  list(personaId?: string, withRuns = false) {
     return [...this.sessions.values()]
-      .filter((s) => (!personaId || s.personaId === personaId) && !s.summary.runId)
+      .filter((s) => (!personaId || s.personaId === personaId) && (withRuns || !s.summary.runId))
       .map((s) => s.summary)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }

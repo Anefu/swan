@@ -96,6 +96,16 @@ describe("the playbook library", () => {
     await expect(lib.save("p", "ship", `export const meta = { name: "ship" };`)).rejects.toThrow(/project repo/);
   });
 
+  it("forgets a deleted persona's playbooks", async () => {
+    const lib = new PlaybookLibrary(personas());
+    await lib.save("p", "gone", `export const meta = { name: "gone" };`);
+    await lib.removePersona("p");
+    expect(await lib.list("p")).toEqual([]);
+    await fs.mkdir(personaPlaybookDir("p"), { recursive: true });
+    await fs.writeFile(path.join(personaPlaybookDir("p"), "gone.ts"), `export const meta = { name: "gone" };`);
+    expect((await lib.list("p"))[0]!.trust).toBe("changed"); // a file put back later isn't approved
+  });
+
   it("refuses a pinned version whose file was changed", async () => {
     const lib = new PlaybookLibrary(personas());
     const s = await lib.save("p", "pin", `export const meta = { name: "pin" };`);

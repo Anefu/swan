@@ -244,7 +244,10 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   // What belongs to the persona goes with it (its conversation stops first); its folders are the user's.
   app.delete("/api/personas/:id", async (req: P) => {
     persona(req.params.id);
-    for (const s of d.sessions.list(req.params.id)) await d.sessions.remove(s.id, true);
+    // Its runs stop first; their sessions go with the conversations, and its playbooks with the file.
+    d.runs.stopAll(req.params.id);
+    for (const s of d.sessions.list(req.params.id, true)) await d.sessions.remove(s.id, true);
+    await d.playbooks.removePersona(req.params.id);
     await d.memory.removePersona(req.params.id);
     await d.tracker.removePersona(req.params.id);
     await d.personas.remove(req.params.id);
