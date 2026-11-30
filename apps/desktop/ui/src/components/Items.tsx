@@ -8,6 +8,7 @@ import {
   decisionForKey,
   describeTool,
   mountFor,
+  runningVerb,
   str,
   summarizeTools,
   TOOL_STATUS_TEXT,
@@ -424,20 +425,24 @@ export const ToolLine = memo(function ToolLine({
   if (d.result) meta.push(d.result);
   if (item.durationMs !== undefined && !isAsk && !AGENT_CONTROL_TOOLS.has(item.name)) meta.push(fmtDuration(item.durationMs));
   const showPrompt = pending && (promptOpen || open);
+  // A decision card is its own headline: the line above it would say the same.
+  const cardOnly = pending && promptOpen && !open;
   return (
     <div className={cls("line-item", pending && "is-pending")} id={`item-${item.id}`}>
-      <button type="button" className="line" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <ToolGlyph item={item} />
-        <span className="line-verb">{d.verb}</span>
-        {d.target && !(isQuestion && showPrompt) && <span className={cls("line-target", !d.prose && "mono")}>{d.target}</span>}
-        {meta.length > 0 && <span className="line-meta">· {meta.join(" · ")}</span>}
-        {status && item.status !== "running" && (
-          <span className={cls("line-status", pending ? "tone-attention" : item.status === "interrupted" ? "tone-muted" : "tone-error")}>
-            {status}
-          </span>
-        )}
-        <IconChevronRight className="chev" size={14} />
-      </button>
+      {!cardOnly && (
+        <button type="button" className="line" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ToolGlyph item={item} />
+          <span className="line-verb">{item.status === "running" ? runningVerb(d.verb) : d.verb}</span>
+          {d.target && !(isQuestion && showPrompt) && <span className={cls("line-target", !d.prose && "mono")}>{d.target}</span>}
+          {meta.length > 0 && <span className="line-meta">· {meta.join(" · ")}</span>}
+          {status && item.status !== "running" && (
+            <span className={cls("line-status", pending ? "tone-attention" : item.status === "interrupted" ? "tone-muted" : "tone-error")}>
+              {status}
+            </span>
+          )}
+          <IconChevronRight className="chev" size={14} />
+        </button>
+      )}
       {open && !isAsk && (
         <div className="line-detail">
           <ToolInput item={item} />

@@ -269,6 +269,21 @@ const PROGRESSIVE: Record<string, string> = {
  * "Read 3 files, ran 2 commands" for a run of consecutive tool calls; with `live`, a kind with a call
  * still running reads "reading 3 files".
  */
+// "Ran" -> "Running": a line's verb while its call is still at work.
+const RUNNING_VERB: Record<string, string> = {
+  Ran: "Running",
+  Read: "Reading",
+  Searched: "Searching",
+  Edited: "Editing",
+  Wrote: "Writing",
+  Called: "Calling",
+  "Loaded skill": "Loading skill",
+  "Replied to": "Replying to",
+  Stopped: "Stopping",
+  "Checked agents": "Checking agents",
+};
+export const runningVerb = (verb: string) => RUNNING_VERB[verb] ?? verb;
+
 export function summarizeTools(items: ToolItem[], live = false): string {
   const counts = new Map<string, number>();
   const runningKinds = new Set<string>();

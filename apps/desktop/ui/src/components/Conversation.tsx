@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChatItem, QueuedMessage as QueuedMessageT, SessionSummary } from "@ph/shared";
-import { agentLive, describeTool, type ToolItem } from "../receipts";
+import { agentLive, describeTool, runningVerb, type ToolItem } from "../receipts";
 import { conversationSession, useSelectedPersona, useStore } from "../store";
 import { sessionStatusLine, unreadyCredentials } from "../status";
 import { cls, useNow } from "../util";
@@ -27,18 +27,6 @@ import { Spinner } from "./ui";
 /** Remembered scroll offsets per persona. */
 const scrollMemory = new Map<string, { top: number; atBottom: boolean }>();
 
-const PROGRESSIVE: Record<string, string> = {
-  Ran: "Running",
-  Read: "Reading",
-  Searched: "Searching",
-  Edited: "Editing",
-  Wrote: "Writing",
-  Called: "Calling",
-  "Loaded skill": "Loading skill",
-  "Replied to": "Replying to",
-  Stopped: "Stopping",
-  "Checked agents": "Checking agents",
-};
 
 const FINISHED = new Set(["done", "error", "denied", "interrupted"]);
 
@@ -337,7 +325,8 @@ function renderItems(all: ChatItem[], sid: string, persona: Parameters<typeof To
       const settled = (t: ToolItem) =>
         FINISHED.has(t.status) && !(t.name === "agent" && agentLive(t)) && !(childrenOf.get(t.id) ?? []).some((c) => !FINISHED.has(c.status));
       // Calls fold into one live line as they run and finish; decisions and agents at work keep their own lines.
-      const groupable = (t: ToolItem) => settled(t) || (t.status === "running" && t.name !== "agent");
+      // An answered question stays in view: it is part of the conversation.
+      const groupable = (t: ToolItem) => t.name !== "ask_user" && (settled(t) || (t.status === "running" && t.name !== "agent"));
       const grouped = run.filter(groupable);
       const rest = grouped.length >= 2 ? run.filter((t) => !groupable(t)) : run;
       if (grouped.length >= 2) out.push(<ToolGroup key={`g-${grouped[0].id}`} items={grouped} sessionId={sid} persona={persona} childrenOf={childrenOf} />);
@@ -407,8 +396,11 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
       !background.has(it.id) &&
       !(it.parentId && background.has(it.parentId))
     ) {
-      const d = describeTool(it, names);
-      text = `${PROGRESSIVE[d.verb] ?? "Running"} ${d.target}`.trim();
+      // A call of the conversation's own shows on its line above; one inside a sub-agent is folded away.
+      if (it.parentId) {
+        const d = describeTool(it, names);
+        text = `${runningVerb(d.verb) === d.verb ? "Running" : runningVerb(d.verb)} ${d.target}`.trim();
+      }
       break;
     }
     if (it.kind === "user") break;
