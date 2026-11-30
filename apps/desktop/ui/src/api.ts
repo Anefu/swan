@@ -248,7 +248,8 @@ export const api = {
   undoChanges: (id: string, files: { path: string; hash: string }[], scope: ChangesScope, hunk?: number) =>
     request<UndoResult>("POST", `/api/sessions/${enc(id)}/changes/undo`, { files, scope, ...(hunk !== undefined ? { hunk } : {}) }),
   rewindInfo: (id: string, itemId: string) => request<RewindInfo>("GET", `/api/sessions/${enc(id)}/rewind/${enc(itemId)}`),
-  rewind: (id: string, itemId: string, mode: RewindMode) => request<RewindResult>("POST", `/api/sessions/${enc(id)}/rewind`, { itemId, mode }),
+  rewind: (id: string, itemId: string, mode: RewindMode, overwriteEdits = false) =>
+    request<RewindResult>("POST", `/api/sessions/${enc(id)}/rewind`, { itemId, mode, ...(overwriteEdits ? { overwriteEdits: true } : {}) }),
   mentions: (personaId: string, q: string, sessionId?: string) =>
     request<MentionCandidate[]>("GET", `/api/personas/${enc(personaId)}/mentions?q=${encodeURIComponent(q)}${sessionId ? `&session=${enc(sessionId)}` : ""}`),
   shadowedRules: (personaId: string, rules: string[]) => request<ShadowedRule[]>("POST", `/api/personas/${enc(personaId)}/permissions/shadowed`, { rules }),

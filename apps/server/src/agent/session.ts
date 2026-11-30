@@ -1318,9 +1318,12 @@ export class Session {
     const i = this.userIndex(itemId);
     const [first, ...later] = this.userIdsFrom(i);
     const after = this.deps.snapshots ? await this.deps.snapshots.after(this.id, first!, later) : { files: 0, commands: 0, lost: 0 };
+    const cps = this.deps.snapshots ? await this.deps.snapshots.checkpoints(this.id) : [];
+    const from = cps.find((c) => [first!, ...later].includes(c.id));
+    const edited = from && this.deps.snapshots ? this.shownPaths(await this.deps.snapshots.editedSince(this.id, from.id)) : [];
     // Commands from before file history existed are counted from the transcript.
     const commands = Math.max(after.commands, this.items.slice(i).filter((it) => it.kind === "tool_call" && it.name === "bash" && it.status !== "denied").length);
-    return { itemId, files: after.files, commands, lost: after.lost, canRewindConversation: !!this.marks[itemId] };
+    return { itemId, files: after.files, commands, lost: after.lost, edited, canRewindConversation: !!this.marks[itemId] };
   }
 
   /** Waits for a running turn to end after an interrupt. */
@@ -1335,7 +1338,17 @@ export class Session {
    * Back to before a user message: its files as they were (from the copies), the conversation as if
    * it was never sent, or both. The message's text comes back to be edited and sent again.
    */
-  async rewind(itemId: string, mode: RewindMode): Promise<RewindResult> {
+  /** Paths on this machine as the agent sees them (through the persona's folders). */
+  private shownPaths(ps: string[]) {
+    const folders = this.deps.personas.get(this.personaId)?.folders ?? [];
+    return ps.map((p) => folders.reduce((acc, f) => (p.startsWith(f.hostPath + path.sep) ? path.posix.join(f.mountPath, path.relative(f.hostPath, p).split(path.sep).join("/")) : acc), p));
+  }
+
+  /**
+   * `overwriteEdits`: also put back files someone changed after the agent's last turn left them.
+   * Without it (the default) those files keep their current content and are named in `kept`.
+   */
+  async rewind(itemId: string, mode: RewindMode, overwriteEdits = false): Promise<RewindResult> {
     const i = this.userIndex(itemId);
     const msg = this.items[i] as Extract<ChatItem, { kind: "user" }>;
     if (mode !== "files" && !this.marks[itemId]) throw new Error("This message is from before Swan could rewind conversations. Fork the conversation or rewind files only.");
@@ -1344,11 +1357,15 @@ export class Session {
     const ids = this.userIdsFrom(i);
     let restored: string[] = [];
     let lost: string[] = [];
+    let kept: string[] = [];
     const snaps = this.deps.snapshots;
     if (snaps && mode !== "conversation") {
       const cps = await snaps.checkpoints(this.id);
       const first = cps.find((c) => ids.includes(c.id));
-      if (first) ({ restored, lost } = await snaps.restore(this.id, first.id));
+      if (first) {
+        const skip = new Set(overwriteEdits ? [] : await snaps.editedSince(this.id, first.id));
+        ({ restored, lost, skipped: kept } = await snaps.restore(this.id, first.id, skip));
+      }
     }
     if (mode !== "files") {
       this.truncateBefore(i);
@@ -1357,9 +1374,14 @@ export class Session {
     }
     if (restored.length || lost.length) this.deps.broadcast({ type: "changes.updated", sessionId: this.id });
     await this.persist();
-    const folders = this.deps.personas.get(this.personaId)?.folders ?? [];
-    const shown = (ps: string[]) => ps.map((p) => folders.reduce((acc, f) => (p.startsWith(f.hostPath + path.sep) ? path.posix.join(f.mountPath, path.relative(f.hostPath, p).split(path.sep).join("/")) : acc), p));
-    return { text: msg.text, ...(msg.attachments?.length ? { attachments: msg.attachments } : {}), ...(msg.mentions?.length ? { mentions: msg.mentions } : {}), restored: shown(restored), lost: shown(lost) };
+    return {
+      text: msg.text,
+      ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
+      ...(msg.mentions?.length ? { mentions: msg.mentions } : {}),
+      restored: this.shownPaths(restored),
+      lost: this.shownPaths(lost),
+      ...(kept.length ? { kept: this.shownPaths(kept) } : {}),
+    };
   }
 
   /** The transcript and the model context as they were before items[index], a user message with a mark. */

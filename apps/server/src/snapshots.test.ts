@@ -173,6 +173,43 @@ describe("file history", () => {
     expect(await fs.readFile(file, "utf8")).toBe("v1\n");
   });
 
+  it("keeps files edited after the agent's last turn unless told to overwrite them", async () => {
+    const { work, store, sid } = await setup();
+    const mine = path.join(work, "mine.txt");
+    const theirs = path.join(work, "theirs.txt");
+    await fs.writeFile(mine, "v1\n");
+    await fs.writeFile(theirs, "v1\n");
+    await store.beforeWrite(sid, "m1", mine);
+    await store.beforeWrite(sid, "m1", theirs);
+    await fs.writeFile(mine, "agent\n");
+    await fs.writeFile(theirs, "agent\n");
+    await store.endTurn(sid); // the agent left both as "agent"
+    await fs.writeFile(mine, "my edit\n"); // the user changes one afterwards
+
+    expect(await store.editedSince(sid, "m1")).toEqual([mine]);
+    const r = await store.restore(sid, "m1", new Set(await store.editedSince(sid, "m1")));
+    expect(r).toMatchObject({ restored: [theirs], skipped: [mine] });
+    expect(await fs.readFile(mine, "utf8")).toBe("my edit\n");
+    expect(await fs.readFile(theirs, "utf8")).toBe("v1\n");
+
+    // Told to overwrite: the edit goes too, and a restored file is not "edited" afterwards.
+    await store.restore(sid, "m1");
+    expect(await fs.readFile(mine, "utf8")).toBe("v1\n");
+    expect(await store.editedSince(sid, "m1")).toEqual([]);
+  });
+
+  it("doesn't report a file as edited when it has no note or is already as it was", async () => {
+    const { work, store, sid } = await setup();
+    const f = path.join(work, "f.txt");
+    await fs.writeFile(f, "v1\n");
+    await store.beforeWrite(sid, "m1", f);
+    await fs.writeFile(f, "agent\n");
+    expect(await store.editedSince(sid, "m1")).toEqual([]); // no turn ended yet: no note
+    await store.endTurn(sid);
+    await fs.writeFile(f, "v1\n"); // the user put it back by hand
+    expect(await store.editedSince(sid, "m1")).toEqual([]);
+  });
+
   it("copies the kept checkpoints into a fork, and removes everything with the conversation", async () => {
     const { work, store, sid, dir } = await setup();
     const file = path.join(work, "d.txt");

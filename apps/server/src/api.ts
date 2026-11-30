@@ -624,13 +624,13 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       throw new HttpError(404, errMsg(e));
     }
   });
-  app.post("/api/sessions/:id/rewind", async (req: FastifyRequest<{ Params: { id: string }; Body: { itemId?: unknown; mode?: unknown } }>) => {
+  app.post("/api/sessions/:id/rewind", async (req: FastifyRequest<{ Params: { id: string }; Body: { itemId?: unknown; mode?: unknown; overwriteEdits?: unknown } }>) => {
     const s = session(req.params.id);
-    const { itemId, mode } = req.body ?? {};
+    const { itemId, mode, overwriteEdits } = req.body ?? {};
     if (typeof itemId !== "string") throw new HttpError(400, "itemId is required");
     if (mode !== "both" && mode !== "conversation" && mode !== "files") throw new HttpError(400, "mode must be both, conversation or files");
     try {
-      return await s.rewind(itemId, mode);
+      return await s.rewind(itemId, mode, overwriteEdits === true);
     } catch (e) {
       throw new HttpError(409, errMsg(e));
     }

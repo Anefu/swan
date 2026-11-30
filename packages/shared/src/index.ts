@@ -844,7 +844,7 @@ export interface DiffView extends Omit<DiffSummary, "fileCount"> {
 // POST /api/sessions/:id/changes/undo {path?: string, hash?: string, hunk?: number, files?: {path, hash}[]} -> UndoResult
 //   (409 with a message when the file changed since `hash`)
 // GET  /api/sessions/:id/rewind/:itemId -> RewindInfo
-// POST /api/sessions/:id/rewind {itemId, mode} -> RewindResult
+// POST /api/sessions/:id/rewind {itemId, mode, overwriteEdits?} -> RewindResult (files edited since the agent left them are kept unless overwriteEdits)
 // POST /api/sessions/:id/fork {before?: itemId} -> SessionSummary (& RewindResult.text as `draft`)
 
 export type ChangesScope = "turn" | "conversation";
@@ -883,6 +883,7 @@ export interface RewindInfo {
   files: number; // files changed after the message
   commands: number; // commands run after it
   lost: number; // files a command changed that can't be restored
+  edited: string[]; // files changed after the agent's last turn left them (by you, or another program): kept unless you choose to overwrite
   canRewindConversation: boolean; // false for messages from before Swan kept the context's place
 }
 export interface RewindResult {
@@ -891,6 +892,7 @@ export interface RewindResult {
   mentions?: Mention[];
   restored: string[];
   lost: string[];
+  kept?: string[]; // edited since the agent left them, so left as they are
 }
 
 // ---------- @-mentions ----------
