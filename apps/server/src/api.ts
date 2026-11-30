@@ -27,6 +27,7 @@ import type { DiffStore } from "./diffs.js";
 import { TRACK_STATUSES, type TrackerStore } from "./tracker.js";
 import type { TriggerManager } from "./triggers.js";
 import { PermissionPolicy } from "./agent/permissions.js";
+import { dismissRuleOrderNote, ruleOrderNote } from "./agent/rule-order.js";
 import { errMsg, log } from "./util.js";
 import { exportPersona, importPersona, previewImport } from "./persona-share.js";
 
@@ -212,7 +213,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   // What belongs to the persona goes with it (its conversation stops first); its folders are the user's.
   app.delete("/api/personas/:id", async (req: P) => {
     persona(req.params.id);
-    for (const s of d.sessions.list(req.params.id)) await d.sessions.remove(s.id);
+    for (const s of d.sessions.list(req.params.id)) await d.sessions.remove(s.id, true);
     await d.memory.removePersona(req.params.id);
     await d.tracker.removePersona(req.params.id);
     await d.personas.remove(req.params.id);
@@ -338,6 +339,13 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     await dismissMigrationNote();
     return { ok: true };
   });
+  app.get("/api/rule-order-note", async () =>
+    ruleOrderNote(d.personas.list().flatMap((p) => (p.config ? [{ id: p.id, name: p.config.name ?? p.id, permissions: p.config.permissions }] : []))),
+  );
+  app.delete("/api/rule-order-note", async () => {
+    await dismissRuleOrderNote();
+    return { ok: true };
+  });
   app.put("/api/connections/:conn/credentials/:name", async (req: FastifyRequest<{ Params: { conn: string; name: string }; Body: CredentialUpsert }>) => {
     try {
       await d.connections.upsertStatic(req.params.conn, req.params.name, req.body ?? {});
@@ -393,12 +401,26 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     const s = session(req.params.id);
     return { session: s.summary, items: s.items };
   });
-  app.patch("/api/sessions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { title?: unknown } }>) => {
+  app.patch("/api/sessions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { title?: unknown; archived?: unknown } }>) => {
     const s = session(req.params.id);
-    const title = typeof req.body?.title === "string" ? req.body.title.replace(/\s+/g, " ").trim() : "";
-    if (!title || title.length > 120) throw new HttpError(400, "title must be 1 to 120 characters");
-    s.rename(title);
+    const body = req.body ?? {};
+    if (body.archived !== undefined && typeof body.archived !== "boolean") throw new HttpError(400, "archived must be true or false");
+    let title: string | undefined;
+    if (body.title !== undefined) {
+      title = typeof body.title === "string" ? body.title.replace(/\s+/g, " ").trim() : "";
+      if (!title || title.length > 120) throw new HttpError(400, "title must be 1 to 120 characters");
+    }
+    if (title === undefined && body.archived === undefined) throw new HttpError(400, "nothing to change: send title or archived");
+    if (title !== undefined) s.rename(title);
+    if (typeof body.archived === "boolean") s.setArchived(body.archived);
     return s.summary;
+  });
+  app.post("/api/sessions/:id/restore", async (req: P) => {
+    try {
+      return (await d.sessions.restore(req.params.id)).summary;
+    } catch (e) {
+      throw new HttpError(404, errMsg(e));
+    }
   });
   app.post("/api/sessions/:id/fork", async (req: P) => (await d.sessions.fork(session(req.params.id).id)).summary);
   app.get("/api/sessions/:id/diffs", async (req: P) => d.diffs.list(session(req.params.id).id));
@@ -436,9 +458,22 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       .header("cache-control", "private, max-age=3600")
       .send(data);
   });
-  app.post("/api/sessions/:id/messages", async (req: FastifyRequest<{ Params: { id: string }; Body: { text: string; attachments?: string[] } }>) => {
-    await session(req.params.id).sendMessage(String(req.body?.text ?? ""), Array.isArray(req.body?.attachments) ? req.body.attachments.map(String) : []);
+  app.post("/api/sessions/:id/messages", async (req: FastifyRequest<{ Params: { id: string }; Body: { text: string; attachments?: string[]; mode?: string } }>) => {
+    const mode = req.body?.mode ?? "steer";
+    if (mode !== "steer" && mode !== "next") throw new HttpError(400, "mode must be steer or next");
+    await session(req.params.id).sendMessage(String(req.body?.text ?? ""), Array.isArray(req.body?.attachments) ? req.body.attachments.map(String) : [], mode);
     return { ok: true };
+  });
+  app.patch("/api/sessions/:id/queue/:qid", async (req: FastifyRequest<{ Params: { id: string; qid: string }; Body: { text?: unknown } }>) => {
+    const s = session(req.params.id);
+    if (typeof req.body?.text !== "string") throw new HttpError(400, "text must be a string");
+    if (!s.editQueued(req.params.qid, req.body.text)) throw new HttpError(409, "The agent has read that message already.");
+    return s.summary;
+  });
+  app.delete("/api/sessions/:id/queue/:qid", async (req: P<{ id: string; qid: string }>) => {
+    const s = session(req.params.id);
+    if (!s.removeQueued(req.params.qid)) throw new HttpError(409, "The agent has read that message already.");
+    return s.summary;
   });
   app.post("/api/sessions/:id/interrupt", async (req: P) => {
     session(req.params.id).interrupt();

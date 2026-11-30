@@ -2,18 +2,31 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
 import { personaModelLine, personaStatus } from "../status";
 import { cls } from "../util";
-import { IconCheck, IconChevronDown, IconPersonaAdd, IconSearch, IconUpload } from "./icons";
-import { ConversationMenu } from "./ConversationMenu";
+import { IconCheck, IconChevronDown, IconPersonaAdd, IconSearch, IconSidebar, IconUpload } from "./icons";
+import { HeaderTitle } from "./ConversationList";
 import { Rail } from "./Rail";
 import { Kbd, MOD } from "./ui";
 
-/** Title bar: the persona picker on the left, the panel buttons and Swan settings on the right. */
+/** Title bar: the list toggle, the persona picker and the conversation's name; the panel buttons and Swan settings on the right. */
 export function Header() {
-  const { state } = useStore();
+  const { state, actions } = useStore();
+  const open = state.ui.listOpen;
   return (
     <header className="app-header">
+      {state.selectedPersonaId && (
+        <button
+          type="button"
+          className="icon-btn list-toggle"
+          aria-label={open ? "Hide conversation list" : "Show conversation list"}
+          aria-pressed={open}
+          title={`${open ? "Hide" : "Show"} conversations (${MOD}\\)`}
+          onClick={() => actions.toggleList()}
+        >
+          <IconSidebar size={18} />
+        </button>
+      )}
       {state.personas.length > 0 && <PersonaMenu />}
-      {state.selectedPersonaId && <ConversationMenu personaId={state.selectedPersonaId} />}
+      {state.selectedPersonaId && <HeaderTitle personaId={state.selectedPersonaId} />}
       <Rail />
     </header>
   );

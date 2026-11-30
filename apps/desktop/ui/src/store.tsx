@@ -9,6 +9,7 @@ import type {
   Effort,
   EgressEvent,
   MigrationNote,
+  RuleOrderNote,
   ModelOption,
   PendingApproval,
   PersonaConfigView,
@@ -22,6 +23,7 @@ import type {
 } from "@ph/shared";
 import { api, ApiError, configureApi, probeToken, readToken, uploadAttachment, type ApiHealth, type ConnectionAction } from "./api";
 import { errorMessage, isMissingEndpoint, loadPref, savePref } from "./util";
+import { isEmptyConversation } from "./conversations";
 import { EventSocket, wsUrl, type WsState } from "./ws";
 import type { DraftQuote } from "./quote";
 
@@ -45,6 +47,8 @@ export interface Toast {
   kind: ToastKind;
   text: string;
   title?: string;
+  /** One button, such as Undo; the toast closes when it is used. */
+  action?: { label: string; run: () => void };
 }
 
 export interface Transcript {
@@ -56,6 +60,8 @@ export interface Transcript {
 export interface UiPrefs {
   dock: DockMode | null;
   widths: Record<DockMode, number>;
+  /** The conversation list beside the conversation (⌘\\). */
+  listOpen: boolean;
 }
 
 export interface MemoryPaneState {
@@ -133,6 +139,7 @@ export interface State {
   /** Static credential ref -> when it last changed, for the "reloaded, no restart" line. */
   credentialFlash: Record<string, number>;
   migration: MigrationNote | null;
+  ruleOrder: RuleOrderNote | null;
   secretsError: string | null; // why secrets.yaml / secrets.env cannot be read
   skills: SkillSummary[];
   /** null = not loaded or the server has no /api/models. */
@@ -170,17 +177,23 @@ export interface State {
   changesRev: Record<string, number>;
   toasts: Toast[];
   ui: UiPrefs;
+  /** sessionId -> its updatedAt when it was last on screen: newer means unread. */
+  seen: Record<string, string>;
+  /** Bumped to start renaming the conversation on screen (F2, or a row's Rename). */
+  renameSeq: { sessionId: string; seq: number } | null;
 }
 
 const PREFS_KEY = "swan.ui.v1";
 const SELECTION_KEY = "swan.persona.v1";
 const COMPOSER_KEY = "swan.composer.v1";
 const QUOTES_KEY = "swan.quotes.v1";
+const SEEN_KEY = "swan.seen.v1";
 const MAX_EGRESS = 2000;
 
 export const DOCK_DEFAULT = 380;
 export const CHANGES_DEFAULT = 680; // code needs the room
 const DEFAULT_UI: UiPrefs = {
+  listOpen: false,
   dock: null,
   widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT },
 };
@@ -206,6 +219,7 @@ function initState(): State {
     connections: [],
     credentialFlash: {},
     migration: null,
+    ruleOrder: null,
     secretsError: null,
     skills: [],
     models: null,
@@ -236,6 +250,8 @@ function initState(): State {
     changesRev: {},
     toasts: [],
     ui: loadUi(),
+    seen: loadPref<Record<string, string>>(SEEN_KEY, {}),
+    renameSeq: null,
   };
 }
 
@@ -253,6 +269,10 @@ type Action =
   | { type: "connection.upsert"; connection: ConnectionStatus; changed?: string }
   | { type: "connection.remove"; name: string }
   | { type: "migration"; note: MigrationNote | null }
+  | { type: "ruleOrder"; note: RuleOrderNote | null }
+  | { type: "list"; open: boolean }
+  | { type: "seen"; sessionId: string; at: string }
+  | { type: "rename.start"; sessionId: string }
   | { type: "secrets"; error: string | null }
   | { type: "skills"; skills: SkillSummary[] }
   | { type: "models"; models: ModelOption[] | null }
@@ -369,6 +389,14 @@ function reducer(state: State, a: Action): State {
       return { ...state, connections: state.connections.filter((c) => c.name !== a.name) };
     case "migration":
       return { ...state, migration: a.note };
+    case "ruleOrder":
+      return { ...state, ruleOrder: a.note };
+    case "list":
+      return { ...state, ui: { ...state.ui, listOpen: a.open } };
+    case "seen":
+      return state.seen[a.sessionId] === a.at ? state : { ...state, seen: { ...state.seen, [a.sessionId]: a.at } };
+    case "rename.start":
+      return { ...state, renameSeq: { sessionId: a.sessionId, seq: (state.renameSeq?.seq ?? 0) + 1 } };
     case "secrets":
       return { ...state, secretsError: a.error };
     case "skills":
@@ -380,10 +408,20 @@ function reducer(state: State, a: Action): State {
     case "sessions": {
       const sessions = { ...state.sessions };
       for (const s of a.sessions) sessions[s.id] = s;
-      return { ...state, sessions };
+      // A conversation Swan has not shown before starts as read; only later activity marks it.
+      let seen = state.seen;
+      for (const s of a.sessions)
+        if (!seen[s.id]) {
+          if (seen === state.seen) seen = { ...seen };
+          seen[s.id] = s.updatedAt;
+        }
+      return { ...state, sessions, seen };
     }
-    case "session.upsert":
-      return { ...state, sessions: { ...state.sessions, [a.session.id]: a.session } };
+    case "session.upsert": {
+      const onScreen = state.conversations[a.session.personaId] === a.session.id && state.selectedPersonaId === a.session.personaId;
+      const seen = onScreen || !state.seen[a.session.id] ? { ...state.seen, [a.session.id]: a.session.updatedAt } : state.seen;
+      return { ...state, sessions: { ...state.sessions, [a.session.id]: a.session }, seen };
+    }
     case "session.remove": {
       if (!state.sessions[a.id]) return state;
       const sessions = { ...state.sessions };
@@ -392,7 +430,9 @@ function reducer(state: State, a: Action): State {
       delete transcripts[a.id];
       const conversations = { ...state.conversations };
       for (const [pid, sid] of Object.entries(conversations)) if (sid === a.id) delete conversations[pid];
-      return { ...state, sessions, transcripts, conversations };
+      const seen = { ...state.seen };
+      delete seen[a.id];
+      return { ...state, sessions, transcripts, conversations, seen };
     }
     case "conversation": {
       const cur = state.transcripts[a.session.id];
@@ -406,6 +446,7 @@ function reducer(state: State, a: Action): State {
         ...state,
         conversations: { ...state.conversations, [a.personaId]: a.session.id },
         sessions: { ...state.sessions, [a.session.id]: a.session },
+        seen: { ...state.seen, [a.session.id]: a.session.updatedAt },
         transcripts,
         conversationError,
       };
@@ -550,7 +591,7 @@ function readBase64(file: File): Promise<string> {
 
 export interface Actions {
   getState(): State;
-  toast(kind: ToastKind, text: string, title?: string): void;
+  toast(kind: ToastKind, text: string, title?: string, action?: Toast["action"]): void;
   dismissToast(id: number): void;
   reportError(e: unknown, context?: string): void;
   retryConnection(): void;
@@ -587,13 +628,21 @@ export interface Actions {
   renameConversation(sessionId: string, title: string): Promise<boolean>;
   /** A copy of the conversation to take in another direction; it opens once made. */
   forkConversation(personaId: string, sessionId: string): Promise<boolean>;
-  /** Removes it; the persona's latest conversation opens instead. */
+  /** Into the trash, with Undo in a toast; if it was on screen, the next most recent opens. */
   deleteConversation(personaId: string, sessionId: string): Promise<boolean>;
+  archiveConversation(personaId: string, sessionId: string, archived: boolean): Promise<boolean>;
+  toggleList(open?: boolean): void;
+  /** Start renaming the conversation on screen in place. */
+  startRename(sessionId: string): void;
+  editQueued(sessionId: string, queuedId: string, text: string): Promise<boolean>;
+  removeQueued(sessionId: string, queuedId: string): Promise<boolean>;
+  dismissRuleOrder(): Promise<void>;
   refreshEgress(): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshModels(): Promise<void>;
 
-  sendMessage(sessionId: string, text: string, attachmentIds?: string[]): Promise<boolean>;
+  /** mode "next" waits for the running turn to end (Tab); "steer" is read before the next step (Enter). */
+  sendMessage(sessionId: string, text: string, attachmentIds?: string[], mode?: "steer" | "next"): Promise<boolean>;
   addAttachments(personaId: string, files: File[]): void;
   removeAttachment(personaId: string, key: string): void;
   clearAttachments(personaId: string, keys: string[]): void;
@@ -644,9 +693,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const loadFailed = useRef(false);
 
   const { actions, loadAll } = useMemo<{ actions: Actions; loadAll: () => Promise<void> }>(() => {
-    const toast: Actions["toast"] = (kind, text, title) => {
+    const toast: Actions["toast"] = (kind, text, title, action) => {
       toastSeq.current += 1;
-      dispatch({ type: "toast.add", toast: { id: toastSeq.current, kind, text, title } });
+      dispatch({ type: "toast.add", toast: { id: toastSeq.current, kind, text, title, ...(action ? { action } : {}) } });
     };
 
     const reportError: Actions["reportError"] = (e, context) => {
@@ -729,6 +778,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
 
     const loadAll = async () => {
+      void api
+        .ruleOrderNote()
+        .then((note) => dispatch({ type: "ruleOrder", note }))
+        .catch(() => {});
       const [runtime, providers, personas, connections, egress, sessions, skills, migration, secrets] = await Promise.allSettled([
         api.runtime(),
         api.providers(),
@@ -767,6 +820,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
 
     const conversationOf = (personaId: string) => stateRef.current.conversations[personaId];
+
+    /** After a delete or archive: the persona's next most recent conversation, or a new one. */
+    const openNext = async (personaId: string, goneId: string) => {
+      const next = Object.values(stateRef.current.sessions)
+        .filter((x) => x.personaId === personaId && x.id !== goneId && !x.archived && !x.trigger)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      if (next) await openConversation(personaId, next.id);
+      else await loadConversation(personaId);
+    };
 
     const actions: Actions = {
       getState: () => stateRef.current,
@@ -893,7 +955,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       openConversation,
       newConversation: async (personaId) => {
         const s = stateRef.current;
-        const empty = Object.values(s.sessions).find((x) => x.personaId === personaId && x.title === "New conversation");
+        const empty = Object.values(s.sessions).find((x) => isEmptyConversation(x, s.transcripts[x.id]?.items) && x.personaId === personaId);
         try {
           await openConversation(personaId, empty?.id ?? (await api.createSession(personaId)).id);
         } catch (e) {
@@ -901,10 +963,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       forkConversation: async (personaId, sessionId) => {
+        const from = stateRef.current.sessions[sessionId]?.title;
         try {
           const fork = await api.forkSession(sessionId);
           dispatch({ type: "session.upsert", session: fork });
           await openConversation(personaId, fork.id);
+          if (from) toast("success", `Forked from “${from}”`);
           return true;
         } catch (e) {
           toast("error", errorMessage(e), "Conversation");
@@ -913,7 +977,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       renameConversation: async (sessionId, title) => {
         try {
-          dispatch({ type: "session.upsert", session: await api.renameSession(sessionId, title) });
+          const session = await api.renameSession(sessionId, title);
+          dispatch({ type: "session.upsert", session });
+          dispatch({ type: "seen", sessionId, at: session.updatedAt });
           return true;
         } catch (e) {
           toast("error", errorMessage(e), "Conversation");
@@ -921,23 +987,80 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       deleteConversation: async (personaId, sessionId) => {
+        const s = stateRef.current;
+        const title = s.sessions[sessionId]?.title ?? "the conversation";
+        const onScreen = s.conversations[personaId] === sessionId;
         try {
           await api.deleteSession(sessionId);
           dispatch({ type: "session.remove", id: sessionId });
-          await loadConversation(personaId);
+          if (onScreen) await openNext(personaId, sessionId);
+          toast("info", `Deleted “${title}”`, undefined, {
+            label: "Undo",
+            run: () =>
+              void api
+                .restoreSession(sessionId)
+                .then((back) => {
+                  dispatch({ type: "session.upsert", session: back });
+                  return openConversation(personaId, back.id);
+                })
+                .catch((e) => reportError(e, "Could not undo")),
+          });
           return true;
         } catch (e) {
           toast("error", errorMessage(e), "Conversation");
           return false;
         }
       },
+      archiveConversation: async (personaId, sessionId, archived) => {
+        const s = stateRef.current;
+        const title = s.sessions[sessionId]?.title ?? "the conversation";
+        try {
+          const session = await api.archiveSession(sessionId, archived);
+          dispatch({ type: "session.upsert", session });
+          dispatch({ type: "seen", sessionId, at: session.updatedAt });
+          if (archived && s.conversations[personaId] === sessionId) await openNext(personaId, sessionId);
+          if (archived) toast("info", `Archived “${title}”`, undefined, { label: "Undo", run: () => void actions.archiveConversation(personaId, sessionId, false) });
+          return true;
+        } catch (e) {
+          toast("error", errorMessage(e), "Conversation");
+          return false;
+        }
+      },
+      toggleList: (open) => dispatch({ type: "list", open: open ?? !stateRef.current.ui.listOpen }),
+      startRename: (sessionId) => dispatch({ type: "rename.start", sessionId }),
+      editQueued: async (sessionId, queuedId, text) => {
+        try {
+          dispatch({ type: "session.upsert", session: await api.editQueued(sessionId, queuedId, text) });
+          return true;
+        } catch (e) {
+          reportError(e, "Not changed");
+          return false;
+        }
+      },
+      removeQueued: async (sessionId, queuedId) => {
+        try {
+          dispatch({ type: "session.upsert", session: await api.removeQueued(sessionId, queuedId) });
+          return true;
+        } catch (e) {
+          reportError(e, "Not removed");
+          return false;
+        }
+      },
+      dismissRuleOrder: async () => {
+        dispatch({ type: "ruleOrder", note: null });
+        try {
+          await api.dismissRuleOrderNote();
+        } catch (e) {
+          reportError(e);
+        }
+      },
       refreshEgress,
       refreshProviders,
       refreshModels,
 
-      sendMessage: async (sessionId, text, attachmentIds) => {
+      sendMessage: async (sessionId, text, attachmentIds, mode) => {
         try {
-          await api.sendMessage(sessionId, text, attachmentIds);
+          await api.sendMessage(sessionId, text, attachmentIds, mode);
           return true;
         } catch (e) {
           reportError(e, "Message not sent");
@@ -945,6 +1068,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       interrupt: async (sessionId) => {
+        // Stop drops what waited to be read: it goes back into an empty message box.
+        const s = stateRef.current;
+        const session = s.sessions[sessionId];
+        const pending = session?.pending ?? [];
+        if (session && pending.length && !(s.composer[session.personaId] ?? "").trim())
+          dispatch({ type: "composer", personaId: session.personaId, text: pending.map((q) => q.text).join("\n\n") });
         try {
           await api.interrupt(sessionId);
         } catch (e) {
@@ -1197,6 +1326,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => savePref(SELECTION_KEY, { id: state.selectedPersonaId }), [state.selectedPersonaId]);
   useEffect(() => savePref(PREFS_KEY, state.ui), [state.ui]);
+  useEffect(() => {
+    const t = window.setTimeout(() => savePref(SEEN_KEY, state.seen), 1000);
+    return () => window.clearTimeout(t);
+  }, [state.seen]);
   useEffect(() => {
     const t = window.setTimeout(() => savePref(COMPOSER_KEY, state.composer), 400);
     return () => window.clearTimeout(t);

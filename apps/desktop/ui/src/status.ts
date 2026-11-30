@@ -114,8 +114,7 @@ export function sessionStatusLine(s: SessionSummary | null): { text: string; ton
       return { text: "Waiting for your decision", tone: "attention" };
     case "error":
       return { text: s.statusDetail ? `Error: ${s.statusDetail}` : "Error", tone: "error" };
-    case "stopped":
-      return { text: "Stopped. Sending a message starts the agent again.", tone: "muted" };
+    case "stopped": // the normal state of a conversation nobody is using: nothing to say
     case "idle":
       return null;
   }

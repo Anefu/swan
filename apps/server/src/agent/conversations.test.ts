@@ -310,7 +310,7 @@ describe("forking a conversation", () => {
     const fork = await m.fork(src.id);
     const f = inside(fork);
     expect(fork.id).not.toBe(src.id);
-    expect(fork.summary).toMatchObject({ personaId: "p", title: "Release work (fork)", status: "stopped", allowances: [], epoch: 1 });
+    expect(fork.summary).toMatchObject({ personaId: "p", title: "Release work 2", forkedFrom: "Release work", status: "stopped", allowances: [], epoch: 1 });
     expect(fork.summary.trigger).toBeUndefined();
     expect(fork.summary.usage.inputTokens).toBe(0);
     expect(f.items.map((i) => i.id)).toEqual(["it_a", "toolu_1"]);
@@ -335,7 +335,106 @@ describe("forking a conversation", () => {
     const src = m.create("p", "x".repeat(120));
     const fork = await m.fork(src.id);
     expect(fork.summary.title.length).toBeLessThanOrEqual(120);
-    expect(fork.summary.title.endsWith(" (fork)")).toBe(true);
+    expect(fork.summary.title.endsWith(" 2")).toBe(true);
     for (const s of m.list()) await m.remove(s.id);
+  });
+});
+
+describe("delete, archive and fork", () => {
+  it("moves a deleted conversation to the trash, and restores it", async () => {
+    const { m, deps } = setup();
+    await fs.mkdir(paths.sessions, { recursive: true });
+    const s = m.create("p", "Certificates");
+    await s.persist();
+    await m.remove(s.id);
+    expect(m.get(s.id)).toBeUndefined();
+    await expect(fs.access(path.join(paths.sessions, `${s.id}.json`))).rejects.toThrow();
+    expect(deps.attachments.removeSession).not.toHaveBeenCalled(); // kept for an undo
+    const back = await m.restore(s.id);
+    expect(back.summary.title).toBe("Certificates");
+    await fs.access(path.join(paths.sessions, `${s.id}.json`));
+    await expect(m.restore("s_gone")).rejects.toThrow(/no longer in the trash/);
+    await m.remove(s.id, true);
+    expect(deps.attachments.removeSession).toHaveBeenCalledWith(s.id);
+    await expect(m.restore(s.id)).rejects.toThrow();
+  });
+
+  it("empties conversations deleted more than 30 days ago", async () => {
+    const { m, deps } = setup();
+    await fs.mkdir(paths.sessions, { recursive: true });
+    const old = m.create("p", "Old");
+    const recent = m.create("p", "Recent");
+    await Promise.all([old.persist(), recent.persist()]);
+    await m.remove(old.id);
+    await m.remove(recent.id);
+    const then = new Date(Date.now() - 31 * 86_400_000);
+    await fs.utimes(path.join(paths.trash, `${old.id}.json`), then, then);
+    await m.loadAll();
+    expect(deps.diffs.removeSession).toHaveBeenCalledWith(old.id);
+    expect(deps.diffs.removeSession).not.toHaveBeenCalledWith(recent.id);
+    await expect(m.restore(old.id)).rejects.toThrow();
+    await m.restore(recent.id);
+    for (const s of m.list()) await m.remove(s.id, true);
+  });
+
+  it("archives out of the way of the conversation to open", async () => {
+    const { m } = setup();
+    const a = m.create("p", "A");
+    const b = m.create("p", "B");
+    b.setArchived(true);
+    expect(b.summary.archived).toBe(true);
+    expect(m.conversation("p").id).toBe(a.id);
+    b.setArchived(false);
+    expect("archived" in b.summary).toBe(false);
+    for (const s of m.list()) await m.remove(s.id, true);
+  });
+
+  it("names forks X 2, X 3", async () => {
+    const { m } = setup();
+    await fs.mkdir(paths.sessions, { recursive: true });
+    const src = m.create("p", "Pool size alerts");
+    const f1 = await m.fork(src.id);
+    const f2 = await m.fork(src.id);
+    const f3 = await m.fork(f1.id);
+    expect([f1, f2, f3].map((s) => s.summary.title)).toEqual(["Pool size alerts 2", "Pool size alerts 3", "Pool size alerts 4"]);
+    expect(f1.summary.forkedFrom).toBe("Pool size alerts");
+    for (const s of m.list()) await m.remove(s.id, true);
+  });
+});
+
+describe("messages sent while the agent works", () => {
+  type Internals = { loopRunning: boolean; takeSteering(): { id?: string }[]; queue: { id?: string; mode?: string }[] };
+  it("stay pending, editable and removable until read; Tab's wait for the turn to end", async () => {
+    const { m } = setup();
+    const s = m.create("p", "Work");
+    const inner = s as unknown as Internals;
+    inner.loopRunning = true; // a turn is running
+    await s.sendMessage("use payments-v2");
+    await s.sendMessage("then open a PR", [], "next");
+    expect(s.summary.pending?.map((q) => [q.text, q.mode])).toEqual([
+      ["use payments-v2", "steer"],
+      ["then open a PR", "next"],
+    ]);
+    expect(s.items.filter((it) => it.kind === "user")).toHaveLength(0); // shown when read, not before
+    const [steer, next] = s.summary.pending!;
+    expect(s.editQueued(steer!.id, "use payments-v3")).toBe(true);
+    expect(s.summary.pending?.[0]?.text).toBe("use payments-v3");
+    // The next step reads only the steering message.
+    expect(inner.takeSteering().map((q) => q.id)).toEqual([steer!.id]);
+    expect(inner.queue.map((q) => q.id)).toEqual([next!.id]);
+    expect(s.editQueued(steer!.id, "too late")).toBe(false);
+    expect(s.removeQueued(next!.id)).toBe(true);
+    expect(s.summary.pending).toBeUndefined();
+    inner.loopRunning = false;
+    await m.remove(s.id, true);
+  });
+});
+
+describe("network cards", () => {
+  it("offer one level of wildcard, never over a public suffix or an address", async () => {
+    const { hostWildcard } = await import("./session.js");
+    expect(hostWildcard("registry.npmjs.org")).toBe("*.npmjs.org");
+    expect(hostWildcard("a.b.example.com")).toBe("*.b.example.com");
+    for (const h of ["npmjs.org", "foo.co.uk", "shop.com.au", "10.0.0.1", "localhost"]) expect(hostWildcard(h), h).toBeNull();
   });
 });

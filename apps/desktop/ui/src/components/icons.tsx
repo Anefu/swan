@@ -24,6 +24,12 @@ function make(children: ReactNode, filled = false) {
   };
 }
 
+export const IconSidebar = make(
+  <>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M9 4v16" />
+  </>,
+);
 export const IconPlus = make(<path d="M12 5v14M5 12h14" />);
 export const IconChevronRight = make(<path d="m9 18 6-6-6-6" />);
 export const IconChevronLeft = make(<path d="m15 18-6-6 6-6" />);

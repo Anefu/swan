@@ -78,9 +78,11 @@ to use one of the persona's skills.
 - **Folders**: the only parts of your Mac an agent sees, at `/workspace/<name>`. Swan refuses
   folders that would expose your whole home folder, system folders or its own data.
 - **Permissions**: per tool, `allow`, `ask` or `deny`, and for commands patterns such as `cd *` or
-  `npm test*`. A command that joins several, like `cd app && npm test`, is allowed when every part
-  is. A command's card names the parts no rule covers and offers to allow them with any arguments
-  (`ls *`, `npm test *`) until the agent stops, or always (saved to the persona). Shells and
+  `npm test*`. Deny wins over ask, and ask over allow, so an ask rule can carve an exception out of
+  a broad allow rule (as for credentials). A command that joins several, like `cd app && npm test`,
+  is allowed when every part is. A command's card names the parts no rule covers and offers to
+  allow them with any arguments (`ls *`, `npm test *`) for this conversation, or always (saved to
+  the persona). On every card A allows once, ⇧A for this conversation, D denies. Shells and
   interpreters such as `bash` or `python` are never offered that way.
 - **Credentials**: tokens and keys agents may use, each limited to its websites and to the requests
   the persona's rules allow. See [docs/CREDENTIALS.md](docs/CREDENTIALS.md).
@@ -115,11 +117,14 @@ to use one of the persona's skills.
   the +/− button at the top right opens them. Each comes from a command in the sandbox (`git diff`,
   `git show`, `diff -u`), under the persona's rules for commands. They show what the agent chose to
   show, so treat them as a reading aid, not proof.
-- **Conversations**: the menu beside the persona's name switches between its conversations and
-  starts new ones (⌘N). **Fork this conversation** makes a copy to take in another direction: the
-  same messages and files, and the agent picks up where the original was, with a sandbox of its own
-  and nothing you had allowed "until stopped". Each keeps working in the background with its own sandbox, and shows its
-  status there. They share the persona's folders, so Swan warns when two are at work in them. Each
+- **Conversations**: ⌘\ shows the persona's conversations beside the one on screen (Active, Today,
+  Previous 7 days, Older), with what runs, what needs you and what's unread; ⌘N starts a new one
+  (or opens the one you haven't written in yet). Each row's ⋯ or right-click menu renames (F2, or
+  double-click the title), forks, archives or deletes it. A delete can be undone: deleted
+  conversations stay in Swan's trash for 30 days. **Fork** makes a copy to take in another
+  direction ("X 2"): the same messages and files, and the agent picks up where the original was,
+  with a sandbox of its own and nothing you had allowed "for this conversation". Each keeps working
+  in the background with its own sandbox, and shows its status in the list. They share the persona's folders, so Swan warns when two are at work in them. Each
   run of a schedule or watcher gets its own conversation, and its sandbox stops when the run ends.
   Agents can manage them with the `conversations` tool: list, rename and delete them, and send a
   result to another one, in the same persona or another (a new conversation there, or one you
@@ -127,8 +132,11 @@ to use one of the persona's skills.
   sending to another persona, ask you first; an unattended run may still send, but can't rename or
   delete what you started.
 - **Questions**: when the agent needs you to choose, it shows options in the conversation and waits.
-  Pick one (or several, then Send), answer in the message box instead, or skip. Unattended runs
-  can't ask.
+  Pick one (a number key, or several, then Send), type an answer in the message box, or let the
+  persona decide. Unattended runs can't ask.
+- **Writing while it works**: Enter sends a message the agent reads before its next step; Tab keeps
+  it until the turn ends, then starts a turn with it. Until it's read it waits, dimmed, with Edit and
+  Remove; Stop (beside Send) puts it back in the message box.
 - **Tracker**: the merge requests, tickets, docs and deploys the agent creates or follows, with
   their status (in progress, waiting, done, dropped). Open it from the Overview; you can add items
   and change their status too.
@@ -145,7 +153,7 @@ what it has seen (the first check only records), and starts one turn for everyth
 A run keeps its own conversation unless the agent passes the result on. Sending to another
 conversation starts a turn there, once it is free. That agent is told the message came from the
 tool, not from you; the turn runs under the same unattended rules, can reply or pass it on (up to 3 sends in one chain), counts toward
-`maxTurnsPerDay`, and clears anything you had allowed there "until stopped". To route results, say so in
+`maxTurnsPerDay`, and clears anything you had allowed there "for this conversation". To route results, say so in
 the prompt ("if this affects the release, send it to the conversation called Release work").
 
 ```yaml

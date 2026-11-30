@@ -114,6 +114,15 @@ export interface PersonaConnection {
   rules: CredentialRule[];
 }
 
+/**
+ * One-time note after tool permissions changed from deny → allow → ask to deny → ask → allow:
+ * ask rules that now take calls an allow rule used to let through.
+ */
+export interface RuleOrderNote {
+  at: string;
+  personas: { personaId: string; name: string; rules: { ask: string; allow: string[] }[] }[];
+}
+
 /** One-time note after converting the earlier secrets format. */
 export interface MigrationNote {
   at: string;
@@ -161,8 +170,22 @@ export interface SessionSummary {
   model: { provider: string; id: string };
   usage: Usage;
   epoch: number; // current context epoch (starts at 1)
-  allowances: string[]; // "Allow until stopped" rules; cleared on stop, interrupt or restart
-  queued: number; // user messages waiting to steer the next model step
+  allowances: string[]; // "Allow for this conversation" rules; cleared on stop, interrupt or restart
+  queued: number; // user messages waiting: to steer the next model step, or for the turn to end
+  pending?: QueuedMessage[]; // the user's messages sent while the agent worked, not yet read
+  archived?: boolean; // kept, but out of the conversation list
+  forkedFrom?: string; // title of the conversation it was forked from
+  messages?: number; // the user's messages in the transcript (0: an empty conversation)
+  // The latest request's context, split by source: instructions and memory, tool definitions, the conversation.
+  context?: { usedTokens: number; limitTokens: number; estimated: boolean; parts: { system: number; tools: number; messages: number } };
+}
+
+/** A message the user sent while the agent worked. Until it is read it can be edited or removed. */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  mode: "steer" | "next"; // steer: read before the next step; next: starts a turn when this one ends
+  attachments?: AttachmentMeta[];
 }
 
 export type ToolCallStatus =
@@ -226,8 +249,8 @@ export type ChatItem =
       suggestion: string; // allow pattern that would match the latest request
     };
 
-// allow: this call (network: until stopped); allow_session: until stopped (credential use);
-// allow_always: until stopped plus a persona change; deny.
+// allow: this call (network: until the turn ends); allow_session: for this conversation (until
+// stopped); allow_always: for this conversation plus a persona change; deny.
 /** A sub-agent started by an `agent` call. */
 export interface AgentRun {
   id: string; // what agent_message / agent_stop take
@@ -250,6 +273,7 @@ export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "den
 export interface ApprovalBody {
   decision: ApprovalDecision;
   reason?: string; // shown to the model when denying
+  pattern?: string; // allow_session on a network card: the `*.domain` it offered instead of the host
   answer?: { selected: string[]; other?: string }; // for ask_user: the options chosen, or the user's own words
 }
 
@@ -369,7 +393,9 @@ export interface ProviderModel {
 // POST   /api/sessions/:id/approvals/:toolUseId ApprovalBody -> { ok: true }
 // POST   /api/sessions/:id/stop               -> SessionSummary (removes container, keeps transcript)
 // POST   /api/sessions/:id/agents/:agentId/stop -> { ok: true } (one sub-agent; "all" stops every one)
-// DELETE /api/sessions/:id                    -> { ok: true }  (also deletes transcript)
+// DELETE /api/sessions/:id                    -> { ok: true }  (into the trash for 30 days)
+// POST   /api/sessions/:id/restore            -> SessionSummary (undo a delete)
+// PATCH  /api/sessions/:id {title?, archived?} -> SessionSummary
 // GET    /api/egress?sessionId=&limit=200     -> EgressEvent[] (newest last)
 
 export interface FileEntry {
@@ -411,7 +437,11 @@ export type ServerEvent =
 
 // ---------- Attachments ----------
 // POST /api/sessions/:id/attachments {name, mediaType, data (base64)} -> AttachmentMeta  (max 20 MB)
-// POST /api/sessions/:id/messages {text, attachments?: string[] (ids)}
+// POST /api/sessions/:id/messages {text, attachments?: string[] (ids), mode?: "steer" | "next"}
+//   While the agent works: steer = read before its next step (Enter), next = a turn of its own once
+//   this one ends (Tab). Until read it is in SessionSummary.pending:
+// PATCH  /api/sessions/:id/queue/:qid {text}  -> SessionSummary (409 once read)
+// DELETE /api/sessions/:id/queue/:qid         -> SessionSummary (409 once read)
 // Images go to the model as images, PDFs as documents; every attachment is also copied into the
 // sandbox at sandboxPath so tools can use it.
 

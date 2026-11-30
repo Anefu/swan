@@ -64,10 +64,11 @@ memory:
   briefTokens: 1500
   autoDream: true       # run /dream when a context rolls over and when a conversation goes quiet
 
-# Tool permissions: deny > allow > ask > default. A rule is a tool name or glob (mcp__github__*), a
+# Tool permissions: deny > ask > allow > default (as credential rules), so an ask rule can carve
+# an exception out of a broad allow rule. A rule is a tool name or glob (mcp__github__*), a
 # command pattern such as "cd *" or "npm test*" (also written bash(cd *)), or tool(argument glob).
 # A command that joins several (cd app && npm test) is allowed when every part is, and denied when
-# any part is. A command's card can allow its program with any arguments ("ls *") until stopped,
+# any part is. A command's card can allow its program with any arguments ("ls *") for this conversation,
 # or always, which adds the rule here. "ls *" does not match a bare "ls"; bash(ls) does.
 permissions:
   default: ask

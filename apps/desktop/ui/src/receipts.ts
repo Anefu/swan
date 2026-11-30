@@ -196,9 +196,9 @@ export const TOOL_STATUS_TEXT: Record<ToolItem["status"], string | null> = {
   interrupted: "Interrupted",
 };
 
-/** Label for "Allow … until stopped": the exact command for bash, the tool name for anything else. */
+/** Label for "Allow … for this conversation": the exact command for bash, the tool name for anything else. */
 export function allowScopeLabel(item: { name: string }): string {
-  return item.name === "bash" ? "Allow this command until stopped" : `Allow ${item.name} until stopped`;
+  return item.name === "bash" ? "Allow this command for this conversation" : `Allow ${item.name} for this conversation`;
 }
 
 /** Concise consequence sentence for the approval card. */
@@ -254,21 +254,50 @@ const NOUNS: Record<string, [string, string, string]> = {
   "Checked agents": ["checked", "agent status", "agent statuses"],
 };
 
-/** "Read 3 files, ran 2 commands" for a run of consecutive tool calls. */
-export function summarizeTools(items: ToolItem[]): string {
+// What a kind of call is doing while one of them runs.
+const PROGRESSIVE: Record<string, string> = {
+  read: "reading",
+  ran: "running",
+  wrote: "writing",
+  edited: "editing",
+  called: "calling",
+  loaded: "loading",
+  used: "using",
+};
+
+/**
+ * "Read 3 files, ran 2 commands" for a run of consecutive tool calls; with `live`, a kind with a call
+ * still running reads "reading 3 files".
+ */
+// "Ran" -> "Running": a line's verb while its call is still at work.
+const RUNNING_VERB: Record<string, string> = {
+  Ran: "Running",
+  Read: "Reading",
+  Searched: "Searching",
+  Edited: "Editing",
+  Wrote: "Writing",
+  Called: "Calling",
+  "Loaded skill": "Loading skill",
+  "Replied to": "Replying to",
+  Stopped: "Stopping",
+  "Checked agents": "Checking agents",
+};
+export const runningVerb = (verb: string) => RUNNING_VERB[verb] ?? verb;
+
+export function summarizeTools(items: ToolItem[], live = false): string {
   const counts = new Map<string, number>();
+  const runningKinds = new Set<string>();
   for (const it of items) {
     const v = describeTool(it).verb;
     const key = NOUNS[v] ? v : "other";
     counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (live && it.status === "running") runningKinds.add(key);
   }
   const parts: string[] = [];
   for (const [v, n] of counts) {
-    if (v === "other") parts.push(`used ${n} ${n === 1 ? "tool" : "tools"}`);
-    else {
-      const [verb, one, many] = NOUNS[v];
-      parts.push(`${verb} ${n} ${n === 1 ? one : many}`);
-    }
+    const [verb, one, many] = v === "other" ? ["used", "tool", "tools"] : NOUNS[v];
+    const shown = runningKinds.has(v) ? (PROGRESSIVE[verb] ?? verb) : verb;
+    parts.push(`${shown} ${n} ${n === 1 ? one : many}`);
   }
   const s = parts.join(", ");
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -285,4 +314,12 @@ function editCounts(oldText: string, newText: string): string | null {
   const added = b.length - s - e;
   const removed = a.length - s - e;
   return [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ") || null;
+}
+
+/** The keys on every decision card: A allows once, ⇧A for this conversation, D denies. Nothing allows "always". */
+export function decisionForKey(key: string, shift: boolean): "allow" | "allow_session" | "deny" | null {
+  const k = key.toLowerCase();
+  if (k === "a") return shift ? "allow_session" : "allow";
+  if (k === "d" && !shift) return "deny";
+  return null;
 }

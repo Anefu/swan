@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ChatItem, SessionSummary } from "@ph/shared";
-import { agentLive, describeTool, type ToolItem } from "../receipts";
+import type { ChatItem, QueuedMessage as QueuedMessageT, SessionSummary } from "@ph/shared";
+import { agentLive, describeTool, runningVerb, type ToolItem } from "../receipts";
 import { conversationSession, useSelectedPersona, useStore } from "../store";
 import { sessionStatusLine, unreadyCredentials } from "../status";
 import { cls, useNow } from "../util";
@@ -15,6 +15,7 @@ import {
   Dots,
   HarnessReceipt,
   NoticeLine,
+  PersonaName,
   SignInCard,
   Thinking,
   ToolGroup,
@@ -26,18 +27,6 @@ import { Spinner } from "./ui";
 /** Remembered scroll offsets per persona. */
 const scrollMemory = new Map<string, { top: number; atBottom: boolean }>();
 
-const PROGRESSIVE: Record<string, string> = {
-  Ran: "Running",
-  Read: "Reading",
-  Searched: "Searching",
-  Edited: "Editing",
-  Wrote: "Writing",
-  Called: "Calling",
-  "Loaded skill": "Loading skill",
-  "Replied to": "Replying to",
-  Stopped: "Stopping",
-  "Checked agents": "Checking agents",
-};
 
 const FINISHED = new Set(["done", "error", "denied", "interrupted"]);
 
@@ -155,7 +144,6 @@ export function Conversation() {
   // Working, streaming and approvals are shown in the transcript; the line above the composer is for other states.
   const statusRaw = items.length === 0 && session?.status === "stopped" ? null : sessionStatusLine(session);
   const status = session?.status === "running" || session?.status === "starting" ? null : statusRaw;
-  const queued = session?.queued ?? 0;
   const backgroundText =
     background.length === 0
       ? null
@@ -185,10 +173,7 @@ export function Conversation() {
   } else if (items.length === 0) {
     body = (
       <div className="convo-state">
-        <p>Nothing here yet. Tell {persona.name} what to work on.</p>
-        <p className="muted">
-          Type <span className="mono">/</span> for commands. Credentials stay placeholders inside the sandbox.
-        </p>
+        <p>What should {persona.name} work on?</p>
       </div>
     );
   } else {
@@ -270,10 +255,13 @@ export function Conversation() {
             </div>
           )}
           <div className={cls("items", transcript?.source === "stale" && "is-stale")}>
+            <PersonaName.Provider value={persona.name}>
             <AgentNames.Provider value={agentNames}>
               {body}
               <WorkingLine session={session} items={items} />
+              {sid && session?.pending?.map((q) => <QueuedMessage key={q.id} q={q} sessionId={sid} />)}
             </AgentNames.Provider>
+            </PersonaName.Provider>
           </div>
         </div>
       </div>
@@ -283,19 +271,13 @@ export function Conversation() {
             Jump to latest <IconArrowRight size={13} className="rot90" />
           </button>
         )}
-        {(status || queued > 0 || backgroundText) && (
+        {(status || backgroundText) && (
           <div className="session-status" role="status" aria-live="polite">
             {status && <span className={`tone-${status.tone}`}>{status.text}</span>}
-            {queued > 0 && (
-              <span className="muted">
-                {status ? " · " : ""}
-                {queued === 1 ? "1 message will steer the next step" : `${queued} messages will steer the next step`}
-              </span>
-            )}
             {backgroundText && sid && (
               <>
                 <span className="tone-muted">
-                  {status || queued > 0 ? " · " : ""}
+                  {status ? " · " : ""}
                   {backgroundText}
                 </span>
                 <button
@@ -342,25 +324,27 @@ function renderItems(all: ChatItem[], sid: string, persona: Parameters<typeof To
       // A sub-agent that asked or runs in the background keeps its line, even once its call has returned.
       const settled = (t: ToolItem) =>
         FINISHED.has(t.status) && !(t.name === "agent" && agentLive(t)) && !(childrenOf.get(t.id) ?? []).some((c) => !FINISHED.has(c.status));
-      if (run.length >= 2 && run.every(settled)) {
-        out.push(<ToolGroup key={`g-${run[0].id}`} items={run} sessionId={sid} persona={persona} childrenOf={childrenOf} />);
-      } else {
-        for (const t of run)
-          out.push(
-            t.name === "agent" ? (
-              <AgentLine
-                key={t.id}
-                item={t}
-                sessionId={sid}
-                persona={persona}
-                subItems={childrenOf.get(t.id) ?? []}
-                oldestPendingId={oldestPendingId}
-              />
-            ) : (
-              <ToolLine key={t.id} item={t} sessionId={sid} persona={persona} promptOpen={t.id === oldestPendingId} />
-            ),
-          );
-      }
+      // Calls fold into one live line as they run and finish; decisions and agents at work keep their own lines.
+      // An answered question stays in view: it is part of the conversation.
+      const groupable = (t: ToolItem) => t.name !== "ask_user" && (settled(t) || (t.status === "running" && t.name !== "agent"));
+      const grouped = run.filter(groupable);
+      const rest = grouped.length >= 2 ? run.filter((t) => !groupable(t)) : run;
+      if (grouped.length >= 2) out.push(<ToolGroup key={`g-${grouped[0].id}`} items={grouped} sessionId={sid} persona={persona} childrenOf={childrenOf} />);
+      for (const t of rest)
+        out.push(
+          t.name === "agent" ? (
+            <AgentLine
+              key={t.id}
+              item={t}
+              sessionId={sid}
+              persona={persona}
+              subItems={childrenOf.get(t.id) ?? []}
+              oldestPendingId={oldestPendingId}
+            />
+          ) : (
+            <ToolLine key={t.id} item={t} sessionId={sid} persona={persona} promptOpen={t.id === oldestPendingId} />
+          ),
+        );
       continue;
     }
     const next = items[i + 1];
@@ -400,6 +384,8 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
   const last = items[items.length - 1];
   if (last && (last.kind === "assistant_text" || last.kind === "thinking") && last.streaming) return null;
   let text = session.status === "starting" ? session.statusDetail || "Starting the sandbox" : "Working";
+  let tool: string | null = null;
+  let ownCall = false;
   // Background agents and waiting questions are not what the parent is doing now.
   const background = new Set<string>();
   for (const it of items) if (it.kind === "tool_call" && it.agent?.background) background.add(it.id);
@@ -413,7 +399,9 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
       !(it.parentId && background.has(it.parentId))
     ) {
       const d = describeTool(it, names);
-      text = `${PROGRESSIVE[d.verb] ?? "Running"} ${d.target}`.trim();
+      tool = `${runningVerb(d.verb) === d.verb ? "Running" : runningVerb(d.verb)} ${d.target}`.trim();
+      // A call of the conversation's own shows on its line above; one inside a sub-agent is folded away.
+      ownCall = !it.parentId;
       break;
     }
     if (it.kind === "user") break;
@@ -425,6 +413,11 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
       break;
     }
   }
+  // The model's own account of what it is doing leads (Copilot's intent, once SessionSummary has it);
+  // the running command follows it.
+  const intent = session.status === "running" ? (session as SessionSummary & { intent?: string }).intent : undefined;
+  if (intent) text = intent;
+  else if (tool && !ownCall) text = tool;
   const secs = since ? Math.max(0, Math.round((now - Date.parse(since)) / 1000)) : null;
   return (
     <div className="working" role="status" aria-live="off">
@@ -435,8 +428,80 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
         {text}
         <Dots />
       </span>
+      {intent && tool && <span className="line-meta working-tool">· {tool}</span>}
       {secs !== null && <span className="line-meta">{secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`}</span>}
-      <span className="line-meta">· {navigator.platform.includes("Mac") ? "⌘." : "Ctrl+."} to stop</span>
+    </div>
+  );
+}
+
+/** A message sent while the agent worked: dimmed until it is read, and editable or removable until then. */
+function QueuedMessage({ q, sessionId }: { q: QueuedMessageT; sessionId: string }) {
+  const { actions } = useStore();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(q.text);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (busy) return;
+    if (text.trim() === q.text) return setEditing(false);
+    setBusy(true);
+    const ok = text.trim() ? await actions.editQueued(sessionId, q.id, text) : await actions.removeQueued(sessionId, q.id);
+    setBusy(false);
+    if (ok) setEditing(false);
+  };
+  const when = q.mode === "next" ? "sent when this turn ends" : "read before its next step";
+  return (
+    <div className="msg-queued" aria-label={`Queued message, ${when}`}>
+      {editing ? (
+        <div className="queued-edit">
+          <label className="sr-only" htmlFor={`queued-${q.id}`}>
+            Edit queued message
+          </label>
+          <textarea
+            id={`queued-${q.id}`}
+            autoFocus
+            value={text}
+            disabled={busy}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void save();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setText(q.text);
+                setEditing(false);
+              }
+            }}
+          />
+          <div className="queued-meta small muted">
+            <span className="grow">Enter saves · Esc</span>
+            <button type="button" className="link-btn small" disabled={busy} onClick={() => void save()}>
+              Save
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="user-block">{q.text || (q.attachments?.length ? `${q.attachments.length} attached` : "")}</div>
+      )}
+      {!editing && (
+        <div className="queued-meta small muted">
+          <span>Queued · {when}</span>
+          <button
+            type="button"
+            className="link-btn small"
+            onClick={() => {
+              setText(q.text);
+              setEditing(true);
+            }}
+          >
+            Edit
+          </button>
+          <button type="button" className="link-btn small" onClick={() => void actions.removeQueued(sessionId, q.id)}>
+            Remove
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -121,7 +121,7 @@ export interface Evaluation {
   prefixes?: string[]; // "npm test": allowing "npm test *" would cover them
 }
 
-interface Rule {
+export interface Rule {
   raw: string;
   name: string;
   arg?: string;
@@ -130,7 +130,7 @@ interface Rule {
 
 const EXACT = "=";
 
-function parseRule(raw: string): Rule {
+export function parseRule(raw: string): Rule {
   const m = /^([^()]+)\((.*)\)$/s.exec(raw.trim());
   if (m) {
     const arg = m[2]!;
@@ -142,7 +142,8 @@ function parseRule(raw: string): Rule {
 }
 
 /**
- * Rules: deny > allow > ask > default. A rule is a tool-name glob (`mcp__github__*`),
+ * Rules: deny > ask > allow > default, the same order as credential rules. What the user allowed
+ * for this conversation (sessionAllow) answers an ask rule. A rule is a tool-name glob (`mcp__github__*`),
  * `tool(argGlob)` matched against the tool's primary argument, e.g. `bash(git status*)`, or a
  * command pattern on its own (`cd *`). A command line that joins several commands is allowed only
  * when every part matches an allow rule, and denied (or asked) when any command it could run matches
@@ -152,6 +153,7 @@ function parseRule(raw: string): Rule {
 export class PermissionPolicy {
   private deny: Rule[];
   private allow: Rule[];
+  private session: Rule[];
   private ask: Rule[];
 
   constructor(
@@ -159,7 +161,8 @@ export class PermissionPolicy {
     sessionAllow: string[],
   ) {
     this.deny = cfg.deny.map(parseRule);
-    this.allow = [...cfg.allow, ...sessionAllow].map(parseRule);
+    this.allow = cfg.allow.map(parseRule);
+    this.session = sessionAllow.map(parseRule);
     this.ask = cfg.ask.map(parseRule);
   }
 
@@ -183,8 +186,8 @@ export class PermissionPolicy {
   }
 
   /** allow: rules covering the call, or null. A command line needs a rule for every part. */
-  private allowedBy(tool: ToolDef, arg: string | undefined, parts: string[] | null): Rule[] | null {
-    const named = this.allow.filter((r) => wildcardMatch(tool.name, r.name));
+  private static allowedBy(rules: Rule[], tool: ToolDef, arg: string | undefined, parts: string[] | null): Rule[] | null {
+    const named = rules.filter((r) => wildcardMatch(tool.name, r.name));
     const whole = named.find((r) => r.arg === undefined);
     if (whole) return [whole];
     if (arg === undefined) return null;
@@ -192,7 +195,7 @@ export class PermissionPolicy {
       const r = named.find((x) => PermissionPolicy.argMatches(x, arg));
       return r ? [r] : null;
     }
-    const exact = named.find((r) => r.exact && r.arg === arg); // "until stopped" on a line Swan cannot split
+    const exact = named.find((r) => r.exact && r.arg === arg); // "for this conversation" on a line Swan cannot split
     if (exact) return [exact];
     if (!parts?.length) return null;
     const used: Rule[] = [];
@@ -209,9 +212,14 @@ export class PermissionPolicy {
     const parts = tool.name === "bash" && arg !== undefined ? splitCommand(arg) : null;
     const segments = tool.name === "bash" && arg !== undefined ? commandSegments(arg) : [];
     for (const r of this.deny) if (this.hitsCommand(r, tool, arg, parts, segments)) return { mode: "deny", rule: `deny: ${r.raw}` };
-    const allowed = this.allowedBy(tool, arg, parts);
+    const ask = this.ask.find((r) => this.hitsCommand(r, tool, arg, parts, segments));
+    if (ask) {
+      const answered = PermissionPolicy.allowedBy(this.session, tool, arg, parts);
+      if (answered) return { mode: "allow", rule: `allowed for this conversation: ${answered.map((r) => r.raw).join(", ")}` };
+      return { mode: "ask", rule: `ask: ${ask.raw}`, ...this.commandHelp(parts) };
+    }
+    const allowed = PermissionPolicy.allowedBy([...this.allow, ...this.session], tool, arg, parts);
     if (allowed) return { mode: "allow", rule: `allow: ${allowed.map((r) => r.raw).join(", ")}` };
-    for (const r of this.ask) if (this.hitsCommand(r, tool, arg, parts, segments)) return { mode: "ask", rule: `ask: ${r.raw}`, ...this.commandHelp(parts) };
     return { mode: this.cfg.default, rule: `default: ${this.cfg.default}`, ...(this.cfg.default === "ask" ? this.commandHelp(parts) : {}) };
   }
 
@@ -222,7 +230,7 @@ export class PermissionPolicy {
    */
   private commandHelp(parts: string[] | null): Pick<Evaluation, "uncovered" | "prefixes"> {
     if (!parts?.length) return {};
-    const rules = this.allow.filter((r) => r.arg !== undefined && !r.exact && wildcardMatch("bash", r.name));
+    const rules = [...this.allow, ...this.session].filter((r) => r.arg !== undefined && !r.exact && wildcardMatch("bash", r.name));
     const uncovered = parts.filter((p) => !rules.some((r) => PermissionPolicy.argMatches(r, p)));
     const prefixes = uncovered.map(commandPrefix);
     return {
@@ -239,14 +247,14 @@ export class PermissionPolicy {
   /** Static view for the tools panel (no input available). */
   describe(tool: ToolDef): PermissionMode {
     for (const r of this.deny) if (r.arg === undefined && wildcardMatch(tool.name, r.name)) return "deny";
-    for (const r of this.allow) if (r.arg === undefined && wildcardMatch(tool.name, r.name)) return "allow";
+    // An arg-scoped ask rule means "sometimes asks": show it as ask.
     for (const r of this.ask) if (wildcardMatch(tool.name, r.name)) return "ask";
-    // An arg-scoped allow rule means "sometimes allowed": show it as ask.
+    for (const r of this.allow) if (r.arg === undefined && wildcardMatch(tool.name, r.name)) return "allow";
     return this.cfg.default;
   }
 
   /**
-   * The rules "Allow … until stopped" adds: for a command line, one per part (without `*`, which
+   * The rules "Allow … for this conversation" adds: for a command line, one per part (without `*`, which
    * would make it a pattern), so the same commands run again without asking; a line Swan cannot
    * split is allowed again only exactly as written.
    */

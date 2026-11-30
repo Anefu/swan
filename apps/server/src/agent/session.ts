@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { ApprovalBody, ChatItem, Checkpoint, Effort, FolderMount, MemoryRecord, PendingApproval, ServerEvent, SessionStatus, SessionSummary, SlashCommand, ToolCallStatus, ToolSummary } from "@ph/shared";
-import type { AttachmentMeta } from "@ph/shared";
+import type { AttachmentMeta, QueuedMessage } from "@ph/shared";
 import type { AttachmentStore } from "../attachments.js";
 import type { MemoryStore } from "../memory.js";
 import type { PersonaStore } from "../personas.js";
@@ -29,6 +29,7 @@ import { CLEAR_DIFFS, diffTools, permissionView } from "./diff-tools.js";
 import { CONVERSATIONS, conversationAsks, conversationTools, type ConversationAccess } from "./conversation-tools.js";
 import { hasTools } from "../sandbox/image.js";
 import { PermissionPolicy, type Evaluation } from "./permissions.js";
+import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
 import { IMAGE_CHARS, isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
 import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ProviderRegistry, type SystemPrompt, type ToolUse, type TurnResult } from "./providers.js";
 import { z } from "zod";
@@ -246,7 +247,9 @@ export class Session {
   private startedWith: Record<string, string> | null = null; // what the running container took at its start
   private restartFor: string[] | null = null; // of those, what has changed since: restart when nothing uses it
   private restarting: Promise<void> | null = null;
-  private queue: { text: string | ContentBlockParam[]; receiptId?: string; files?: { meta: AttachmentMeta; data: Buffer }[]; fromAgent?: boolean; trigger?: string; delivered?: boolean; hops?: number }[] = [];
+  // A user message sent while the agent works has an id: it shows as pending (and can be edited or
+  // removed) until it is read, and its transcript item is added then.
+  private queue: { text: string | ContentBlockParam[]; id?: string; display?: string; mode?: QueuedMessage["mode"]; files?: { meta: AttachmentMeta; data: Buffer }[]; fromAgent?: boolean; trigger?: string; delivered?: boolean; hops?: number }[] = [];
   private unattended = false; // the turn running was started by a watcher, a schedule or another conversation
   private deliveredTurn = false; // the turn running was started by another conversation
   private turnHops = 0; // sends in the chain that started the running turn
@@ -265,6 +268,7 @@ export class Session {
   private approvals = new Map<string, { resolve: (d: ApprovalBody) => void; info: PendingApproval; whenAway?: () => ApprovalBody }>();
   private netPending = new Map<string, Promise<boolean>>(); // host -> decision in flight
   private netDenied = new Set<string>(); // until stopped
+  private turnHosts = new Set<string>(); // allowed once: until the running turn ends
   private foreignNoticed = new Set<string>(); // hosts already named in a notice this run
   private persistSoon = debounce(() => void this.persist(), 400);
   readonly creds: SessionCredentials;
@@ -273,7 +277,7 @@ export class Session {
     private deps: SessionDeps,
     data: Persisted,
   ) {
-    this.summary = data.summary;
+    this.summary = { ...data.summary, messages: data.items.filter((it) => it.kind === "user").length };
     this.items = data.items;
     this.epochs = data.epochs;
     this.carry = data.carry;
@@ -353,7 +357,7 @@ export class Session {
    * expired, and whatever was in progress marked as ended, with the transcript repaired to match.
    */
   private static settle(deps: SessionDeps, data: Persisted, signInEnded: string): Session {
-    data.summary = { ...data.summary, status: "stopped", statusDetail: undefined, allowances: [], queued: 0, epoch: data.epochs.at(-1)?.n ?? 0 };
+    data.summary = { ...data.summary, status: "stopped", statusDetail: undefined, allowances: [], queued: 0, pending: undefined, epoch: data.epochs.at(-1)?.n ?? 0 };
     for (const it of data.items) {
       if (it.kind === "tool_call" && (it.status === "running" || it.status === "pending_approval")) it.status = "interrupted";
       if (it.kind === "tool_call" && it.agent && (it.agent.state === "running" || it.agent.state === "asking")) it.agent = { ...it.agent, state: "stopped", question: undefined };
@@ -372,11 +376,11 @@ export class Session {
    * so its first turn reads from the prompt cache. It starts stopped, as the user's conversation,
    * with no allowances or usage, and a sandbox of its own.
    */
-  fork(): Session {
+  fork(title = `${this.summary.title.slice(0, 113)} (fork)`): Session {
     const ts = nowIso();
     const data = structuredClone(this.snapshot());
-    const { trigger: _run, ...summary } = data.summary;
-    data.summary = { ...summary, id: randomId("s", 6), title: `${this.summary.title.slice(0, 113)} (fork)`, createdAt: ts, updatedAt: ts, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
+    const { trigger: _run, archived: _archived, ...summary } = data.summary;
+    data.summary = { ...summary, id: randomId("s", 6), title, forkedFrom: this.summary.title, createdAt: ts, updatedAt: ts, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
     data.proxyToken = randomId("", 24);
     return Session.settle(this.deps, data, "The conversation was forked before the sign-in finished");
   }
@@ -419,16 +423,24 @@ export class Session {
     }
   }
 
-  async deleteFile() {
+  /** Stops saving; the file goes to the trash, or is removed with `purge`. */
+  async deleteFile(purge = false) {
+    if (!purge) await this.persist();
     this.deleted = true;
     this.cancelIdleDream();
-    if (await exists(this.file)) await fs.rm(this.file);
+    if (!(await exists(this.file))) return;
+    if (purge) await fs.rm(this.file);
+    else await moveToTrash(this.file, this.id);
   }
 
   // ---------- events ----------
 
   private touch() {
-    this.summary = { ...this.summary, updatedAt: nowIso(), queued: this.queue.length };
+    const pending = this.queue.flatMap((q): QueuedMessage[] =>
+      q.id ? [{ id: q.id, text: q.display ?? "", mode: q.mode ?? "steer", ...(q.files?.length ? { attachments: q.files.map((f) => f.meta) } : {}) }] : [],
+    );
+    const { pending: _was, ...rest } = this.summary;
+    this.summary = { ...rest, updatedAt: nowIso(), queued: this.queue.length, ...(pending.length ? { pending } : {}) };
     this.deps.broadcast({ type: "session.updated", session: this.summary });
     this.persistSoon();
   }
@@ -446,6 +458,7 @@ export class Session {
 
   private addItem(item: ChatItem) {
     this.items.push(item);
+    if (item.kind === "user") this.summary = { ...this.summary, messages: (this.summary.messages ?? 0) + 1 };
     this.deps.broadcast({ type: "item.added", sessionId: this.id, item });
     this.persistSoon();
   }
@@ -489,8 +502,9 @@ export class Session {
 
   /**
    * The sandbox asked for a public host that is not on the allowlist. The request waits on an
-   * approval in the conversation: allow (until stopped), always (adds the host to the persona's
-   * config) or deny (remembered until stopped so a retrying tool does not re-prompt).
+   * approval in the conversation: allow (until the turn ends: one command opens many connections),
+   * for this conversation (the host, or the `*.domain` offered), always (adds the host to the
+   * persona's config) or deny (remembered until stopped so a retrying tool does not re-prompt).
    */
   requestNetwork(host: string, port: number): Promise<boolean> {
     if (this.netDenied.has(host)) return Promise.resolve(false);
@@ -513,6 +527,7 @@ export class Session {
       inputPreview: target,
       status: "pending_approval",
       approvalReason: "not in this persona's allowed hosts",
+      ...(hostWildcard(host) ? { allowPatterns: [hostWildcard(host)!] } : {}),
       ...(this.lastActivity ? { reason: `While running ${this.lastActivity.preview.slice(0, 120)}${this.lastActivity.reason ? `: ${this.lastActivity.reason}` : ""}` } : {}),
     };
     this.addItem(item);
@@ -536,11 +551,18 @@ export class Session {
             done(false, "denied", `Blocked ${target}${d.reason?.trim() ? `: ${d.reason.trim()}` : ""}. Other requests to it are blocked until the agent is stopped.`);
             return;
           }
-          if (!this.summary.allowances.includes(`net:${host}`)) this.setAllowances([...this.summary.allowances, `net:${host}`]);
+          if (d.decision === "allow") {
+            this.turnHosts.add(host);
+            this.refreshPolicy();
+            done(true, "done", `Allowed ${target} until this turn ends.`);
+            return;
+          }
+          const pattern = d.pattern && d.pattern === item.allowPatterns?.[0] && d.decision === "allow_session" ? d.pattern : host;
+          if (!this.summary.allowances.includes(`net:${pattern}`)) this.setAllowances([...this.summary.allowances, `net:${pattern}`]);
           if (d.decision === "allow_always") {
             void this.deps.personas.addNetworkHost(this.personaId, host).catch((e) => this.notice("error", `Could not save ${host} to the persona: ${errMsg(e)}`));
             done(true, "done", `Allowed ${target} and added it to this persona's allowed hosts.`);
-          } else done(true, "done", `Allowed ${target} until the agent is stopped.`);
+          } else done(true, "done", `Allowed ${pattern === host ? target : pattern} for this conversation.`);
         },
       });
       this.refreshStatus();
@@ -663,7 +685,7 @@ export class Session {
       personaId: this.personaId,
       token: this.proxyToken,
       // Hosts allowed "until stopped" ride along with the persona's own allowlist.
-      allowHosts: [...(cfg?.network.allow ?? []), ...this.summary.allowances.filter((a) => a.startsWith("net:")).map((a) => a.slice(4))],
+      allowHosts: [...(cfg?.network.allow ?? []), ...this.summary.allowances.filter((a) => a.startsWith("net:")).map((a) => a.slice(4)), ...this.turnHosts],
       internalHosts: cfg?.network.internal ?? [], // only from Settings, never from an "Allow" card
       otherCredentials: cfg?.network.otherCredentials ?? [], // the same
       ...this.creds.proxyFields(),
@@ -1095,7 +1117,7 @@ export class Session {
     ];
   }
 
-  async sendMessage(text: string, attachmentIds: string[] = []) {
+  async sendMessage(text: string, attachmentIds: string[] = [], mode: QueuedMessage["mode"] = "steer") {
     const trimmed = text.trim();
     if (!trimmed && !attachmentIds.length) throw new Error("empty message");
     if (trimmed.startsWith("/") && !attachmentIds.length) return this.command(trimmed);
@@ -1108,8 +1130,12 @@ export class Session {
       asked.resolve({ decision: "allow", answer: { selected: [], other: trimmed } });
       return;
     }
-    if (!files.length) return this.enqueue(trimmed, trimmed);
-    // Images reach the model as images and PDFs as documents; every file is also in the sandbox.
+    this.enqueue(trimmed, Session.messageContent(trimmed, files), files, mode);
+  }
+
+  /** Images reach the model as images and PDFs as documents; every file is also in the sandbox. */
+  private static messageContent(trimmed: string, files: { meta: AttachmentMeta; data: Buffer }[]): string | ContentBlockParam[] {
+    if (!files.length) return trimmed;
     const blocks: ContentBlockParam[] = [];
     for (const f of files) {
       if (f.meta.kind === "image") blocks.push({ type: "image", source: { type: "base64", media_type: f.meta.mediaType as "image/png", data: f.data.toString("base64") } });
@@ -1117,7 +1143,32 @@ export class Session {
     }
     const list = files.map((f) => `- ${f.meta.name} (${f.meta.mediaType}, ${f.meta.size} bytes) at ${f.meta.sandboxPath}`).join("\n");
     blocks.push({ type: "text", text: `${trimmed || "(see attachments)"}\n\nAttached files, also available in the sandbox:\n${list}` });
-    this.enqueue(trimmed, blocks, files);
+    return blocks;
+  }
+
+  /** Change a message that waits to be read. False when it was read already (or removed). */
+  editQueued(id: string, text: string): boolean {
+    const q = this.queue.find((x) => x.id === id);
+    const trimmed = text.trim();
+    if (!q) return false;
+    if (!trimmed && !q.files?.length) throw new Error("empty message: remove it instead");
+    Object.assign(q, { display: trimmed, text: Session.messageContent(trimmed, q.files ?? []) });
+    this.touch();
+    return true;
+  }
+
+  removeQueued(id: string): boolean {
+    const n = this.queue.length;
+    this.queue = this.queue.filter((x) => x.id !== id);
+    if (this.queue.length === n) return false;
+    this.touch();
+    return true;
+  }
+
+  /** A pending message is read now: it enters the transcript where the model sees it. */
+  private showQueued(q: (typeof this.queue)[number]) {
+    if (!q.id) return;
+    this.addItem({ kind: "user", id: randomId("it_", 6), ts: nowIso(), text: q.display ?? "", ...(q.files?.length ? { attachments: q.files.map((f) => f.meta) } : {}) });
   }
 
   /** Copy attachments into the running container so tools can open them. */
@@ -1152,6 +1203,12 @@ export class Session {
 
   rename(title: string) {
     this.summary = { ...this.summary, title };
+    this.touch();
+  }
+
+  setArchived(archived: boolean) {
+    const { archived: _was, ...rest } = this.summary;
+    this.summary = archived ? { ...rest, archived: true } : rest;
     this.touch();
   }
 
@@ -1192,16 +1249,18 @@ export class Session {
     return this.deps.runtime.exec(this.container, argv, { timeoutMs });
   }
 
-  private enqueue(display: string, content: string | ContentBlockParam[], files?: { meta: AttachmentMeta; data: Buffer }[]) {
+  private enqueue(display: string, content: string | ContentBlockParam[], files?: { meta: AttachmentMeta; data: Buffer }[], mode: QueuedMessage["mode"] = "steer") {
     this.unattended = false; // someone is here now
     this.attended = true;
     this.stopWhenDone = this.deleteWhenDone = false;
-    this.addItem({ kind: "user", id: randomId("it_", 6), ts: nowIso(), text: display, ...(files?.length ? { attachments: files.map((f) => f.meta) } : {}) });
+    if (this.summary.archived) this.setArchived(false);
     if (this.summary.title === "New conversation" || this.summary.title === "New session")
       this.summary = { ...this.summary, title: display.replace(/\s+/g, " ").slice(0, 60) };
-    const steering = this.loopRunning;
-    const receiptId = steering ? this.receipt("steer", "Queued", "Will steer the next step").id : undefined;
-    this.queue.push({ text: content, receiptId, files });
+    if (this.loopRunning) this.queue.push({ text: content, id: randomId("q_", 6), display, mode, files });
+    else {
+      this.addItem({ kind: "user", id: randomId("it_", 6), ts: nowIso(), text: display, ...(files?.length ? { attachments: files.map((f) => f.meta) } : {}) });
+      this.queue.push({ text: content, files });
+    }
     this.touch();
     if (!this.loopRunning) void this.runLoop();
   }
@@ -1231,22 +1290,21 @@ export class Session {
     for (const [id, a] of [...this.approvals]) if (a.info.name === "network_access" || a.info.name === "credential_use") this.approvals.get(id)?.resolve({ decision: "deny", reason: "stopped" });
     this.stopAgents();
     this.netDenied.clear();
+    this.turnHosts.clear();
     this.creds.reset();
-    for (const q of this.queue) if (q.receiptId) this.finishReceipt(q.receiptId, "Dropped by Stop", "error");
-    this.queue = [];
+    this.queue = []; // the app puts pending messages back in the message box
     // Temporary allowances expire on Stop and Interrupt.
     this.summary = { ...this.summary, allowances: [], queued: 0 };
     this.foreignNoticed.clear();
     this.touch();
   }
 
-  private finishReceipt(id: string, detail: string, status: "done" | "error") {
-    const it = this.items.find((x) => x.id === id);
-    if (it?.kind !== "receipt") return;
-    it.detail = detail;
-    it.status = status;
-    this.syncItem(it);
+  /** Pending messages the agent never read, named so their text isn't lost. */
+  private dropPending(why: string) {
+    for (const q of this.queue) if (q.id) this.notice("warn", `Not sent, because ${why}: “${(q.display ?? "").slice(0, 200)}”`);
   }
+
+
 
   approve(toolUseId: string, body: ApprovalBody) {
     const a = this.approvals.get(toolUseId);
@@ -1266,6 +1324,7 @@ export class Session {
         await this.restartIfDue(); // a change that waited for the last turn, or for a sub-agent
         await this.ensureStarted();
       } catch (e) {
+        this.dropPending("the conversation could not start");
         this.queue = [];
         this.notice("error", `Could not start the conversation: ${errMsg(e)}`);
         this.setStatus("error", errMsg(e));
@@ -1273,7 +1332,7 @@ export class Session {
       }
       while (this.queue.length) {
         const q = this.queue.shift()!;
-        if (q.receiptId) this.finishReceipt(q.receiptId, "Read before the next step", "done");
+        this.showQueued(q);
         this.touch();
         await this.prepareEpoch(typeof q.text === "string" ? q.text.length : messageChars([{ role: "user", content: q.text }]));
         await this.placeFiles(q.files);
@@ -1298,13 +1357,17 @@ export class Session {
     } catch (e) {
       const msg = e instanceof ProviderError ? e.message : `Agent loop error: ${errMsg(e)}`;
       log.error("session", `${this.id}: ${errMsg(e)}`);
-      for (const q of this.queue) if (q.receiptId) this.finishReceipt(q.receiptId, "Not sent: the turn failed", "error");
+      this.dropPending("the turn failed");
       this.queue = [];
       this.notice("error", msg);
       this.setStatus("error", msg);
     } finally {
       this.loopRunning = false;
       this.abort = null;
+      if (this.turnHosts.size) {
+        this.turnHosts.clear();
+        this.refreshPolicy();
+      }
       this.touch();
       await this.restartIfDue();
       await this.stopIfTriggerDone();
@@ -1318,7 +1381,7 @@ export class Session {
    * run's background agent) waits for an unattended turn of its own.
    */
   private takeSteering() {
-    const own = (q: (typeof this.queue)[number]) => !!q.delivered || !!q.trigger;
+    const own = (q: (typeof this.queue)[number]) => !!q.delivered || !!q.trigger || q.mode === "next";
     const steer = this.queue.filter((q) => !own(q));
     this.queue = this.queue.filter(own);
     return steer;
@@ -1444,6 +1507,7 @@ export class Session {
       e.contextTokens = estimated ? Math.ceil((systemText(e.frozen.system).length + JSON.stringify(e.frozen.tools).length + messageChars(e.messages)) / 3.5) : reported;
       e.measuredAt = e.messages.length;
       this.deps.usage.setContext(this.personaId, { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated, epoch: e.n });
+      this.summary = { ...this.summary, context: { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated, parts: contextParts(e, e.contextTokens) } };
       this.deps.broadcast({ type: "usage.updated", personaId: this.personaId });
 
       if (result.notice) this.notice(result.stopReason === "refusal" ? "warn" : "info", result.notice);
@@ -1465,12 +1529,12 @@ export class Session {
       if (this.queue.length && !ac.signal.aborted) {
         const steer = this.takeSteering();
         for (const q of steer) {
+          this.showQueued(q);
           await this.placeFiles(q.files);
           results.push({ type: "text", text: q.fromAgent ? "Update from a background agent:" : "New message from the user while you were working:" });
           if (typeof q.text === "string") results.push({ type: "text", text: q.text });
           else results.push(...q.text);
         }
-        for (const q of steer) if (q.receiptId) this.finishReceipt(q.receiptId, "Read before the next step", "done");
       }
       e.messages.push({ role: "user", content: results });
       this.touch();
@@ -1985,12 +2049,13 @@ export class Session {
    */
   private async rememberApproval(decision: "allow_session" | "allow_always", perm: Evaluation, tool: ToolDef, input: Record<string, unknown>) {
     const rules = perm.prefixes ? PermissionPolicy.prefixRules(perm.prefixes) : PermissionPolicy.alwaysAllowRules(tool, input);
-    if (decision === "allow_always" && perm.prefixes) {
+    // An ask rule beats an allow rule, so "always" can't be saved for a call one asked about.
+    if (decision === "allow_always" && perm.prefixes && !perm.rule.startsWith("ask:")) {
       try {
         await this.deps.personas.addAllowRules(this.personaId, rules);
         return;
       } catch (e) {
-        this.notice("error", `Could not save ${perm.prefixes.map((p) => `"${p} *"`).join(", ")} to the persona, so it is allowed until stopped: ${errMsg(e)}`);
+        this.notice("error", `Could not save ${perm.prefixes.map((p) => `"${p} *"`).join(", ")} to the persona, so it is allowed for this conversation: ${errMsg(e)}`);
       }
     }
     const added = rules.filter((r) => !this.summary.allowances.includes(r));
@@ -2266,6 +2331,28 @@ export class Session {
   }
 }
 
+/** The context's tokens split by where they come from, in proportion to their characters. */
+function contextParts(e: Epoch, tokens: number) {
+  const chars = { system: systemText(e.frozen.system).length, tools: JSON.stringify(e.frozen.tools).length, messages: messageChars(e.messages) };
+  const all = chars.system + chars.tools + chars.messages || 1;
+  return { system: Math.round((tokens * chars.system) / all), tools: Math.round((tokens * chars.tools) / all), messages: Math.round((tokens * chars.messages) / all) };
+}
+
+/** "*.npmjs.org" for registry.npmjs.org: one level, never over a bare suffix or an address. */
+export function hostWildcard(host: string): string | null {
+  const labels = host.split(".");
+  if (labels.length < 3 || /^[\d.]+$/.test(host) || host.includes(":")) return null;
+  // foo.co.uk, foo.com.au: the parent is a public suffix.
+  if (labels.length === 3 && labels[1]!.length <= 3 && labels[2]!.length === 2) return null;
+  return `*.${labels.slice(1).join(".")}`;
+}
+
+/** "X 2", or the next number free: a fork of "X 2" is "X 3". */
+export function forkTitle(title: string, taken: Set<string>): string {
+  const base = title.replace(/ \d+$/, "").slice(0, 110);
+  for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
+}
+
 export class SessionManager {
   private sessions = new Map<string, Session>();
   spendTurn?: (personaId: string) => Promise<string | null>; // set once triggers exist; says why a turn can't start
@@ -2325,6 +2412,7 @@ export class SessionManager {
   }
 
   async loadAll() {
+    await this.emptyOldTrash();
     for (const f of await fs.readdir(paths.sessions)) {
       if (!f.endsWith(".json")) continue;
       try {
@@ -2348,7 +2436,7 @@ export class SessionManager {
   async fork(id: string) {
     const src = this.sessions.get(id);
     if (!src) throw new Error(`conversation ${id} not found`);
-    const s = src.fork();
+    const s = src.fork(forkTitle(src.summary.title, new Set([...this.sessions.values()].map((x) => x.summary.title))));
     this.sessions.set(s.id, s);
     const own = new Set(src.items.map((it) => it.id));
     const [cp] = await Promise.all([
@@ -2364,7 +2452,7 @@ export class SessionManager {
 
   /** The conversation to open for a persona: the latest one the user started, created if absent. */
   conversation(personaId: string) {
-    const mine = [...this.sessions.values()].filter((s) => s.personaId === personaId && !s.summary.trigger).sort((a, b) => b.summary.updatedAt.localeCompare(a.summary.updatedAt));
+    const mine = [...this.sessions.values()].filter((s) => s.personaId === personaId && !s.summary.trigger && !s.summary.archived).sort((a, b) => b.summary.updatedAt.localeCompare(a.summary.updatedAt));
     return mine[0] ?? this.create(personaId);
   }
 
@@ -2391,15 +2479,36 @@ export class SessionManager {
     return [...this.sessions.values()].flatMap((s) => s.pendingApprovals()).sort((a, b) => a.since.localeCompare(b.since));
   }
 
-  async remove(id: string) {
+  /** Into the trash for TRASH_DAYS, or gone at once with `purge` (when its persona is deleted). */
+  async remove(id: string, purge = false) {
     const s = this.sessions.get(id);
     if (!s) return;
     await s.stop();
-    await s.deleteFile();
-    await this.deps.diffs.removeSession(id);
-    await this.deps.attachments.removeSession(id);
+    await s.deleteFile(purge);
+    if (purge) await this.dropFiles(id);
     this.sessions.delete(id);
     this.deps.broadcast({ type: "session.deleted", sessionId: id });
+  }
+
+  /** Undo a delete: the conversation comes back stopped, as after a restart. */
+  async restore(id: string) {
+    if (this.sessions.has(id)) return this.sessions.get(id)!;
+    if (!(await inTrash(id))) throw new Error("That conversation is no longer in the trash.");
+    const s = await Session.load(this.deps, trashFile(id));
+    if (!this.deps.personas.get(s.personaId)) throw new Error("Its persona was deleted.");
+    await fs.rename(trashFile(id), path.join(paths.sessions, `${id}.json`));
+    this.sessions.set(s.id, s);
+    this.deps.broadcast({ type: "session.updated", session: s.summary });
+    return s;
+  }
+
+  private async dropFiles(id: string) {
+    await this.deps.diffs.removeSession(id);
+    await this.deps.attachments.removeSession(id);
+  }
+
+  private async emptyOldTrash() {
+    for (const id of await purgeTrash()) await this.dropFiles(id);
   }
 
   onPersonasChanged() {

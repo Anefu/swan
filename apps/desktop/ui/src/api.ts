@@ -27,6 +27,7 @@ import type {
   ConnectionStatus,
   CredentialUpsert,
   MigrationNote,
+  RuleOrderNote,
   EgressEvent,
   FileEntry,
   PersonaSource,
@@ -175,6 +176,10 @@ export const api = {
   diffs: (sessionId: string) => request<DiffSummary[]>("GET", `/api/sessions/${enc(sessionId)}/diffs`),
   diff: (sessionId: string, id: string) => request<DiffView>("GET", `/api/sessions/${enc(sessionId)}/diffs/${enc(id)}`),
   renameSession: (id: string, title: string) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}`, { title }),
+  archiveSession: (id: string, archived: boolean) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}`, { archived }),
+  restoreSession: (id: string) => request<SessionSummary>("POST", `/api/sessions/${enc(id)}/restore`),
+  editQueued: (id: string, qid: string, text: string) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}/queue/${enc(qid)}`, { text }),
+  removeQueued: (id: string, qid: string) => request<SessionSummary>("DELETE", `/api/sessions/${enc(id)}/queue/${enc(qid)}`),
   forkSession: (id: string) => request<SessionSummary>("POST", `/api/sessions/${enc(id)}/fork`),
   tracker: (personaId: string) => request<TrackerItem[]>("GET", `/api/personas/${enc(personaId)}/tracker`),
   track: (personaId: string, item: { url: string; title?: string; kind?: string; status?: TrackStatus; note?: string }) =>
@@ -199,6 +204,8 @@ export const api = {
   connectionAction: (conn: string, action: ConnectionAction) =>
     request<ConnectionStatus>("POST", `/api/connections/${enc(conn)}/${action}`),
   migrationNote: () => request<MigrationNote | null>("GET", "/api/connections/migration"),
+  ruleOrderNote: () => request<RuleOrderNote | null>("GET", "/api/rule-order-note"),
+  dismissRuleOrderNote: () => request<Ok>("DELETE", "/api/rule-order-note"),
   dismissMigrationNote: () => request<Ok>("DELETE", "/api/connections/migration"),
   setProviderKey: (name: string, value: string) => request<ProviderStatus>("PUT", `/api/providers/${enc(name)}/key`, { value }),
   removeProviderKey: (name: string) => request<Ok>("DELETE", `/api/providers/${enc(name)}/key`),
@@ -209,8 +216,9 @@ export const api = {
     request<SessionSummary>("POST", "/api/sessions", title ? { personaId, title } : { personaId }),
   session: (id: string) => request<{ session: SessionSummary; items: ChatItem[] }>("GET", `/api/sessions/${enc(id)}`),
   sessionTools: (id: string) => request<ToolSummary[]>("GET", `/api/sessions/${enc(id)}/tools`),
-  sendMessage: (id: string, text: string, attachments?: string[]) =>
-    request<Ok>("POST", `/api/sessions/${enc(id)}/messages`, attachments && attachments.length ? { text, attachments } : { text }),
+  /** mode "next" waits for the running turn to end; "steer" (the default) is read before the next step. */
+  sendMessage: (id: string, text: string, attachments?: string[], mode?: "steer" | "next") =>
+    request<Ok>("POST", `/api/sessions/${enc(id)}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(mode === "next" ? { mode } : {}) }),
   interrupt: (id: string) => request<Ok>("POST", `/api/sessions/${enc(id)}/interrupt`),
   approve: (id: string, toolUseId: string, body: ApprovalBody) =>
     request<Ok>("POST", `/api/sessions/${enc(id)}/approvals/${enc(toolUseId)}`, body),

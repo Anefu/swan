@@ -10,11 +10,31 @@ const policy = (rules: { default?: "allow" | "ask" | "deny"; allow?: string[]; a
   new PermissionPolicy({ default: rules.default ?? "ask", allow: rules.allow ?? [], ask: rules.ask ?? [], deny: rules.deny ?? [] }, session);
 
 describe("PermissionPolicy", () => {
-  it("applies deny before allow before ask before the default", () => {
+  it("applies deny before ask before allow before the default", () => {
     const p = policy({ default: "deny", allow: ["mcp__github__*"], ask: ["mcp__github__create_*"], deny: ["mcp__github__delete_*"] });
     expect(p.evaluate(tool("mcp__github__delete_repo"), {}).mode).toBe("deny");
-    expect(p.evaluate(tool("mcp__github__create_issue"), {}).mode).toBe("allow");
+    expect(p.evaluate(tool("mcp__github__create_issue"), {}).mode).toBe("ask");
+    expect(p.evaluate(tool("mcp__github__get_issue"), {}).mode).toBe("allow");
     expect(p.evaluate(tool("write_file"), {}).mode).toBe("deny");
+  });
+
+  it("asks for a command an allow rule covers when an ask rule matches it", () => {
+    const p = policy({ allow: ["bash(git *)"], ask: ["git push*"] });
+    expect(p.evaluate(bash, { command: "git status" }).mode).toBe("allow");
+    expect(p.evaluate(bash, { command: "git push origin main" })).toMatchObject({ mode: "ask", rule: "ask: git push*" });
+    expect(p.describe(bash)).toBe("ask");
+  });
+
+  it("lets an allowance for this conversation answer an ask rule, but never a deny rule", () => {
+    const p = policy({ ask: ["git push*"], deny: ["bash(rm *)"] }, ["bash(git push origin main)", "bash(rm x)"]);
+    expect(p.evaluate(bash, { command: "git push origin main" })).toEqual({ mode: "allow", rule: "allowed for this conversation: bash(git push origin main)" });
+    expect(p.evaluate(bash, { command: "git push origin dev" }).mode).toBe("ask");
+    expect(p.evaluate(bash, { command: "rm x" }).mode).toBe("deny");
+  });
+
+  it("covers a command line with persona and conversation rules together", () => {
+    const p = policy({ allow: ["cd *"] }, ["bash(npm test)"]);
+    expect(p.evaluate(bash, { command: "cd app && npm test" }).mode).toBe("allow");
   });
 
   it("never lets an argument-scoped allow rule approve a chained shell command", () => {

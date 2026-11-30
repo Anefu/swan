@@ -73,6 +73,8 @@ export function Composer({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const commands = useCommands(persona);
   const working = isWorking(session);
+  const items = sessionId ? state.transcripts[sessionId]?.items : undefined;
+  const asked = useMemo(() => !!items?.some((it) => it.kind === "tool_call" && it.name === "ask_user" && it.status === "pending_approval"), [items]);
   const menuId = useId();
 
   const slashQuery = /^\/(\S*)$/.exec(text)?.[1] ?? null;
@@ -126,7 +128,7 @@ export function Composer({
   }, [quotes.length]);
   const blockReason = uploading ? "Waiting for uploads to finish" : failed ? "Remove the attachments that failed first" : null;
 
-  const submit = async (raw: string) => {
+  const submit = async (raw: string, mode: "steer" | "next" = "steer") => {
     const sentQuotes = quotes;
     const value = sentQuotes.length ? composeMessage(sentQuotes, raw) : raw.trim();
     if (sending || (!value && ready.length === 0)) return;
@@ -148,6 +150,7 @@ export function Composer({
       sessionId,
       value,
       ready.map((a) => a.meta!.id),
+      working ? mode : undefined,
     );
     setSending(false);
     if (ok) {
@@ -213,6 +216,10 @@ export function Composer({
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void submit(text);
+    } else if (e.key === "Tab" && !e.shiftKey && working && (text.trim() || ready.length) && !e.nativeEvent.isComposing) {
+      // While the agent works, Tab sends the message for after this turn instead of now.
+      e.preventDefault();
+      void submit(text, "next");
     }
   };
 
@@ -293,7 +300,7 @@ export function Composer({
             ref={taRef}
             rows={1}
             value={text}
-            placeholder={quotes.length ? `Anything else for ${persona.name}? (optional)` : `Message ${persona.name}…  (/ for commands)`}
+            placeholder={quotes.length ? `Anything else for ${persona.name}? (optional)` : asked ? `Answer ${persona.name}'s question…` : `Message ${persona.name}`}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
@@ -305,7 +312,6 @@ export function Composer({
             spellCheck
           />
           <SendStopButton
-            hasText={!!text.trim() || atts.length > 0 || quotes.length > 0}
             canSend={canSend}
             blockReason={blockReason}
             sending={sending || uploading}
@@ -319,6 +325,7 @@ export function Composer({
         <DecisionsShortcut className="compact" />
         <span className="grow" />
         <ModelSelectors persona={persona} />
+        <ContextRing session={session} />
       </div>
     </div>
   );
@@ -373,9 +380,8 @@ function QuoteCard({
   );
 }
 
-/** One small round button: Send when there is a draft (queued as steering while the agent works), Stop when working with an empty draft. */
+/** Send, with Stop beside it while the agent works: Enter steers its next step, Tab waits for the turn to end. */
 function SendStopButton({
-  hasText,
   canSend,
   blockReason,
   sending,
@@ -383,7 +389,6 @@ function SendStopButton({
   onSend,
   onStop,
 }: {
-  hasText: boolean;
   canSend: boolean;
   blockReason: string | null;
   sending: boolean;
@@ -391,25 +396,48 @@ function SendStopButton({
   onSend: () => void;
   onStop?: () => void;
 }) {
-  const stop = working && !hasText && !!onStop;
-  if (stop) {
-    return (
-      <button type="button" className="round-btn stop" aria-label={`Stop (${MOD}.)`} title={`Stop (${MOD}.)`} onClick={onStop}>
-        <IconStop size={12} />
-      </button>
-    );
-  }
   return (
-    <button
-      type="button"
-      className="round-btn"
-      aria-label={blockReason ? `Send (${blockReason.toLowerCase()})` : working ? "Send; it steers the next step" : "Send"}
-      title={blockReason ?? (working ? "Send (Enter). The agent uses it before its next decision." : "Send (Enter)")}
-      disabled={!canSend}
-      onClick={onSend}
-    >
-      {sending ? <Spinner size={12} /> : <IconArrowUp size={16} />}
-    </button>
+    <>
+      {working && onStop && (
+        <button type="button" className="round-btn stop" aria-label={`Stop (${MOD}.)`} title={`Stop (${MOD}.)`} onClick={onStop}>
+          <IconStop size={12} />
+        </button>
+      )}
+      <button
+        type="button"
+        className="round-btn"
+        aria-label={blockReason ? `Send (${blockReason.toLowerCase()})` : working ? "Send; read before its next step" : "Send"}
+        title={blockReason ?? (working ? "Send: read before its next step (Tab: after this turn)" : "Send (Enter)")}
+        disabled={!canSend}
+        onClick={onSend}
+      >
+        {sending ? <Spinner size={12} /> : <IconArrowUp size={16} />}
+      </button>
+    </>
+  );
+}
+
+const fmtK = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+/** How full the conversation's context is, as a small ring; the breakdown is in its tooltip. */
+function ContextRing({ session }: { session: SessionSummary | null }) {
+  const c = session?.context;
+  if (!c || c.limitTokens <= 0) return null;
+  const used = Math.min(1, c.usedTokens / c.limitTokens);
+  const pct = Math.round(used * 100);
+  const r = 7.5;
+  const len = 2 * Math.PI * r;
+  const tone = used >= 0.85 ? "var(--attention)" : "var(--accent)";
+  const breakdown = `Conversation ${fmtK(c.parts.messages)}, tools ${fmtK(c.parts.tools)}, instructions and memory ${fmtK(c.parts.system)}`;
+  const text = `Context: ${pct}% used · ${100 - pct}% left (${fmtK(c.usedTokens)} of ${fmtK(c.limitTokens)}${c.estimated ? ", estimated" : ""}). ${breakdown}.`;
+  return (
+    <span className="context-ring small" title={text} aria-label={text} role="img">
+      <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="10" cy="10" r={r} fill="none" stroke="var(--raised)" strokeWidth="3" />
+        <circle cx="10" cy="10" r={r} fill="none" stroke={tone} strokeWidth="3" strokeDasharray={`${used * len} ${len}`} transform="rotate(-90 10 10)" strokeLinecap="round" />
+      </svg>
+      {pct}%
+    </span>
   );
 }
 
