@@ -178,6 +178,7 @@ export interface SessionSummary {
   messages?: number; // the user's messages in the transcript (0: an empty conversation)
   // The latest request's context, split by source: instructions and memory, tool definitions, the conversation.
   context?: { usedTokens: number; limitTokens: number; estimated: boolean; parts: { system: number; tools: number; messages: number } };
+  intent?: string; // what the model says it is doing now ("Checking the configmap"), while it works
 }
 
 /** A message the user sent while the agent worked. Until it is read it can be edited or removed. */
@@ -642,6 +643,22 @@ export interface ProviderAllowance {
   available: boolean;
   detail: string; // "Unavailable for this connection" when not reported
   usagePage?: string;
+  observedAt: string;
+  quotas?: QuotaReading[]; // what the provider last reported about the account's allowance
+}
+
+/** One allowance the provider reported (Copilot: premium requests, AI credits). */
+export interface QuotaReading {
+  id: string; // the provider's quota id
+  label: string; // "Premium requests"
+  unit: "requests" | "ai_credits" | "tokens" | "unknown";
+  used?: number;
+  limit?: number; // absent when unlimited or not reported
+  remainingPercent?: number;
+  unlimited?: boolean;
+  exhausted?: boolean;
+  resetsAt?: string; // ISO time
+  resetEstimated?: boolean;
   observedAt: string;
 }
 

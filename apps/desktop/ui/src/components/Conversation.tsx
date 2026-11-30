@@ -413,9 +413,9 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
       break;
     }
   }
-  // The model's own account of what it is doing leads (Copilot's intent, once SessionSummary has it);
+  // The model's own account of what it is doing leads;
   // the running command follows it.
-  const intent = session.status === "running" ? (session as SessionSummary & { intent?: string }).intent : undefined;
+  const intent = session.status === "running" ? session.intent : undefined;
   if (intent) text = intent;
   else if (tool && !ownCall) text = tool;
   const secs = since ? Math.max(0, Math.round((now - Date.parse(since)) / 1000)) : null;

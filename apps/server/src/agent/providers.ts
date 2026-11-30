@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
-import type { Effort, ProviderModel, ProviderStatus, Usage } from "@ph/shared";
+import type { Effort, ProviderModel, ProviderStatus, QuotaReading, Usage } from "@ph/shared";
 import type { SecretStore } from "../secrets.js";
 import type { ProviderConfig, Settings } from "../settings.js";
 import { errMsg } from "../util.js";
@@ -47,6 +47,8 @@ export interface TurnCallbacks {
   onBlockStart(index: number, kind: "text" | "thinking"): void;
   onDelta(index: number, kind: "text" | "thinking", text: string): void;
   onBlockStop(index: number): void;
+  /** What the model says it is doing now, where the provider reports it (Copilot's assistant.intent). */
+  onIntent?(text: string): void;
 }
 
 export interface ToolUse {
@@ -63,6 +65,10 @@ export interface TurnResult {
   usage: Usage;
   notice?: string;
   credits?: number; // provider billing units for this step (Copilot AI credits), when reported
+  /** The provider's own count of the context after this step, and its limit, where it reports them. */
+  context?: { tokens: number; limit: number };
+  /** The provider removed or summarised history on its own; why the next step starts a new context. */
+  contextLost?: string;
 }
 
 export class ProviderError extends Error {}
@@ -349,6 +355,11 @@ export class ProviderRegistry {
     } catch {
       return undefined;
     }
+  }
+
+  /** The allowances a provider last reported for its account (Copilot only, after its first request). */
+  quotas(name: string): QuotaReading[] {
+    return this.settings.providers[name]?.type === "copilot" ? (this.copilot.get(name)?.quotas() ?? []) : [];
   }
 
   /** Free per-session provider state (the copilot runtime session). */

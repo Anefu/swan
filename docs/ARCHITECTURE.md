@@ -369,6 +369,17 @@ Copilot's own agent runtime. To keep the harness in charge of the loop:
   its token comes only from `COPILOT_GITHUB_TOKEN` (or, with `useLoggedInUser`, the GitHub CLI login: SDK empty mode cannot see a `copilot login`).
 - Model-provider keys are plain secrets, not connections, so no persona rule can name them and the
   egress proxy can never inject them into sandbox traffic.
+- The runtime's own context changes are not left to it. Swan owns rollover, so it reads
+  `session.usage_info` (the runtime's count and limit replace Swan's estimate, and the limit is
+  learned) and treats `session.truncation`, a non-empty `session.compaction_complete` and
+  `session.context_cleared` as lost history: one notice in the conversation, and the next step
+  starts a new Swan context from a checkpoint (`TurnResult.contextLost`). Between turns they mark
+  the runtime session dirty, so it is rebuilt from Swan's transcript.
+- `session.quota_observation` readings (premium requests, AI credits; newest per quota id) fill the
+  Usage pane's provider allowance. They arrive with requests, so nothing is shown until Copilot's
+  first request after Swan starts.
+- `assistant.intent` ("Checking the configmap") becomes the session's `intent` while it is running,
+  shown on the working line ahead of the command being run.
 
 ## Proxies and mirrors
 

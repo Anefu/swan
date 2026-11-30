@@ -105,6 +105,7 @@ interface Epoch {
   startedAt: string;
   contextTokens?: number; // input context of the latest request in this epoch
   measuredAt?: number; // how many messages that request carried; later ones are not in contextTokens yet
+  dropped?: string; // the provider removed or summarised history on its own: the next step starts a new context
 }
 
 interface Persisted {
@@ -446,7 +447,8 @@ export class Session {
   }
 
   private setStatus(status: SessionStatus, detail?: string) {
-    this.summary = { ...this.summary, status, statusDetail: detail };
+    // The model's intent describes the work in progress; it goes when the work stops.
+    this.summary = { ...this.summary, status, statusDetail: detail, intent: status === "running" ? this.summary.intent : undefined };
     this.touch();
   }
 
@@ -872,6 +874,22 @@ export class Session {
   /** The model's prompt limit where known (from its provider, or learned from a refusal); budget.key is "provider/model". */
   private budget: { key: string; tokens: number } | undefined;
 
+  /**
+   * What the provider said about its own context (Copilot): its count replaces Swan's estimate, its
+   * limit is learned, and history it dropped on its own makes the next step start a new context.
+   */
+  private applyProviderContext(e: Epoch, result: Pick<TurnResult, "context" | "contextLost">) {
+    const c = result.context;
+    if (c) {
+      if (c.limit > 0 && c.limit < this.contextLimit()) this.budget = { key: `${e.model.provider}/${e.model.id}`, tokens: c.limit };
+      if (!result.contextLost && c.tokens > 0) {
+        e.contextTokens = c.tokens;
+        e.measuredAt = e.messages.length;
+      }
+    }
+    if (result.contextLost) e.dropped = result.contextLost;
+  }
+
   /** Tokens a request may carry: contextLimitTokens, or less where the current model takes less. */
   private contextLimit(): number {
     const m = this.epoch?.model ?? this.currentModel();
@@ -896,6 +914,8 @@ export class Session {
     // Tools added since this context began (a new skill, MCP server or Swan version) reach the model only in a fresh one.
     const added = [...this.liveTools.keys()].filter((n) => !e.frozen.tools.some((t) => t.name === n));
     if (added.length) return `new tools: ${added.slice(0, 5).join(", ")}${added.length > 5 ? "…" : ""}`;
+    // The model no longer sees part of this context, so Swan's checkpoint takes over from here.
+    if (e.dropped) return e.dropped;
     const used = this.projectedTokens(e, incoming);
     const limit = this.contextLimit();
     const share = `${Math.round((used / limit) * 100)}% of ${Math.round(limit / 1000)}k tokens`;
@@ -1467,6 +1487,12 @@ export class Session {
                 this.syncItem(it);
               }
             },
+            onIntent: (text) => {
+              const intent = text.replace(/\s+/g, " ").slice(0, 120);
+              if (intent === this.summary.intent) return;
+              this.summary = { ...this.summary, intent };
+              this.touch();
+            },
           },
         );
       } catch (err) {
@@ -1506,8 +1532,10 @@ export class Session {
       const estimated = reported <= 0;
       e.contextTokens = estimated ? Math.ceil((systemText(e.frozen.system).length + JSON.stringify(e.frozen.tools).length + messageChars(e.messages)) / 3.5) : reported;
       e.measuredAt = e.messages.length;
-      this.deps.usage.setContext(this.personaId, { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated, epoch: e.n });
-      this.summary = { ...this.summary, context: { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated, parts: contextParts(e, e.contextTokens) } };
+      this.applyProviderContext(e, result);
+      const measured = estimated && !result.context;
+      this.deps.usage.setContext(this.personaId, { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated: measured, epoch: e.n });
+      this.summary = { ...this.summary, context: { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated: measured, parts: contextParts(e, e.contextTokens) } };
       this.deps.broadcast({ type: "usage.updated", personaId: this.personaId });
 
       if (result.notice) this.notice(result.stopReason === "refusal" ? "warn" : "info", result.notice);

@@ -71,16 +71,29 @@ export class ModelCatalog {
   }
 
   /**
-   * Account allowance. No provider here exposes a verified read-only quota endpoint for these
-   * connections yet, so this says so instead of estimating.
+   * Account allowance: what Copilot's runtime last reported (quota observations arrive with its
+   * requests). Other providers expose no verified read-only quota endpoint, so this says so instead
+   * of estimating.
    */
   allowance(name: string): ProviderAllowance {
     const cfg = this.settings.providers[name];
     if (!cfg) throw new Error(`unknown provider "${name}"`);
+    const quotas = this.providers.quotas(name);
+    if (quotas.length) {
+      const observed = quotas.map((q) => q.observedAt).sort().at(-1)!;
+      return {
+        provider: name,
+        available: true,
+        detail: "As Copilot last reported it.",
+        usagePage: USAGE_PAGES[cfg.type],
+        observedAt: observed,
+        quotas,
+      };
+    }
     return {
       provider: name,
       available: false,
-      detail: cfg.type === "copilot" ? "Per-request AI credits are counted in Swan usage; the remaining allowance is not reported to apps." : "Unavailable for this connection",
+      detail: cfg.type === "copilot" ? "Copilot reports the allowance with its first request after Swan starts." : "Unavailable for this connection",
       usagePage: cfg.baseURL && !cfg.baseURL.includes("openai.com") ? undefined : USAGE_PAGES[cfg.type],
       observedAt: nowIso(),
     };

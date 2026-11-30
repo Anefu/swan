@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Checkpoint, MemoryChange, MemoryRecord, MemoryType, PersonaSummary, ProviderAllowance, UsageReport, UsageTotals } from "@ph/shared";
+import type { Checkpoint, MemoryChange, MemoryRecord, MemoryType, PersonaSummary, ProviderAllowance, QuotaReading, UsageReport, UsageTotals } from "@ph/shared";
 import { api } from "../api";
 import { DEFAULT_MEMORY_PANE, useSelectedPersona, useStore, type MemoryPaneState } from "../store";
 import { clockTime, cls, errorMessage, fmtNumber, fmtTokens, fmtUsd, fullTime, isMissingEndpoint, relTime, useNow } from "../util";
@@ -713,7 +713,7 @@ function UsageView({ persona, ps, set }: { persona: PersonaSummary; ps: MemoryPa
           </div>
         ) : a ? (
           <>
-            <p>{a.available ? a.detail : a.detail || "Unavailable for this connection"}</p>
+            {a.quotas?.length ? a.quotas.map((q) => <QuotaMeter key={q.id} q={q} />) : <p>{a.available ? a.detail : a.detail || "Unavailable for this connection"}</p>}
             <div className="row gap wrap small muted">
               <span title={fullTime(a.observedAt)}>{agoText(a.observedAt, now, "Checked")}</span>
               {allowance.error && <span className="tone-attention">Stale: {allowance.error}</span>}
@@ -771,6 +771,41 @@ function Totals({ t }: { t: UsageTotals }) {
       <dt>Requests</dt>
       <dd>{fmtNumber(t.requests)}</dd>
     </dl>
+  );
+}
+
+const QUOTA_UNIT: Record<QuotaReading["unit"], string> = { requests: "", ai_credits: " credits", tokens: " tokens", unknown: "" };
+
+/** One allowance as the provider reported it: "312 of 1,500 used", a meter, and when it resets. */
+export function QuotaMeter({ q }: { q: QuotaReading }) {
+  const unit = QUOTA_UNIT[q.unit];
+  const amount = (n: number) => (q.unit === "tokens" ? fmtTokens(n) : fmtNumber(n));
+  const usedPct = q.remainingPercent !== undefined ? Math.min(100, Math.max(0, 100 - q.remainingPercent)) : q.limit && q.used !== undefined ? Math.min(100, (q.used / q.limit) * 100) : undefined;
+  const summary = q.unlimited
+    ? "Unlimited"
+    : q.exhausted
+      ? "Used up"
+      : q.used !== undefined && q.limit !== undefined
+        ? `${amount(q.used)} of ${amount(q.limit)}${unit} used`
+        : usedPct !== undefined
+          ? `${Math.round(100 - usedPct)}% left`
+          : q.used !== undefined
+            ? `${amount(q.used)}${unit} used`
+            : "";
+  const reset = q.resetsAt ? new Date(q.resetsAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
+  return (
+    <div className="context">
+      <div className="row gap small">
+        <span className="grow">{q.label}</span>
+        <span className={cls(q.exhausted ? "tone-attention" : "muted")}>{summary}</span>
+      </div>
+      {usedPct !== undefined && !q.unlimited && (
+        <div className="meter" role="meter" aria-label={`${q.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(usedPct)} aria-valuetext={summary}>
+          <span style={{ width: `${usedPct}%` }} />
+        </div>
+      )}
+      {reset && <p className="hint">{q.resetEstimated ? `Resets around ${reset}` : `Resets ${reset}`}</p>}
+    </div>
   );
 }
 
