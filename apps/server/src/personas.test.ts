@@ -60,3 +60,46 @@ describe("http MCP servers", () => {
     expect(urlErrors(srv("http://localhost:3000/mcp", "Bearer static"))).toEqual([]);
   });
 });
+
+describe("persona files in workspace mode", () => {
+  // Commands run as Swan's user there: a change to a persona's file that didn't come through Swan
+  // (an agent widening its own rules) waits for the user.
+  const ws = { ...settings, runtime: { type: "workspace" } } as unknown as Settings;
+  const make = () => new PersonaStore(ws, new ConnectionManager(new SecretStore(), ws), new SkillRegistry(ws));
+  const file = () => `${paths.personas}/guarded.yaml`;
+
+  it("keep their approved settings when the file changes outside Swan, until you accept or discard", async () => {
+    await fs.mkdir(paths.personas, { recursive: true });
+    const a = make();
+    await a.save("guarded", "name: Guarded\npermissions:\n  default: ask\n", { create: true });
+    await fs.writeFile(file(), "name: Guarded\npermissions:\n  default: allow\n");
+    await a.load();
+    expect(a.get("guarded")!.config!.permissions.default).toBe("ask");
+    expect(a.summary(a.get("guarded")!).changedOutside).toBe(true);
+    const change = a.outsideChange("guarded")!;
+    expect(change.changed).toContain("default: allow");
+    await expect(a.save("guarded", "name: Guarded\n")).rejects.toThrow(/changed outside Swan/);
+    // After a restart it still waits.
+    const b = make();
+    await b.load();
+    expect(b.get("guarded")!.config!.permissions.default).toBe("ask");
+    await expect(b.settleOutsideChange("guarded", "accept", "0".repeat(64))).rejects.toThrow(/changed again/);
+    await b.settleOutsideChange("guarded", "accept", change.hash);
+    expect(b.get("guarded")!.config!.permissions.default).toBe("allow");
+    expect(b.summary(b.get("guarded")!).changedOutside).toBeUndefined();
+    // Discard puts the approved text back.
+    await fs.writeFile(file(), "name: Guarded\npermissions:\n  default: allow\n  allow: [bash]\n");
+    await b.load();
+    await b.settleOutsideChange("guarded", "discard");
+    expect(await fs.readFile(file(), "utf8")).not.toContain("allow: [bash]");
+    await b.remove("guarded");
+  });
+
+  it("with Podman, an edit on disk is the user's own and applies at once", async () => {
+    await store.save("podman-edit", "name: P\npermissions:\n  default: ask\n", { create: true });
+    await fs.writeFile(`${paths.personas}/podman-edit.yaml`, "name: P\npermissions:\n  default: deny\n");
+    await store.load();
+    expect(store.get("podman-edit")!.config!.permissions.default).toBe("deny");
+    await store.remove("podman-edit");
+  });
+});

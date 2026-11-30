@@ -143,6 +143,16 @@ What this gives up, by design: commands can bypass the proxy and read the server
 read-only folders aren't enforced. The workspace's network policy is the boundary, and Swan there
 holds no secrets beyond its model sign-in. Invariants 1, 6 and 8 hold only for the Podman runtime.
 
+Commands could also write Swan's files, and persona files and playbooks are policy (rules,
+pre-approved commands). So in this mode persona changes are accepted only through Swan's UI and
+API: Swan keeps the hash and a copy of each persona file it wrote or the user accepted
+(`personas/.approved/`, read once at start); a file that changed otherwise keeps its approved
+settings and the app shows the diff with Accept and Discard. Playbooks, in every mode, run only in
+a version saved or approved in Swan (`playbooks/approved.json`, also read once), checked by hash
+before each run and each resume. This closes the path where an agent edits those files; a process
+that deliberately forges Swan's own records and restarts it, or uses the API token (readable by
+the same user), is not stopped. Running commands as a separate user would be the full fix.
+
 ### Away mode
 
 The hub counts connected windows. When none has been connected for `awayAfterSeconds`, the
@@ -304,6 +314,28 @@ subcommand, `git status`) with any arguments: "for this conversation" adds those
 interpreters, `env`, `sudo`, `xargs`, `find` and similar), paths and lines Swan cannot split get
 no such offer; "for this conversation" then allows the exact parts, or the exact line. The list is best
 effort: command rules decide what asks, the sandbox and credential rules are the boundary.
+
+## Playbooks
+
+A playbook (`playbooks/`, design in [design/playbooks.md](design/playbooks.md)) is TypeScript whose
+types Node strips (`module.stripTypeScriptTypes`), run in QuickJS compiled to WebAssembly
+(`engine.ts`): no file system, network, clock or randomness, a 64 MB heap and a 5 s budget between
+calls. The body reaches outside only through host calls (`run`, `agent`, `approve`, `notify`,
+`suggest`, `decisions`, `sleep`/`until`, `checkpoint`, `end`, `playbook`, `now`), each recorded in
+`playbooks/runs/<id>/record.jsonl` with its result. A restart replays the record without
+repeating the calls; after a `checkpoint()` the record is dropped and a resumed run starts the body
+again from the top with its saved state (`state.json`, checked against `meta.state`). Wake-up times
+are stored, so an overdue run wakes once. Limits (time, iterations, agent turns, spend) are the
+host's, whatever the code does.
+
+Each run gets a session of its own (`SessionSummary.runId`, kept out of the conversation list) that
+hosts its steps: a command is a `bash` call on that session, so it runs in the persona's sandbox
+with its proxy and credentials, shows as a command line on the run's page, and is gated by the
+persona's rules (deny always holds; an approval mode only decides what would otherwise ask, and
+unattended runs use the unattended rules). An `agent()` step is a sub-agent there with a `result`
+tool typed by the step's `output`. `${}` values in `run` are shell-quoted by the host. Agents start
+playbooks with `run_playbook`, whose rules match the playbook's name. Schedules and watchers
+(`meta.on`, and the persona's own) start runs; a triggered turn is a run of its own too.
 
 ## Agent loop
 

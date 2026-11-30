@@ -173,6 +173,24 @@ const SCRIPTS: Record<string, Step[]> = {
     { tool: "plan", args: { steps: [{ text: "Find why workers time out", status: "done" }, { text: "Find where the pool size is set", status: "done" }, { text: "Raise the pool size to 10", status: "done" }, { text: "Watch the rollout", status: "in_progress" }] } },
     { text: "Raised the pool size to 10 in pool.ts and values.yaml. Watching the rollout next." },
   ],
+  // Playbooks: an agent step that checks and answers with `result`; one that never answers; a
+  // conversation that starts a playbook and waits for it.
+  "pb-step-check": [
+    { tool: "bash", args: { command: "echo checked" } },
+    { tool: "result", args: { healthy: true, summary: "all good" } },
+    { text: "Answered." },
+  ],
+  "pb-step-mute": [{ text: "I'd rather not say." }],
+  "pb-step-review": [
+    { tool: "bash", args: { command: "echo 'MR !512 merged, pipeline green'" } },
+    { tool: "result", args: { kind: "close", key: "close-512", text: "Close PROJ-1432? MR !512 merged and its pipeline passed." } },
+    { text: "Answered." },
+  ],
+  "pb-run-demo": [
+    { tool: "run_playbook", args: { name: "e2e-demo", inputs: { who: "Ada" }, wait: true } },
+    { text: "The playbook finished." },
+  ],
+  "pb-run-forbidden": [{ tool: "run_playbook", args: { name: "forbidden", wait: true } }, { text: "That one isn't allowed." }],
   chain: [
     { tool: "bash", args: { command: "cd /workspace && ls -la" } },
     { tool: "bash", args: { command: "cd /tmp && ls" } },

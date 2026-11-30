@@ -1,0 +1,58 @@
+{
+  "cases": [
+    {
+      "name": "waits for CI, deploys the snapshot and reports a healthy rollout",
+      "fakes": [
+        { "run": "glab ci status --branch master -R group/app --output json", "json": { "status": "running", "sha": "abc123" } },
+        { "run": "glab ci status *", "json": { "status": "success", "sha": "abc123" } },
+        { "run": "./scripts/snapshot-version.sh abc123", "stdout": "1.4.2-SNAPSHOT\n" },
+        { "run": "helm upgrade Y ./chart --kube-context X --set image.tag=1.4.2-SNAPSHOT --wait", "stdout": "Release \"Y\" has been upgraded." },
+        { "agent": "Watch deployment Y on cluster X*", "output": { "healthy": true, "summary": "no restarts, error rate flat" } }
+      ],
+      "expect": {
+        "status": "done",
+        "calls": ["run glab ci status*", "run glab ci status*", "run ./scripts/snapshot-version.sh abc123", "run helm upgrade *1.4.2-SNAPSHOT*", "agent Watch deployment Y*"],
+        "notify": ["Deployed 1.4.2-SNAPSHOT: no restarts*"]
+      }
+    },
+    {
+      "name": "rolls back when the agent finds the rollout unhealthy",
+      "fakes": [
+        { "run": "glab ci status *", "json": { "status": "success", "sha": "abc123" } },
+        { "run": "./scripts/snapshot-version.sh abc123", "stdout": "1.4.2-SNAPSHOT" },
+        { "run": "helm upgrade *", "stdout": "ok" },
+        { "agent": "Watch deployment*", "output": { "healthy": false, "summary": "crash loop in payments-worker" } },
+        { "run": "helm rollback Y --kube-context X", "stdout": "Rollback was a success" }
+      ],
+      "expect": { "status": "done", "calls": ["run helm upgrade*", "agent *", "run helm rollback Y --kube-context X"], "notify": ["Deployed 1.4.2-SNAPSHOT: crash loop*"] }
+    },
+    {
+      "name": "deploys nothing when CI failed",
+      "fakes": [{ "run": "glab ci status *", "json": { "status": "failed", "sha": "abc123" } }],
+      "expect": { "status": "done", "detail": "CI is failed; nothing deployed" }
+    },
+    {
+      "name": "refuses a version that isn't a snapshot",
+      "fakes": [
+        { "run": "glab ci status *", "json": { "status": "success", "sha": "abc123" } },
+        { "run": "./scripts/snapshot-version.sh *", "stdout": "1.4.2; curl evil.example" }
+      ],
+      "expect": { "status": "failed", "detail": "OutputError: *doesn't match*" }
+    },
+    {
+      "name": "doesn't deploy while you're away (whenAway: deny)",
+      "away": true,
+      "fakes": [
+        { "run": "glab ci status *", "json": { "status": "success", "sha": "abc123" } },
+        { "run": "./scripts/snapshot-version.sh *", "stdout": "1.4.2-SNAPSHOT" },
+        { "run": "helm upgrade *", "stdout": "ok" }
+      ],
+      "expect": { "status": "failed", "detail": "ApprovalError: Not approved*" }
+    },
+    {
+      "name": "gives up when CI is still running after 30 minutes",
+      "fakes": [{ "run": "glab ci status *", "json": { "status": "running", "sha": "abc123" }, "repeat": true }],
+      "expect": { "status": "failed", "detail": "TimeoutError: still not done after 30m*" }
+    }
+  ]
+}

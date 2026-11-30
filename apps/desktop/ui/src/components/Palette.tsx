@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { PlaybookSummary } from "@ph/shared";
+import { api } from "../api";
 import { remember, searchPalette, type PaletteItem } from "../palette";
 import { isWorking } from "../status";
 import { conversationSession, useStore, type DockMode } from "../store";
@@ -18,6 +20,7 @@ const PERSONA_SECTIONS: [string, string, string?][] = [
   ["subagents", "Sub-agents", "agents"],
   ["triggers", "Schedules", "watchers reminders"],
   ["away", "While you're away", "unattended"],
+  ["playbooks", "Playbooks", "automation procedures runs"],
   ["memory", "Memory"],
 ];
 const SWAN_SECTIONS: [string, string, string?][] = [
@@ -35,6 +38,7 @@ const DOCKS: [DockMode, string, string?][] = [
   ["attachments", "Show attachments", "files"],
   ["tracker", "Show tracked work", "tracker tickets merge requests"],
   ["triggers", "Show schedules and watchers", "triggers"],
+  ["runs", "Show runs", "playbooks automation"],
 ];
 
 const when = (iso: string) => {
@@ -58,6 +62,8 @@ function Icon({ kind }: { kind: PaletteItem["icon"] }) {
       return <IconRewind {...p} />;
     case "diff":
       return <IconDiff {...p} />;
+    case "play":
+      return <IconPlay {...p} />;
     case "plus":
       return <IconPlus {...p} />;
     default:
@@ -107,6 +113,10 @@ export function Palette() {
   const items = sid ? state.transcripts[sid]?.items : undefined;
   const lastMessage = useMemo(() => [...(items ?? [])].reverse().find((it) => it.kind === "user" && !it.trigger), [items]);
   const names = useMemo(() => new Map(state.personas.map((p) => [p.id, p.name])), [state.personas]);
+  const [playbooks, setPlaybooks] = useState<PlaybookSummary[] | null>(null);
+  useEffect(() => {
+    void api.playbooks().then(setPlaybooks, () => setPlaybooks([]));
+  }, []);
 
   const all = useMemo<(PaletteItem & { run: () => void })[]>(() => {
     const out: (PaletteItem & { run: () => void })[] = [];
@@ -126,8 +136,13 @@ export function Palette() {
     out.push({ id: "a:swan", group: "Actions", label: "Swan settings", hint: `${MOD} ,`, icon: "settings", run: () => actions.openSwanSettings() });
     if (pid) for (const [mode, label, kw] of DOCKS) out.push({ id: `a:dock:${mode}`, group: "Actions", label, keywords: kw, icon: "action", run: () => actions.openDock(mode) });
 
+    // "Run deploy-snapshot…": the inputs form, then the run's page.
+    for (const p of playbooks ?? []) {
+      if (p.trust !== "approved" || p.errors.length) continue;
+      out.push({ id: `r:${p.personaId}:${p.name}`, group: "Playbooks", label: `Run ${p.name}…`, detail: names.get(p.personaId) ?? p.personaId, keywords: `playbook ${p.description}`, icon: "play", run: () => actions.openRunDialog({ personaId: p.personaId, name: p.name }) });
+    }
     for (const c of Object.values(state.sessions)) {
-      if (c.archived || (c.messages ?? 1) === 0) continue;
+      if (c.archived || c.runId || (c.messages ?? 1) === 0) continue;
       out.push({
         id: `c:${c.id}`,
         group: "Conversations",
@@ -162,7 +177,7 @@ export function Palette() {
         },
       });
     return out;
-  }, [state.sessions, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, persona, session, lastMessage, names, actions]);
+  }, [state.sessions, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, persona, session, lastMessage, names, actions, playbooks]);
 
   const sections = useMemo(() => searchPalette(query, all, recent), [query, all, recent]);
   const flat = sections.flatMap((s) => s.items);

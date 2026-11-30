@@ -1,0 +1,45 @@
+{
+  "cases": [
+    {
+      "name": "suggests once per finding, stays quiet when nothing changed, stops when the ticket closes",
+      "inputs": { "ticket": "PROJ-1432" },
+      "fakes": [
+        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-28T08:00", "status": { "statusCategory": { "key": "indeterminate" } } } } },
+        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": { "mrs": [{ "iid": 512, "state": "merged", "pipeline": "success" }] } },
+        { "agent": "Review this ticket*", "output": { "kind": "close", "key": "close-512", "text": "Close PROJ-1432? MR !512 merged and its pipeline passed." } },
+        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-28T08:00", "status": { "statusCategory": { "key": "indeterminate" } } } } },
+        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": { "mrs": [{ "iid": 512, "state": "merged", "pipeline": "success" }] } },
+        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-29T10:00", "status": { "statusCategory": { "key": "indeterminate" } } } } },
+        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": { "mrs": [{ "iid": 512, "state": "merged", "pipeline": "success" }], "comment": "please close" } },
+        { "agent": "Review this ticket*", "output": { "kind": "close", "key": "close-512", "text": "Close PROJ-1432?" } },
+        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-29T12:00", "status": { "statusCategory": { "key": "done" } } } } }
+      ],
+      "decisions": [[], [{ "suggestion": "sg_1", "key": "close-512", "kind": "close", "title": "Close PROJ-1432?", "action": "dismiss", "at": "2026-11-29T09:00:00Z" }]],
+      "expect": {
+        "status": "done",
+        "suggest": ["Close PROJ-1432? MR !512*"],
+        "notify": ["PROJ-1432 is closed; stopping."],
+        "iterations": 3,
+        "state": { "suggested": ["close-512"] }
+      }
+    },
+    {
+      "name": "suggests nothing when the agent finds nothing to do",
+      "inputs": { "ticket": "PROJ-1388" },
+      "fakes": [
+        { "run": "jira issue view PROJ-1388 --raw", "json": { "fields": { "updated": "a", "status": { "statusCategory": { "key": "new" } } } } },
+        { "run": "./scripts/ticket-context.sh PROJ-1388", "json": {} },
+        { "agent": "Review*", "output": { "kind": "nothing", "key": "-", "text": "Waiting on the reporter" } },
+        { "run": "jira issue view PROJ-1388 --raw", "json": { "fields": { "updated": "b", "status": { "statusCategory": { "key": "done" } } } } }
+      ],
+      "expect": { "status": "done", "iterations": 1, "state": { "suggested": [] } }
+    },
+    {
+      "name": "stops at its weekly spend limit",
+      "inputs": { "ticket": "PROJ-1" },
+      "spend": { "week": 5.2, "total": 9 },
+      "fakes": [],
+      "expect": { "status": "failed", "detail": "LimitError: *weekly spend limit*" }
+    }
+  ]
+}

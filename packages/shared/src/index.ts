@@ -36,6 +36,16 @@ export interface PersonaSummary {
   networkInternal: string[]; // also reachable, and may resolve to private (company) addresses
   networkOtherCredentials: string[]; // credential hosts that may also get credentials not from Swan
   errors: string[]; // validation problems; a persona with errors cannot start sessions
+  // Workspace mode: the file changed outside Swan; it keeps its last approved settings until the
+  // user accepts the change (GET/POST /api/personas/:id/outside-change).
+  changedOutside?: boolean;
+}
+
+/** A persona file changed outside Swan: the settings in use, and the file now. */
+export interface PersonaOutsideChange {
+  approved: string; // YAML
+  changed: string;
+  hash: string; // of `changed`, sent back to accept exactly what was reviewed
 }
 
 export interface PersonaSource {
@@ -163,6 +173,7 @@ export interface SessionSummary {
   personaId: string;
   title: string;
   trigger?: string; // started by this schedule or watcher, not by the user
+  runId?: string; // hosts a run (a playbook's, or a schedule's or watcher's turn): shown on the run's page, not in the list
   status: SessionStatus;
   statusDetail?: string; // e.g. the error text, or "starting MCP server github"
   createdAt: string;
@@ -459,7 +470,12 @@ export type ServerEvent =
   | { type: "memory.updated"; personaId: string }
   | { type: "tracker.updated"; personaId: string }
   | { type: "triggers.updated"; personaId: string }
-  | { type: "changes.updated"; sessionId: string };
+  | { type: "changes.updated"; sessionId: string }
+  | { type: "playbooks.updated"; personaId: string }
+  | { type: "run.updated"; run: RunSummary }
+  | { type: "run.step"; runId: string } // the run's page should reload its detail
+  | { type: "run.notified"; runId: string; personaId: string; playbook: string; text: string; failed?: boolean } // notify(), or the run ended (failed: it didn't finish)
+  | { type: "suggestions.updated"; suggestions: Suggestion[]; added?: Suggestion[] };
 
 // ---------- Attachments ----------
 // POST /api/sessions/:id/attachments {name, mediaType, data (base64)} -> AttachmentMeta  (max 20 MB)
@@ -906,3 +922,160 @@ export interface ShadowedRule {
   narrow: { removeAsk: string; moveToAsk: string[]; defaultMode: PermissionMode } | null;
 }
 export * from "./fuzzy.js";
+
+// ---------- Playbooks ----------
+// A playbook is a TypeScript file whose control flow Swan runs in an isolated engine; commands and
+// agent steps go through the persona's sandbox and rules (docs/design/playbooks.md).
+//
+// GET    /api/playbooks?personaId=                 -> PlaybookSummary[]
+// GET    /api/personas/:id/playbooks/:name         -> PlaybookSource
+// PUT    /api/personas/:id/playbooks/:name {source} -> PlaybookSummary (saves into the persona's folder; that is the approval)
+// DELETE /api/personas/:id/playbooks/:name         -> { ok: true }
+// POST   /api/personas/:id/playbooks/:name/approve {hash} -> PlaybookSummary (a version changed outside Swan, or from a repo)
+// POST   /api/personas/:id/playbooks/:name/run {inputs, sessionId?} -> RunSummary
+// GET    /api/runs?personaId=&all=1                -> RunSummary[] (live runs, and finished ones when all)
+// GET    /api/runs/:id                             -> RunDetail
+// POST   /api/runs/:id/:action                     (pause|resume|stop|wake) -> RunSummary
+// PUT    /api/runs/:id/state {state}               -> RunDetail (recorded as an edit)
+// GET    /api/suggestions                          -> Suggestion[] (open ones)
+// POST   /api/suggestions/:id {action}             -> Suggestion (the answer; the run reads it with decisions())
+
+export type PlaybookTrust =
+  | "approved" // this exact version was saved or approved in Swan
+  | "changed" // the file changed outside Swan: it doesn't run until approved
+  | "new"; // a repo playbook (or version) Swan hasn't seen approved
+
+export interface PlaybookInput {
+  name: string;
+  type: string; // the compact spec: "string", "number", "string[]", "a|b|c"…
+  default?: unknown;
+  optional: boolean;
+}
+
+export interface PlaybookSummary {
+  personaId: string;
+  name: string;
+  description: string;
+  source: "persona" | "repo"; // the persona's folder, or a project repo (<folder>/.swan/playbooks)
+  path: string; // on the host
+  hash: string; // of the file now
+  trust: PlaybookTrust;
+  approvedHash?: string; // the version that may run, when the file differs
+  inputs: PlaybookInput[];
+  on: string[]; // "schedule nightly", "watcher open-mrs": what starts it besides you
+  errors: string[]; // the file can't be read as a playbook
+  whenAway: "deny" | "proceed";
+}
+
+export interface PlaybookSource {
+  summary: PlaybookSummary;
+  source: string; // the file now
+  approved?: string; // the approved version's text when it differs (for the diff)
+}
+
+export type RunStatus =
+  | "queued" // waiting for another run with the same concurrency key
+  | "running"
+  | "sleeping" // a durable wait: wakeAt
+  | "waiting" // for the user: an approval
+  | "paused" // by the user, or on an error that is probably temporary (pausedReason)
+  | "done"
+  | "failed"
+  | "stopped";
+
+export const RUN_LIVE: RunStatus[] = ["queued", "running", "sleeping", "waiting", "paused"];
+
+export interface RunOrigin {
+  kind: "hand" | "agent" | "schedule" | "watcher" | "playbook";
+  label: string; // "you", "schedule nightly", "conversation Fix the build"
+  sessionId?: string; // the conversation that started it; it reports back there
+  parentRunId?: string;
+}
+
+export interface RunSummary {
+  id: string;
+  personaId: string;
+  playbook: string; // name; for a schedule's or watcher's turn, its label
+  kind: "playbook" | "turn"; // turn: a schedule's or watcher's agent turn, shown as a run
+  key?: string; // a short identifying input ("PROJ-1432"), for the list
+  inputs: Record<string, unknown>;
+  hash: string; // the version it runs
+  version: number; // 1 for the first version of the playbook Swan saw, counting up
+  status: RunStatus;
+  statusDetail?: string; // the current step, why it paused or failed, how it ended
+  origin: RunOrigin;
+  sessionId: string; // the hidden session that hosts its commands, approvals and agent steps
+  startedAt: string;
+  updatedAt: string;
+  endedAt?: string;
+  wakeAt?: string;
+  iterations: number; // checkpoints reached
+  turnsUsed: number; // agent turns, all steps
+  usdWeek: number | null; // model spend over the last 7 days (null: some of it has no price)
+  usdTotal: number | null;
+  limits: RunLimits;
+  lastSuggestion?: string;
+  result?: unknown; // what the body returned, or end()'s reason
+  concurrencyKey?: string; // meta.concurrency.key with the inputs filled in
+}
+
+export interface RunLimits {
+  timeMs: number;
+  iterations: number;
+  turns: number;
+  usd?: number;
+  usdPerWeek?: number;
+}
+
+export type RunStepKind = "run" | "agent" | "approve" | "notify" | "suggest" | "decisions" | "sleep" | "checkpoint" | "end" | "playbook" | "log" | "error";
+
+export interface RunStep {
+  id: string;
+  kind: RunStepKind;
+  label: string; // the command, the agent's prompt (first line), the question…
+  detail?: string; // output (folded in the UI), the agent's result, the reason
+  status: "running" | "done" | "error" | "waiting";
+  at: string;
+  durationMs?: number;
+  itemId?: string; // the host session's item (a command line, an agent card)
+}
+
+export interface RunIteration {
+  n: number; // 0: before the first checkpoint
+  startedAt: string;
+  endedAt?: string;
+  summary: string; // checkpoint(summary), or what happened: "Nothing changed", "suggested closing"
+  steps: RunStep[];
+}
+
+export interface RunDetail {
+  run: RunSummary;
+  iterations: RunIteration[]; // newest last; long runs keep the latest 200
+  state: Record<string, unknown> | null;
+  stateEdits: { at: string; by: "user" }[];
+  items: ChatItem[]; // the host session's items: command lines, approvals, agent cards
+  approvals: PendingApproval[];
+}
+
+export interface Suggestion {
+  id: string;
+  runId: string;
+  personaId: string;
+  playbook: string;
+  key: string; // the same key isn't suggested twice by one run
+  kind: string;
+  title: string;
+  detail?: string;
+  actions: { id: string; label: string }[];
+  createdAt: string;
+  answer?: { action: string; at: string }; // set once answered; the run reads it with decisions()
+}
+
+export interface Decision {
+  suggestion: string; // id
+  key: string;
+  kind: string;
+  title: string;
+  action: string;
+  at: string;
+}

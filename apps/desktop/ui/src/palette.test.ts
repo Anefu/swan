@@ -46,4 +46,11 @@ describe("the command palette's search", () => {
   it("marks the matched characters of the label", () => {
     expect(searchPalette("pool", items, [])[0]!.items[0]!.at).toEqual([0, 1, 2, 3]);
   });
+
+  it("finds a playbook to run by part of its name", () => {
+    const list: PaletteItem[] = [...items, { id: "r:p:deploy-snapshot", group: "Playbooks", label: "Run deploy-snapshot…", icon: "play" }, { id: "c:d", group: "Conversations", label: "Deploy 1.4.2 to cluster X", icon: "chat" }];
+    const s = searchPalette("dep", list, []);
+    expect(s.map((x) => x.group)).toContain("Playbooks");
+    expect(s.find((x) => x.group === "Playbooks")!.items[0]!.id).toBe("r:p:deploy-snapshot");
+  });
 });

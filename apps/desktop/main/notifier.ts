@@ -126,6 +126,10 @@ export class Notifier {
         return this.show(this.state.sessionUpdated(ev.session));
       case "session.deleted":
         return this.state.sessionDeleted(ev.sessionId);
+      case "suggestions.updated":
+        return this.show(this.state.suggestionsAdded(ev.added));
+      case "run.notified":
+        return this.show(this.state.runNotified(ev));
     }
   }
 

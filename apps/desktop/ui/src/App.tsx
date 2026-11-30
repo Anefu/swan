@@ -8,6 +8,7 @@ import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock
 import { FirstRun } from "./components/FirstRun";
 import { Header } from "./components/Header";
 import { Palette } from "./components/Palette";
+import { RunDialog, RunPage } from "./components/Runs";
 import { conversationSession, useStore } from "./store";
 import { isWorking } from "./status";
 
@@ -69,6 +70,9 @@ function useOpenFromNotifications() {
     const bridge = desktop();
     if (!bridge || !ready) return;
     const open = async (sessionId: string) => {
+      // A run's session: its page.
+      const run = Object.values(actions.getState().runs).find((r) => r.sessionId === sessionId || r.id === sessionId);
+      if (run) return actions.openRun(run.id);
       let personaId: string | undefined = actions.getState().sessions[sessionId]?.personaId;
       if (!personaId) personaId = await api.session(sessionId).then((r) => r.session.personaId, () => undefined);
       if (personaId) void actions.openConversation(personaId, sessionId);
@@ -107,15 +111,12 @@ export function App() {
           <ConnectionLine />
           <RuntimeLine />
           <RuleOrderLine />
-          {noPersonas ? (
-            <FirstRun />
-          ) : (
-            <Conversation />
-          )}
+          {noPersonas ? <FirstRun /> : state.runPage ? <RunPage runId={state.runPage} /> : <Conversation />}
         </main>
         {dock && <Dock mode={dock} overlay={overlay} />}
       </div>
       {state.paletteOpen && <Palette />}
+      {state.runDialog && <RunDialog />}
       <Toasts />
     </div>
   );

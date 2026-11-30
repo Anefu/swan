@@ -45,8 +45,7 @@ import type {
   RuntimeStatus,
   SessionSummary,
   SkillSummary,
-  ToolSummary,
-} from "@ph/shared";
+  ToolSummary, PersonaOutsideChange, PlaybookSource, PlaybookSummary, RunDetail, RunSummary, Suggestion } from "@ph/shared";
 
 // Matches the un-substituted placeholder without spelling it out, so a server that
 // rewrites the placeholder in served files can never rewrite this check.
@@ -177,6 +176,8 @@ export const api = {
   secretsStatus: () => request<{ error: string | null }>("GET", "/api/secrets/status"),
   createPersona: (id: string, yaml: string) => request<PersonaSummary>("POST", "/api/personas", { id, yaml }),
   personaSource: (id: string) => request<PersonaSource>("GET", `/api/personas/${enc(id)}/source`),
+  personaOutsideChange: (id: string) => request<PersonaOutsideChange | null>("GET", `/api/personas/${enc(id)}/outside-change`),
+  settlePersonaChange: (id: string, action: "accept" | "discard", hash?: string) => request<PersonaSummary>("POST", `/api/personas/${enc(id)}/outside-change`, { action, ...(hash ? { hash } : {}) }),
   savePersonaSource: (id: string, yaml: string) =>
     request<PersonaSummary>("PUT", `/api/personas/${enc(id)}/source`, { yaml }),
   deletePersona: (id: string) => request<Ok>("DELETE", `/api/personas/${enc(id)}`),
@@ -195,6 +196,19 @@ export const api = {
   track: (personaId: string, item: { url: string; title?: string; kind?: string; status?: TrackStatus; note?: string }) =>
     request<TrackerItem>("POST", `/api/personas/${enc(personaId)}/tracker`, item),
   untrack: (personaId: string, url: string) => request<{ removed: boolean }>("DELETE", `/api/personas/${enc(personaId)}/tracker?url=${encodeURIComponent(url)}`),
+  playbooks: (personaId?: string) => request<PlaybookSummary[]>("GET", `/api/playbooks${personaId ? `?personaId=${enc(personaId)}` : ""}`),
+  playbook: (personaId: string, name: string) => request<PlaybookSource>("GET", `/api/personas/${enc(personaId)}/playbooks/${enc(name)}`),
+  savePlaybook: (personaId: string, name: string, source: string) => request<PlaybookSummary>("PUT", `/api/personas/${enc(personaId)}/playbooks/${enc(name)}`, { source }),
+  deletePlaybook: (personaId: string, name: string) => request<Ok>("DELETE", `/api/personas/${enc(personaId)}/playbooks/${enc(name)}`),
+  approvePlaybook: (personaId: string, name: string, hash: string) => request<PlaybookSummary>("POST", `/api/personas/${enc(personaId)}/playbooks/${enc(name)}/approve`, { hash }),
+  runPlaybook: (personaId: string, name: string, inputs: Record<string, unknown>, sessionId?: string) =>
+    request<RunSummary>("POST", `/api/personas/${enc(personaId)}/playbooks/${enc(name)}/run`, { inputs, ...(sessionId ? { sessionId } : {}) }),
+  runs: (all = false) => request<RunSummary[]>("GET", `/api/runs${all ? "?all=1" : ""}`),
+  run: (id: string) => request<RunDetail>("GET", `/api/runs/${enc(id)}`),
+  controlRun: (id: string, action: "pause" | "resume" | "stop" | "wake") => request<RunSummary>("POST", `/api/runs/${enc(id)}/${action}`),
+  editRunState: (id: string, state: Record<string, unknown>) => request<RunDetail>("PUT", `/api/runs/${enc(id)}/state`, { state }),
+  suggestions: () => request<Suggestion[]>("GET", "/api/suggestions"),
+  answerSuggestion: (id: string, action: string) => request<Suggestion>("POST", `/api/suggestions/${enc(id)}`, { action }),
   triggers: (personaId: string) => request<TriggersInfo>("GET", `/api/personas/${enc(personaId)}/triggers`),
   pauseTriggers: (personaId: string, paused: boolean) => request<TriggersInfo>("POST", `/api/personas/${enc(personaId)}/triggers/pause`, { paused }),
   runTrigger: (personaId: string, name: string) => request<TriggersInfo>("POST", `/api/personas/${enc(personaId)}/triggers/${enc(name)}/run`),

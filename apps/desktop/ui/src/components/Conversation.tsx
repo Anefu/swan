@@ -348,7 +348,8 @@ export function Conversation() {
   );
 }
 
-function renderItems(all: ChatItem[], sid: string, persona: Parameters<typeof ToolLine>[0]["persona"], oldestPendingId: string | null) {
+/** Items as the conversation shows them: tool calls grouped, sub-agents' calls under their agent. Also a run's page. */
+export function renderItems(all: ChatItem[], sid: string, persona: Parameters<typeof ToolLine>[0]["persona"], oldestPendingId: string | null) {
   // Sub-agent calls (parentId) leave the main flow and render under their agent line.
   const childrenOf = new Map<string, ToolItem[]>();
   const items: ChatItem[] = [];

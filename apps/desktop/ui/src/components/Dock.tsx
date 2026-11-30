@@ -10,6 +10,7 @@ import { SwanSettingsPane } from "./SwanSettings";
 import { ChangesPane } from "./ChangesPane";
 import { ImportPane } from "./ImportPane";
 import { TrackerPane, TriggersPane } from "./TrackerPane";
+import { RunsPane } from "./Runs";
 
 export const DOCK_MIN = 320;
 const DOCK_LABEL: Record<DockMode, string> = {
@@ -24,6 +25,7 @@ const DOCK_LABEL: Record<DockMode, string> = {
   tracker: "Tracker",
   triggers: "Schedules",
   changes: "Changes",
+  runs: "Runs",
 };
 export const DOCK_MAX = 560;
 const CHANGES_MAX = 1100;
@@ -130,6 +132,8 @@ export function Dock({ mode, overlay }: { mode: DockMode; overlay: boolean }) {
           <TrackerPane onBack={back} />
         ) : mode === "triggers" ? (
           <TriggersPane onBack={back} />
+        ) : mode === "runs" ? (
+          <RunsPane onBack={back} />
         ) : mode === "memory" || mode === "usage" ? (
           <MemoryUsagePane key={mode} mode={mode} onBack={back} />
         ) : mode === "network" ? (

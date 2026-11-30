@@ -10,6 +10,7 @@ import { toYaml } from "../yaml";
 import { focusPaneHead, PaneHead } from "./Cards";
 import { IconChevronRight, IconMore, IconPlus, IconTrash, IconX } from "./icons";
 import { TriggersEditor } from "./TriggersEditor";
+import { OutsideChange, PlaybooksSection, usePlaybookSummary } from "./Playbooks";
 import { Empty, Fold, Spinner } from "./ui";
 
 /** Section titles, for the head of a section opened from the list. One noun per concept, as on the cards. */
@@ -23,6 +24,7 @@ const SECTION_TITLE: Record<string, string> = {
   subagents: "Sub-agents",
   triggers: "Schedules",
   away: "While you're away",
+  playbooks: "Playbooks",
   memory: "Memory",
 };
 
@@ -323,6 +325,11 @@ function Section({ id, children }: { id: string; children: ReactNode }) {
   const { state } = useStore();
   if (state.settingsSection !== id) return null;
   return <div className="set-body">{children}</div>;
+}
+
+/** Playbooks are files of their own, saved on their own: their card counts them, and what needs review. */
+function PlaybooksCard({ personaId }: { personaId: string }) {
+  return <SettingsCard id="playbooks" title="Playbooks" summary={usePlaybookSummary(personaId)} />;
 }
 
 /** One row of a settings group: opens its section, with a dot while it has unsaved edits. */
@@ -747,6 +754,7 @@ function PersonaSettings({
             )}
             {!isNew && persona && action === "export" && <ExportPersona persona={persona} onClose={() => onAction(null)} />}
             {!isNew && persona && action === "delete" && <DeletePersona persona={persona} onClose={() => onAction(null)} />}
+            {!isNew && persona && <OutsideChange personaId={persona.id} />}
             <SettingsGroup>
               <SettingsCard
                 id="name"
@@ -803,6 +811,7 @@ function PersonaSettings({
                   summary={d.schedules.length + (d.watchers?.length ?? 0) ? [d.schedules.length && plural(d.schedules.length, "schedule"), d.watchers?.length && plural(d.watchers.length, "watcher")].filter(Boolean).join(" · ") : "None"}
                   dirty={changed.includes("triggers")}
                 />
+                {persona && <PlaybooksCard personaId={persona.id} />}
                 <SettingsCard
                   id="away"
                   title="While you're away"
@@ -1063,6 +1072,11 @@ function PersonaSettings({
         <Section id="away">
           <TriggersEditor d={d} update={update} part="away" />
         </Section>
+        {persona && !isNew && (
+          <Section id="playbooks">
+            <PlaybooksSection personaId={persona.id} />
+          </Section>
+        )}
 
         <Section id="tools">
           <h4>Skills</h4>

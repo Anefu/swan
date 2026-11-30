@@ -60,7 +60,7 @@ export function matchesQuery(s: SessionSummary, query: string): boolean {
 
 /** Nothing said in it yet, so ⌘N opens it again rather than starting another. Never a scheduled run. */
 export function isEmptyConversation(s: SessionSummary, items?: ChatItem[]): boolean {
-  if (s.trigger || s.archived) return false;
+  if (s.trigger || s.archived || s.runId) return false;
   if (items) return !items.some((it) => it.kind === "user");
   return s.messages === 0;
 }

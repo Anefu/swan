@@ -1,6 +1,7 @@
 # Design: playbooks
 
-Status: proposal, not built.
+Status: built on the `playbooks` branch (all seven stages below). What changed while building is
+under "Decisions while building" at the end.
 
 Agents forget steps. Asked to "deploy the new snapshot and keep an eye on it", an agent may skip the CI
 check, deploy the wrong version or stop watching after a minute. Schedules and watchers don't help:
@@ -253,7 +254,7 @@ format as real runs, so a real run can be saved as a test fixture.
 4. **Runs and conversations**: a run started from a conversation reports back into it. Runs started
    by a schedule, a watcher or another trigger get their own run page and no conversation. The same
    default applies to today's schedules and watchers: their turns get a run page, not a conversation.
-5. **State schema syntax**: still open (compact form or zod / JSON Schema), decided when building.
+5. **State schema syntax**: the compact form (decided while building, see below).
 6. **Workspace-mode write gap**: closed before playbooks can pre-approve anything, by accepting
    persona and playbook changes only through Swan's UI and API and checking each playbook's hash
    before a run.
@@ -268,3 +269,117 @@ format as real runs, so a real run can be saved as a test fixture.
 4. **State schema syntax**: the compact `"string[] = []"` form above, or zod / JSON Schema.
 5. **Runs and conversations**: does every run get a conversation of its own (agent steps and
    notifications appear there), or only runs started from a conversation?
+
+## Decisions while building
+
+Recorded as each stage was built; these override the text above where they differ.
+
+1. **Engine.** QuickJS (`quickjs-emscripten-core` with the single-file release build, so the
+   server bundle needs no `.wasm` beside it). TypeScript is stripped by Node's own
+   `module.stripTypeScriptTypes` (strip mode keeps line numbers), so no compiler ships: enums and
+   namespaces aren't supported. The body is wrapped in an async function, so top-level `await` and
+   `return` work. `Date.now()`, `new Date()` and `Math.random()` throw; `new Date(iso)` works.
+   A body that runs 5 seconds without calling anything is stopped (an endless loop); 64 MB memory.
+2. **`run` values.** Plain words (`[A-Za-z0-9_/.,:=@%+^-]`) stay as they are so permission rules
+   match them; anything else is single-quoted, a quote inside written `'"'"'` (no backslashes, so
+   Swan can still split the line for the rules). Arrays become one word per element; `null` and
+   `undefined` throw. Quoting can't stop option injection (`-rf` is one word): put `--` before a
+   value that could start with `-`. The template's raw text is the command (backslashes as written).
+   `await run\`…\`` gives `{ code, stdout, stderr }`; `.nothrow()` returns a non-zero exit instead of
+   throwing; `.timeout(d)` sets the command's own timeout. Errors the body can catch:
+   `RunError` (`code`, `stdout`, `stderr`), `OutputError`, `ApprovalError`, `TimeoutError`,
+   `LimitError`, `StopError`, all subclasses of `PlaybookError`.
+3. **Resuming after a checkpoint.** The body can't be resumed mid-loop from a dropped record, so:
+   a run that hasn't checkpointed replays its whole record and continues exactly where it was; a run
+   that has checkpointed starts its body again **from the top with the saved state**, once any wait
+   it was in (its `sleep` after the checkpoint) has ended. Work between the checkpoint and the
+   restart is done again, and code before the loop runs again: put `checkpoint()` at the end of
+   each iteration, just before its wait, and guard one-time setup with state. While Swan keeps
+   running, nothing changes: the body just continues.
+4. **A step that was running when Swan stopped** (a command past its approval, an agent step) may
+   have done its work, so the run pauses: "Resume" runs it again, "Stop" ends the run. Waits,
+   approvals and suggestions just continue.
+5. **New versions** are picked up at the next `checkpoint()` by restarting the body from the top
+   with the saved state and the new code (the same mechanism as 3); runs without checkpoints finish
+   on their own version. Versions are kept by hash in `playbooks/versions/<hash>.ts` and checked
+   against the hash when loaded.
+6. **Limits.** Defaults when `meta.limits` says nothing: `time` 7 days, `iterations` 10,000
+   (`iterations` counts checkpoints), `turns` 500, no dollar limit; an `agent()` step defaults to 60
+   turns. A record of more than 5,000 calls without a checkpoint is a `LimitError`. A body that keeps
+   calling after a limit (catching `LimitError` in a loop) is stopped after 20 more calls. Spend
+   limits count priced usage only (Anthropic rates in `usage.ts`); usage without a price (a
+   subscription, a local model) can't be counted against a dollar limit.
+7. **Temporary errors** that pause a run: the sandbox can't start; a model provider error that
+   looks transient (overloaded, rate limit, 5xx, network); and a command whose stderr says the name
+   didn't resolve, the connection was refused, reset or timed out, a gateway answered 502/503/504,
+   or a token or sign-in expired. Anything else is an error the body can catch.
+8. **Testing format.** `swan playbook test <playbook.ts> [<tests>]` (in the repo:
+   `pnpm swan playbook test …`; on the Linux server package: `bin/swan-server playbook test …`).
+   Tests default to `<name>.test.json` (or `.test.ts`/`.test.mjs`, whose default export may use
+   functions) next to the playbook: `{ cases: [{ name, inputs, state, fakes, record, decisions,
+   away, spend, expect }] }`. A fake answers the first matching call (`run`/`agent`/`approve` are
+   globs; `repeat` keeps it); `record` takes a real run's `record.jsonl` entries. Time is virtual. See
+   `examples/playbooks/`.
+9. **Agent steps.** An `agent()` step is a sub-agent on the run's hidden session (so it is the usual
+   agent card on the run's page, and its tool calls go through the persona's rules, or its
+   unattended rules in a triggered run). Its brief holds the prompt and `sees` as JSON, marked as
+   data; it answers with a `result` tool whose schema is `output` (compact form, nested objects
+   allowed). It can't ask the user, manage conversations, start agents or set the plan. Ending
+   without a valid answer gets one retry in the same context, then `OutputError`. `tools` limits it
+   to those tool names; `model` is `"provider/model"`; `limits.turns` (default 60) and
+   `limits.time` apply, and the run's spend limits are checked before each of its model turns.
+10. **Agents and playbooks.** Two tools: `playbooks` (lists them; allowed by default, it only
+    reads) and `run_playbook({ name, inputs, wait })`, whose permission rules match the playbook's
+    name (`run_playbook(deploy-*)`). A run started from a conversation shows its steps in that
+    conversation's plan list (`source: "playbook"`) and reports back there when it ends, unless the
+    agent waited for it; a step of a playbook can't call `run_playbook` (use `playbook()` in code).
+11. **State schema: the compact form.** `meta.inputs`, `meta.state` and an `agent()` step's
+    `output` use one syntax: `"string"`, `"number = 3"`, `"integer"`, `"boolean?"`, `"string[] = []"`,
+    `"object"`, `"any"`, `"close|fix|nothing"` (one of these words), or a nested object of such specs.
+    A default after `=` is bare text for strings (`"string = master"`), otherwise JSON (single quotes
+    are accepted: `"string[] = ['a']"`). Chosen over zod or JSON Schema because meta is a plain
+    literal read before any code runs, every field fits on one line, and the same specs give the
+    agent step's tool its JSON Schema. Every state field needs a default (or `?`). State outside the
+    declared shape is refused at `checkpoint()`; `checkpoint(summary)` names the iteration on the run's
+    page (otherwise its last suggestion or notification, or "Nothing new").
+12. **Editing state** on the run's page is checked against `meta.state`, saved, recorded, and
+    reaches the running body at once (its `state` object changes in place).
+13. **Concurrency keys** are strings with `${inputs.name}` (or `${name}`) filled in, shared by all
+    personas: they name a resource ("deploy-Y"). `queue` starts the next run when the holder ends,
+    `skip` refuses to start (the caller is told which run holds the key), `cancel` stops the holders.
+14. **Suggestions.** `suggest({ title, detail?, kind, key?, actions })`: `key` defaults to the title;
+    actions are ids (`"accept"`, `"dismiss"`, shown capitalised) or `{ id, label }` (`{ id: "close",
+    label: "Close ticket" }`), at most four. A run's open suggestions go when it ends (nothing could
+    act on them). `decisions()` returns each answer once. A new suggestion is an OS notification
+    under "Playbook suggestions" (Swan settings › Notifications); a run's `notify()` and its end are
+    notifications under "Finished or failed", and a click opens the run's page. A run's own session
+    never raises "finished" notifications of its own.
+15. **`meta.on`** is a list of the persona's schedule shapes (`{ name, at, days }`, `{ name, every }`,
+    `{ name, once }`) and watcher shapes (`{ name, every, get | run, items, id, changed, skip,
+    forEach }`), each with `inputs` instead of a prompt. Input values that are strings are templates
+    over the watcher's item (`{{item.key}}`, `{{tracker.url}}`). A watcher starts one run per new item
+    (at most 20 a check). Only the approved version's `meta.on` counts, so a change outside Swan can't
+    add a trigger. They share the persona's pause and daily limit (`unattended.maxTurnsPerDay` counts
+    triggered turns and runs) and appear in the Schedules pane as `playbook.name` ("Runs ticket-shepherd
+    · every 5m"), with Run now and Test. A run that can't start says why there (changed outside
+    Swan, bad inputs, skipped for its concurrency key).
+16. **Triggered turns are runs.** A persona's own schedules and watchers still start an agent turn,
+    but in a session of its own that hosts a run (`kind: "turn"`): it shows on the Runs pane and its
+    page (the turn's transcript), not in the conversation list. Its status follows the turn, Stop
+    interrupts it, and its end notifies like a run's. A turn that was going when Swan stopped is
+    marked failed on the next start, as a conversation's would be.
+17. **The workspace-mode write gap (stage 7).** Closed as decided, by accepting changes only through
+    Swan: playbooks since stage 1 in every mode (approved hashes, a diff to approve, a hash check
+    before each run and resume, pinned versions checked against their hash); persona files in
+    workspace mode (`personas/.approved/` keeps the hash and a copy of what Swan wrote or the user
+    accepted; a file changed otherwise keeps its approved settings until Accept, with a diff, or
+    Discard). With Podman an edit on disk is the user's own and still applies at once. The first
+    start of this version trusts the persona files as they are. Swan reads its approval records
+    once at start, so editing them while it runs does nothing. What stays open, by the nature of
+    one user: a command can read the API token and call the API, or forge the records and restart
+    Swan. Running commands as a separate user is the full fix, if that threat matters.
+18. **Where persona playbooks live**: `PH_HOME/personas/<id>/playbooks/<name>.ts` (the persona's
+    folder; the persona watcher ignores subfolders). Repo playbooks are `.swan/playbooks/*.ts` in
+    any of the persona's folders; the persona's own wins a name clash. Files ending `.test.ts` or
+    `.d.ts` aren't playbooks. `examples/playbooks/playbook.d.ts` declares the globals for editors.
+19. **⌘K** lists every approved playbook as "Run <name>…" (the inputs form, then the run's page).

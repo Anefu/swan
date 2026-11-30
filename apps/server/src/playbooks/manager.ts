@@ -1,0 +1,411 @@
+// Every run of every persona: starting (by hand, from an agent, from a trigger), concurrency keys,
+// resuming after a restart, pause / resume / stop, spend, and what the app sees.
+
+import type { ChatItem, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary, SessionSummary } from "@ph/shared";
+import { RUN_LIVE } from "@ph/shared";
+import { debounce, errMsg, log, nowIso, randomId, TypedEmitter } from "../util.js";
+import { PlaybookNotRunnable, type PlaybookLibrary } from "./library.js";
+import { limitsOf, PlaybookRun, type RunEnv } from "./runner.js";
+import { concurrencyKey, runKey, type Playbook } from "./source.js";
+import { withDefaults } from "./spec.js";
+import type { RunFiles } from "./store.js";
+import type { SuggestionInbox } from "./suggestions.js";
+
+/** What the manager needs from Swan's sessions for each run. */
+export interface RunHosts {
+  /** A hidden session for the run's commands, approvals and agent steps. */
+  createHost(personaId: string, runId: string, label: string): string;
+  /** A schedule's or watcher's turn, in a session of its own that hosts the run. */
+  startTurn(personaId: string, runId: string, label: string, prompt: string): string;
+  /** What the turn's agent said last, for the end of a turn run. */
+  lastText(sessionId: string): string;
+  interrupt(sessionId: string): void;
+  env(run: () => RunSummary, extras: { playbook: (name: string, inputs: Record<string, unknown>, signal: AbortSignal) => ReturnType<RunEnv["playbook"]>; spend: RunEnv["spend"]; plan: (steps: RunStep[]) => void }): RunEnv;
+  items(sessionId: string): ChatItem[];
+  approvals(sessionId: string): PendingApproval[];
+  /** The conversation a run reports to, and the plan list there. */
+  report(sessionId: string, title: string, detail: string, text: string, ok: boolean): void;
+  setPlan(sessionId: string, plan: PlanState | undefined): void;
+  notify(run: RunSummary, text: string, failed?: boolean): void;
+  /** The run sleeps for a while or ended: its sandbox can go. */
+  idle(sessionId: string): void;
+}
+
+export class RunRefused extends Error {}
+
+interface Spend {
+  byDay: Record<string, number>;
+  unpriced: boolean;
+}
+
+const LONG_SLEEP_MS = 5 * 60_000; // longer than this, the run's sandbox stops until it wakes
+const TURN_LIMITS = { timeMs: 0, iterations: 0, turns: 0 };
+
+export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [string] }> {
+  private runs = new Map<string, PlaybookRun>();
+  private finished = new Map<string, RunSummary>();
+  private spend = new Map<string, Spend>(); // run id
+  private bySession = new Map<string, string>(); // host session id -> run id
+  private waiters = new Map<string, ((r: RunSummary) => void)[]>();
+  private emitStep = new Map<string, () => void>();
+  private turns = new Map<string, RunSummary>(); // live schedule and watcher turns, by run id
+  private stopTurn = new Set<string>();
+  private turnWorked = new Set<string>(); // its session started the turn (idle before that is the sandbox being ready)
+
+  constructor(
+    private lib: PlaybookLibrary,
+    private hosts: RunHosts,
+    readonly suggestions: SuggestionInbox,
+  ) {
+    super();
+  }
+
+  /** Runs on disk: live ones resume (an overdue one wakes once), finished ones are listed. */
+  async load() {
+    for (const s of await this.lib.store.list()) {
+      this.bySession.set(s.sessionId, s.id);
+      const files = this.lib.store.files(s.id);
+      this.spend.set(s.id, await files.loadSpend());
+      if (!RUN_LIVE.includes(s.status)) {
+        this.finished.set(s.id, s);
+        continue;
+      }
+      if (s.kind === "turn") {
+        // Its turn ended with the process: say so, as a conversation does.
+        const ended = { ...s, status: "failed" as const, statusDetail: "Swan stopped during the turn", endedAt: nowIso(), updatedAt: nowIso() };
+        await files.saveSummary(ended);
+        this.finished.set(s.id, ended);
+        continue;
+      }
+      const run = this.attach(s, files);
+      if (s.status !== "queued") void run.start();
+    }
+    for (const r of this.runs.values()) if (r.summary.status === "queued") this.startQueued(r);
+  }
+
+  private attach(s: RunSummary, files: RunFiles): PlaybookRun {
+    const env = this.hosts.env(() => run.summary, {
+      playbook: (name, inputs, signal) => this.child(run.summary, name, inputs, signal),
+      spend: () => this.spendOf(run.summary.id),
+      plan: (steps) => this.plan(run.summary, steps),
+    });
+    const run: PlaybookRun = new PlaybookRun(s, files, env, {
+      changed: (r) => this.changed(r),
+      stepsChanged: () => this.stepped(r.id),
+      latest: () => this.lib.latestApproved(r.personaId, r.playbook),
+      version: (h) => this.lib.version(h),
+    });
+    const r = s;
+    this.runs.set(s.id, run);
+    return run;
+  }
+
+  private stepped(id: string) {
+    let f = this.emitStep.get(id);
+    if (!f) this.emitStep.set(id, (f = debounce(() => this.emit("step", id), 150)));
+    f();
+  }
+
+  private changed(r: RunSummary) {
+    this.emit("updated", this.withSpend(r));
+    if (r.status === "sleeping" && r.wakeAt && Date.parse(r.wakeAt) - Date.now() > LONG_SLEEP_MS) this.hosts.idle(r.sessionId);
+    if (RUN_LIVE.includes(r.status)) return;
+    // Ended.
+    const run = this.runs.get(r.id);
+    if (!run) return;
+    this.runs.delete(r.id);
+    this.finished.set(r.id, r);
+    this.hosts.idle(r.sessionId);
+    void this.suggestions.dropRun(r.id);
+    if (r.origin.sessionId) this.hosts.setPlan(r.origin.sessionId, undefined);
+    // Waiters hear of the end once it is on disk.
+    const waiters = this.waiters.get(r.id) ?? [];
+    this.waiters.delete(r.id);
+    void this.lib.store.files(r.id).flush().finally(() => waiters.forEach((w) => w(r)));
+    const waited = this.waitedFor.delete(r.id);
+    if (r.origin.sessionId && !r.origin.parentRunId && !waited) {
+      const ok = r.status === "done";
+      this.hosts.report(r.origin.sessionId, ok ? `Playbook ${r.playbook} finished` : `Playbook ${r.playbook} ${r.status}`, r.statusDetail ?? "", `[Playbook run ${r.id} (${r.playbook}) ${r.status}]\n${r.statusDetail ?? ""}${r.result !== undefined && typeof r.result !== "string" ? `\nResult: ${JSON.stringify(r.result).slice(0, 4000)}` : ""}`, ok);
+    }
+    if (r.origin.kind !== "playbook" && r.status !== "stopped") this.hosts.notify(r, r.status === "done" ? (r.statusDetail ?? "Finished") : `${r.status}: ${r.statusDetail ?? ""}`, r.status !== "done");
+    // The next run waiting for the same key.
+    const key = this.keyOf(r);
+    if (key) for (const q of this.runs.values()) if (q.summary.status === "queued" && this.keyOf(q.summary) === key) return this.startQueued(q);
+  }
+
+  private waitedFor = new Set<string>(); // runs whose result goes back as a tool result, not a message
+
+  private plan(r: RunSummary, steps: RunStep[]) {
+    const shown = steps.filter((s) => s.kind !== "log" && s.kind !== "decisions");
+    const plan: PlanState | undefined = shown.length
+      ? { source: "playbook", title: r.playbook, steps: shown.slice(-12).map((s) => ({ text: s.label.slice(0, 200), status: s.status === "running" || s.status === "waiting" ? "in_progress" : "done" })), updatedAt: nowIso() }
+      : undefined;
+    this.hosts.setPlan(r.sessionId, plan);
+    if (r.origin.sessionId) this.hosts.setPlan(r.origin.sessionId, RUN_LIVE.includes(r.status) ? plan : undefined);
+  }
+
+  // ---------- spend ----------
+
+  /** A model request of a run's host session. */
+  recordUsage(sessionId: string, costUsd: number | null, ts: string) {
+    const id = this.bySession.get(sessionId);
+    if (!id) return;
+    const s = this.spend.get(id) ?? { byDay: {}, unpriced: false };
+    if (costUsd === null) s.unpriced = true;
+    else s.byDay[ts.slice(0, 10)] = (s.byDay[ts.slice(0, 10)] ?? 0) + costUsd;
+    this.spend.set(id, s);
+    void this.lib.store.files(id).saveSpend(s);
+    const r = this.runs.get(id)?.summary;
+    if (r) this.emit("updated", this.withSpend(r));
+  }
+
+  private spendOf(id: string): { week: number | null; total: number | null } {
+    const s = this.spend.get(id);
+    if (!s) return { week: 0, total: 0 };
+    const since = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
+    const week = Object.entries(s.byDay).filter(([d]) => d >= since).reduce((n, [, v]) => n + v, 0);
+    const total = Object.values(s.byDay).reduce((n, v) => n + v, 0);
+    // Unpriced usage (a subscription, a local model) can't count against a dollar limit.
+    return { week: s.unpriced && week === 0 ? null : week, total: s.unpriced && total === 0 ? null : total };
+  }
+
+  private withSpend(r: RunSummary): RunSummary {
+    const s = this.spendOf(r.id);
+    return { ...r, usdWeek: s.week, usdTotal: s.total };
+  }
+
+  // ---------- starting ----------
+
+  private keyOf(r: RunSummary): string | null {
+    return r.concurrencyKey ?? null;
+  }
+
+  /**
+   * Start a run of an approved playbook. `origin.sessionId`: the conversation it reports to.
+   * Throws RunRefused (changed outside Swan, bad inputs, skipped for its concurrency key).
+   */
+  async start(personaId: string, name: string, given: Record<string, unknown>, origin: RunOrigin): Promise<RunSummary> {
+    let pb: Playbook;
+    let version: number;
+    try {
+      ({ pb, version } = await this.lib.runnable(personaId, name));
+    } catch (e) {
+      if (e instanceof PlaybookNotRunnable) throw new RunRefused(e.message);
+      throw e;
+    }
+    let inputs: Record<string, unknown>;
+    try {
+      inputs = withDefaults(pb.inputs, given, "inputs");
+    } catch (e) {
+      throw new RunRefused(errMsg(e));
+    }
+    const key = pb.meta.concurrency ? concurrencyKey(pb.meta.concurrency.key, inputs) : undefined;
+    const holders = key ? [...this.runs.values()].filter((r) => this.keyOf(r.summary) === key) : [];
+    if (holders.length && pb.meta.concurrency!.ifRunning === "skip") throw new RunRefused(`Skipped: ${holders[0]!.summary.playbook} (${holders[0]!.id}) is already running for "${key}".`);
+    if (holders.length && pb.meta.concurrency!.ifRunning === "cancel") for (const h of holders) h.stop();
+
+    const id = randomId("run_", 5);
+    const label = `playbook ${name}`;
+    const sessionId = this.hosts.createHost(personaId, id, label);
+    this.bySession.set(sessionId, id);
+    const ts = nowIso();
+    const summary: RunSummary = {
+      id,
+      personaId,
+      playbook: name,
+      kind: "playbook",
+      key: runKey(pb, inputs),
+      inputs,
+      hash: pb.hash,
+      version,
+      status: "queued",
+      origin,
+      sessionId,
+      startedAt: ts,
+      updatedAt: ts,
+      iterations: 0,
+      turnsUsed: 0,
+      usdWeek: 0,
+      usdTotal: 0,
+      limits: limitsOf(pb),
+      ...(key ? { concurrencyKey: key } : {}),
+    };
+    const files = this.lib.store.files(id);
+    await files.ensure();
+    await files.saveSummary(summary);
+    const run = this.attach(summary, files);
+    const waiting = holders.length && pb.meta.concurrency!.ifRunning === "queue";
+    if (waiting) {
+      run.summary = { ...run.summary, statusDetail: `Waiting for ${holders[0]!.summary.playbook} (${holders[0]!.id}) to finish: "${key}"` };
+      void files.saveSummary(run.summary);
+      this.emit("updated", run.summary);
+    } else void run.start();
+    log.info("playbooks", `started ${id}: ${personaId}/${name} (${origin.label})`);
+    return this.withSpend(run.summary);
+  }
+
+  private startQueued(r: PlaybookRun) {
+    const key = this.keyOf(r.summary);
+    const busy = key && [...this.runs.values()].some((x) => x !== r && x.summary.status !== "queued" && this.keyOf(x.summary) === key);
+    if (!busy) void r.start();
+  }
+
+  /** A run as a step of another (playbook()): one level deep, its result back to the parent. */
+  private async child(parent: RunSummary, name: string, inputs: Record<string, unknown>, signal: AbortSignal) {
+    let r: RunSummary;
+    try {
+      r = await this.start(parent.personaId, name, inputs, { kind: "playbook", label: `playbook ${parent.playbook}`, parentRunId: parent.id });
+    } catch (e) {
+      return { status: "failed" as const, reason: errMsg(e) };
+    }
+    const onAbort = () => this.runs.get(r.id)?.stop();
+    signal.addEventListener("abort", onAbort, { once: true });
+    const end = await this.waitFor(r.id);
+    signal.removeEventListener("abort", onAbort);
+    return { status: end.status, value: end.result, reason: end.statusDetail };
+  }
+
+  /** Resolves when the run ends; its report then goes to the caller, not as a message. */
+  waitFor(id: string, asResult = false): Promise<RunSummary> {
+    if (asResult) this.waitedFor.add(id);
+    const done = this.finished.get(id);
+    if (done) return Promise.resolve(done);
+    return new Promise((res) => this.waiters.set(id, [...(this.waiters.get(id) ?? []), res]));
+  }
+
+  /** Stop waiting for a result (the agent's turn ended): the run reports by message instead. */
+  unwait(id: string) {
+    this.waitedFor.delete(id);
+  }
+
+  // ---------- schedule and watcher turns ----------
+
+  /**
+   * A schedule's or watcher's agent turn, as a run: its own session and page, no conversation
+   * (decision 4). The run follows the session's status.
+   */
+  async startTurn(personaId: string, label: string, prompt: string, kind: "schedule" | "watcher"): Promise<RunSummary> {
+    const id = randomId("run_", 5);
+    const ts = nowIso();
+    const summary: RunSummary = {
+      id,
+      personaId,
+      playbook: label,
+      kind: "turn",
+      inputs: {},
+      hash: "",
+      version: 0,
+      status: "running",
+      origin: { kind, label },
+      sessionId: "",
+      startedAt: ts,
+      updatedAt: ts,
+      iterations: 0,
+      turnsUsed: 0,
+      usdWeek: 0,
+      usdTotal: 0,
+      limits: TURN_LIMITS,
+    };
+    this.turns.set(id, summary);
+    summary.sessionId = this.hosts.startTurn(personaId, id, label, prompt);
+    this.bySession.set(summary.sessionId, id);
+    const files = this.lib.store.files(id);
+    await files.ensure();
+    await files.saveSummary(summary);
+    this.emit("updated", summary);
+    return summary;
+  }
+
+  /** A run's session changed status: a turn run follows it. */
+  sessionStatus(s: SessionSummary) {
+    const id = this.bySession.get(s.id);
+    const r = id ? this.turns.get(id) : undefined;
+    if (!r) return;
+    let next: Partial<RunSummary> | null = null;
+    if (s.status === "running" || s.status === "awaiting_approval") this.turnWorked.add(r.id);
+    if (s.status === "running" || s.status === "starting") next = { status: "running", statusDetail: s.intent };
+    else if (s.status === "awaiting_approval") next = { status: "waiting", statusDetail: undefined };
+    else if (s.status === "error") next = { status: "failed", statusDetail: s.statusDetail, endedAt: nowIso() };
+    else if ((s.status === "idle" || s.status === "stopped") && (this.turnWorked.has(r.id) || this.stopTurn.has(r.id))) {
+      this.turnWorked.delete(r.id);
+      const stopped = this.stopTurn.delete(r.id);
+      const said = this.hosts.lastText(s.id);
+      next = { status: stopped ? "stopped" : "done", statusDetail: stopped ? "Stopped by you" : said ? said.replace(/\s+/g, " ").slice(0, 200) : "Finished", endedAt: nowIso() };
+    }
+    if (!next || (next.status === r.status && next.statusDetail === r.statusDetail)) return;
+    const u: RunSummary = { ...r, ...next, updatedAt: nowIso() };
+    void this.lib.store.files(r.id).saveSummary(u);
+    if (RUN_LIVE.includes(u.status)) {
+      this.turns.set(r.id, u);
+      this.emit("updated", this.withSpend(u));
+      return;
+    }
+    this.turns.delete(r.id);
+    this.finished.set(r.id, u);
+    this.emit("updated", this.withSpend(u));
+    this.hosts.notify(u, u.status === "done" ? (u.statusDetail ?? "Finished") : `${u.status}: ${u.statusDetail ?? ""}`, u.status === "failed");
+  }
+
+  // ---------- views and controls ----------
+
+  get(id: string): PlaybookRun | undefined {
+    return this.runs.get(id);
+  }
+
+  runOf(sessionId: string): string | undefined {
+    return this.bySession.get(sessionId);
+  }
+
+  list(o: { personaId?: string; all?: boolean } = {}): RunSummary[] {
+    const live = [...[...this.runs.values()].map((r) => r.summary), ...this.turns.values()].map((r) => this.withSpend(r));
+    const done = o.all ? [...this.finished.values()].map((r) => this.withSpend(r)) : [];
+    return [...live, ...done].filter((r) => !o.personaId || r.personaId === o.personaId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async detail(id: string): Promise<RunDetail> {
+    const turn = this.turns.get(id);
+    if (turn) return { run: this.withSpend(turn), iterations: [], state: null, stateEdits: [], items: this.hosts.items(turn.sessionId), approvals: this.hosts.approvals(turn.sessionId) };
+    const live = this.runs.get(id);
+    if (live) return { ...live.detail(), run: this.withSpend(live.summary), items: this.hosts.items(live.summary.sessionId), approvals: this.hosts.approvals(live.summary.sessionId) };
+    const s = this.finished.get(id);
+    if (!s) throw new Error(`no run ${id}`);
+    const files = this.lib.store.files(id);
+    const saved = await files.loadState();
+    return { run: this.withSpend(s), iterations: await files.loadIterations(), state: saved?.state ?? null, stateEdits: saved?.edits ?? [], items: this.hosts.items(s.sessionId), approvals: [] };
+  }
+
+  control(id: string, action: string): RunSummary {
+    const turn = this.turns.get(id);
+    if (turn) {
+      if (action !== "stop") throw new Error("A schedule's or watcher's turn can only be stopped.");
+      this.stopTurn.add(id);
+      this.hosts.interrupt(turn.sessionId);
+      return this.withSpend(turn);
+    }
+    const r = this.runs.get(id);
+    if (!r) throw new Error(`run ${id} isn't running`);
+    if (action === "pause") r.pause();
+    else if (action === "resume") r.resume();
+    else if (action === "stop") r.stop();
+    else if (action === "wake") r.wake();
+    else throw new Error(`unknown action ${action}`);
+    return this.withSpend(r.summary);
+  }
+
+  async editState(id: string, state: Record<string, unknown>): Promise<RunDetail> {
+    const r = this.runs.get(id);
+    if (!r) throw new Error(`run ${id} isn't running`);
+    await r.editState(state);
+    return this.detail(id);
+  }
+
+  /** Swan exits: runs stay as they are on disk and resume on the next start. */
+  detachAll() {
+    for (const r of this.runs.values()) r.detach();
+    this.runs.clear();
+  }
+
+  stopAll(personaId?: string) {
+    for (const r of this.runs.values()) if (!personaId || r.summary.personaId === personaId) r.stop();
+  }
+}

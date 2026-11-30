@@ -1,0 +1,71 @@
+// What a playbook can call, for editors and type checking. Put it next to your playbooks (or
+// reference it with /// <reference path="playbook.d.ts" />). Swan doesn't read it: types are
+// stripped before a playbook runs. docs/design/playbooks.md describes each call.
+
+interface CommandResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+type Duration = string | number; // "30s", "25m", "2h", "60d", or milliseconds
+
+interface Command<T = CommandResult> extends PromiseLike<T> {
+  /** Parse stdout as JSON; malformed output throws OutputError. */
+  json<J = any>(): Command<J>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  /** Trimmed stdout, checked against the pattern when given. */
+  text(re?: RegExp | string): Command<string>;
+  /** Non-empty lines of stdout. */
+  lines(): Command<string[]>;
+  /** Run again until the predicate holds, waiting `every` between tries, at most `timeout` (TimeoutError). */
+  until(pred: (v: T) => boolean | Promise<boolean>, o?: { every?: Duration; timeout?: Duration }): Command<T>;
+  /** always: wait for the user; when-present: ask if they are at Swan, otherwise meta.whenAway; never: pre-approved. */
+  approval(mode: "always" | "when-present" | "never", o?: { timeout?: Duration }): Command<T>;
+  /** The command's own timeout. */
+  timeout(d: Duration): Command<T>;
+  /** Return a non-zero exit instead of throwing RunError. */
+  nothrow(): Command<T>;
+  catch<R = never>(f: (e: unknown) => R | PromiseLike<R>): Promise<T | R>;
+  finally(f: () => void): Promise<T>;
+}
+
+/** Runs in the persona's sandbox under its rules. Every ${} value is shell-quoted as one word. */
+declare function run(strings: TemplateStringsArray, ...values: unknown[]): Command;
+
+/** One agent call in a fresh context: it sees only `sees` (and its tools) and must answer in `output`'s shape. */
+declare function agent<T = any>(o: { prompt: string; sees?: unknown; output: Record<string, unknown>; tools?: string[]; model?: string; limits?: { turns?: number; time?: Duration } }): Promise<T>; // eslint-disable-line @typescript-eslint/no-explicit-any
+/** A decision with no command attached; a denial throws ApprovalError. */
+declare function approve(question: string, o?: { timeout?: Duration }): Promise<true>;
+declare function notify(text: string): Promise<void>;
+/** A card in the suggestion inbox; the answers come back through decisions(). Returns its id. */
+declare function suggest(s: { title: string; detail?: string; kind?: string; key?: string; actions?: (string | { id: string; label: string })[] }): Promise<string>;
+declare function decisions(): Promise<{ suggestion: string; key: string; kind: string; title: string; action: string; at: string }[]>;
+/** Durable waits: stored wake-up times that survive restarts. */
+declare function sleep(d: Duration): Promise<void>;
+declare function until(date: Date | string): Promise<void>;
+/** Save `state` (checked against meta.state) and start a fresh record. */
+declare function checkpoint(summary?: string): Promise<void>;
+declare function end(reason?: string): Promise<never>;
+/** Another playbook as a step (one level deep). */
+declare function playbook(name: string, inputs?: Record<string, unknown>): Promise<{ value: unknown; reason: string }>;
+/** A stable hash of any JSON value. */
+declare function hash(x: unknown): string;
+/** The recorded time: the same on a replay. */
+declare function now(): Promise<Date>;
+declare function log(...a: unknown[]): void;
+
+declare const inputs: Readonly<Record<string, any>>; // eslint-disable-line @typescript-eslint/no-explicit-any
+declare const state: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+declare const meta: Readonly<Record<string, unknown>>;
+
+declare class PlaybookError extends Error {}
+declare class RunError extends PlaybookError {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+declare class OutputError extends PlaybookError {}
+declare class ApprovalError extends PlaybookError {}
+declare class TimeoutError extends PlaybookError {}
+declare class LimitError extends PlaybookError {}
+declare class StopError extends PlaybookError {}

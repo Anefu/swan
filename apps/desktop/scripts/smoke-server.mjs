@@ -109,6 +109,20 @@ assert.equal((await get(port, `/api/sessions/${session.id}`, auth)).status, 404)
 assert.ok(!fs.existsSync(path.join(home, "memory", "demo.json")), "memory removed");
 assert.ok(!fs.existsSync(path.join(home, "personas", "demo.yaml")), "persona file removed");
 
+// Playbooks run in the bundle: TypeScript stripped, the body in QuickJS (no sandbox needed for this one).
+const pb = 'export const meta = { name: "smoke", inputs: { n: "number = 20" } };\nconst x: number = inputs.n;\nreturn { sum: x + 1, h: hash({ a: 1 }) };\n';
+assert.equal((await call("PUT", port, "/api/personas/github-helper/playbooks/smoke", auth, { source: pb })).status, 200);
+const started = JSON.parse((await call("POST", port, "/api/personas/github-helper/playbooks/smoke/run", auth, { inputs: { n: 41 } })).body);
+let detail;
+for (let i = 0; i < 100; i++) {
+  detail = JSON.parse((await get(port, `/api/runs/${started.id}`, auth)).body);
+  if (detail.run.status === "done" || detail.run.status === "failed") break;
+  await new Promise((r) => setTimeout(r, 100));
+}
+assert.equal(detail.run.status, "done", JSON.stringify(detail.run));
+assert.equal(detail.run.result.sum, 42);
+assert.match(detail.run.result.h, /^[0-9a-f]{16}$/);
+
 // A second server for the same home says who holds it, and exits.
 const b = start();
 assert.deepEqual(await b.first, { type: "home-in-use", home, url: `http://127.0.0.1:${port}/`, pid: a.child.pid });

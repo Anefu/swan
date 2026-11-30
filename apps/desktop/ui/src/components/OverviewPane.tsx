@@ -9,6 +9,7 @@ import { Card, CardHead, focusPaneHead, MeterSm } from "./Cards";
 import { IconCheck, IconFile, IconImage } from "./icons";
 import { useLoad } from "./MemoryUsagePane";
 import { Empty, Spinner } from "./ui";
+import { RunsCard, SuggestionsCard } from "./Runs";
 
 /** Remembered folded cards, shared across personas. */
 const folded = new Set<string>();
@@ -53,6 +54,8 @@ export function OverviewPane() {
     <div className="pane">
       <h2 className="sr-only">Overview of {persona.name}</h2>
       <div className="pane-body rail-cards">
+        <RunsCard personaId={persona.id} />
+        <SuggestionsCard />
         <ContextCard persona={persona} />
         <AgentsCard persona={persona} />
         <ConnectionsCard persona={persona} />

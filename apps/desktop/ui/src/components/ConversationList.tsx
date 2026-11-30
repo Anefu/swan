@@ -18,7 +18,8 @@ export function ConversationList({ personaId }: { personaId: string }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const currentId = state.conversations[personaId];
 
-  const mine = useMemo(() => Object.values(state.sessions).filter((s) => s.personaId === personaId), [state.sessions, personaId]);
+  // A run's session is on its page, not in the list.
+  const mine = useMemo(() => Object.values(state.sessions).filter((s) => s.personaId === personaId && !s.runId), [state.sessions, personaId]);
   const archived = mine.filter((s) => s.archived);
   const shown = (showArchived ? archived : mine.filter((s) => !s.archived)).filter((s) => matchesQuery(s, query));
   const groups = showArchived ? [{ name: "Archived", items: [...shown].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }] : groupConversations(shown, approvals, now);

@@ -4258,3 +4258,222 @@ html[data-highlight="off"] .md .tok {
 .shadowed-row p {
   margin: 0;
 }
+
+/* ---------- Playbook runs: rail cards, the Runs pane, a run's page ---------- */
+.run-ring {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin: 0 1px;
+  border: 1.5px solid var(--ink-2);
+  border-radius: 50%;
+}
+.run-row .glyph {
+  width: 11px;
+  flex: none;
+  text-align: center;
+}
+.run-open {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.run-open:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+}
+.run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.suggestions {
+  gap: 14px;
+}
+.suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.run-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  max-width: 820px;
+  padding-top: 14px;
+  padding-bottom: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.run-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.run-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.run-inputs {
+  margin: -6px 0 0;
+}
+.run-state {
+  padding: 10px 14px;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+}
+.run-state-text {
+  width: 100%;
+  margin: 8px 0;
+  font-size: 12.5px;
+  resize: vertical;
+}
+.run-iters {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.run-iter.is-open {
+  padding-bottom: 6px;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+}
+.run-iter-line {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 4px;
+  border: none;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--r);
+}
+.run-iter.is-open .run-iter-line {
+  color: var(--ink);
+}
+.run-iter-time {
+  width: 52px;
+  flex: none;
+  color: var(--ink-2);
+}
+.run-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-2);
+  opacity: 0.5;
+}
+.run-dot.attention {
+  background: var(--attention);
+  opacity: 1;
+}
+.run-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 0 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+}
+.run-step-line {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.run-step-line:disabled {
+  cursor: default;
+}
+.run-step-line .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.run-step-kind {
+  width: 60px;
+  flex: none;
+}
+.run-step-detail {
+  margin: 4px 0 8px 70px;
+}
+.run-step-detail pre {
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+}
+.run-dialog {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: visible;
+}
+.run-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.pb-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pb-editor h4 {
+  margin: 0;
+}
+.pb-text {
+  width: 100%;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+  tab-size: 2;
+}
+.pb-name {
+  text-align: left;
+  font-weight: 500;
+}
+.pb-list .conn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rcard-head.static {
+  cursor: default;
+}
+.outside-change p {
+  margin: 0 0 8px;
+}
+.outside-change .row {
+  margin-top: 8px;
+}
