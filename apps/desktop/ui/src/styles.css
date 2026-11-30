@@ -1140,6 +1140,36 @@ button.line:focus-visible .chev,
   margin: 2px 0 4px 6px;
   padding-left: 18px;
 }
+/* A group's calls, expanded: one hairline box around the rows, nothing between them. */
+.group-body.group-box {
+  margin: 4px 0 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+}
+/* A command's own description stands for its line. */
+.line-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line-live {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+button.line:hover .line-live {
+  color: var(--ink);
+}
+.code-plain.live-tail {
+  max-height: 260px;
+}
 .thinking-text {
   white-space: pre-wrap;
   color: var(--ink-2);
@@ -3778,30 +3808,34 @@ html[data-highlight="off"] .md .tok {
   font-style: inherit;
 }
 
-/* Actions on a message (Copy), in the gap below it, shown on hover or focus. */
-.msg-model,
+/*
+ * Actions on a message (Copy, Edit…), shown on hover or focus. They stay inside the message's own
+ * space so they never cover the next item: under an answer in a row of their own, beside a sent
+ * message (left of its block, at its bottom). Hidden, they take no clicks.
+ */
 .user-col {
   position: relative;
 }
 .msg-actions {
-  position: absolute;
-  top: 100%;
   display: flex;
   gap: 2px;
-  padding-top: 2px;
   opacity: 0;
-  z-index: 1;
+  pointer-events: none;
 }
 .msg-model > .msg-actions {
-  left: -4px;
+  margin: 2px 0 0 -4px;
 }
 .user-col > .msg-actions {
-  right: 0;
+  position: absolute;
+  right: 100%;
+  bottom: 0;
+  padding-right: 6px;
 }
 .msg-model:hover > .msg-actions,
-.user-col:hover > .msg-actions,
+.msg-user:hover .user-col > .msg-actions,
 .msg-actions:focus-within {
   opacity: 1;
+  pointer-events: auto;
 }
 
 /* ---------- Find in conversation ---------- */
@@ -3884,13 +3918,14 @@ html[data-highlight="off"] .md .tok {
 .msg-actions.is-open,
 .msg-user.is-rewinding .msg-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 .msg-actions .icon-btn.is-on {
   background: var(--raised);
 }
 .rewind-menu {
   position: absolute;
-  top: calc(100% + 34px);
+  top: calc(100% + 6px);
   right: 0;
   z-index: 30;
   width: 330px;

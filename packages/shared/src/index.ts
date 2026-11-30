@@ -211,6 +211,19 @@ export interface PlanState {
 }
 export const PLAN_MIN_STEPS = 3;
 
+/**
+ * Output of a command while it runs, shown in its line before the result. Only the last
+ * LIVE_OUTPUT_MAX characters are kept; `dropped` counts what was cut from the start. The final
+ * result replaces it when the command ends.
+ */
+export interface LiveOutput {
+  text: string;
+  dropped: number;
+}
+export const LIVE_OUTPUT_MAX = 256 * 1024;
+/** How often a running command's new output is sent to the window. */
+export const LIVE_OUTPUT_INTERVAL_MS = 150;
+
 /** Whether the app shows the plan: enough steps, and something left to do or the agent still at work. */
 export function planVisible(plan: PlanState | undefined, working: boolean): boolean {
   if (!plan || plan.steps.length < PLAN_MIN_STEPS) return false;
@@ -251,6 +264,7 @@ export type ChatItem =
       durationMs?: number;
       approvalReason?: string; // why it needs approval (matched rule)
       reason?: string; // why the agent wants it, in its words
+      description?: string; // on bash: what the command does, in a few plain words (the line's label)
       answer?: string; // on ask_user: what the user answered, for the line
       uncoveredCommands?: string[]; // while pending: parts of a command line no allow rule covers
       allowPatterns?: string[]; // while pending: "npm test *", what "until stopped" and "always" would allow
@@ -458,7 +472,8 @@ export type ServerEvent =
   | { type: "connections.updated"; connections: ConnectionStatus[]; changed: string[] } // changed: credential refs
   | { type: "session.updated"; session: SessionSummary }
   | { type: "session.deleted"; sessionId: string }
-  | { type: "session.snapshot"; session: SessionSummary; items: ChatItem[] } // reply to subscribe
+  | { type: "session.snapshot"; session: SessionSummary; items: ChatItem[]; live?: Record<string, LiveOutput> } // reply to subscribe; live: output so far of commands still running, by item id
+  | { type: "item.output"; sessionId: string; itemId: string; text: string; dropped: number } // a running command's new output (append); dropped: characters cut from the start so far
   | { type: "item.added"; sessionId: string; item: ChatItem }
   | { type: "item.updated"; sessionId: string; item: ChatItem } // full replacement
   | { type: "item.delta"; sessionId: string; itemId: string; delta: string } // append to text

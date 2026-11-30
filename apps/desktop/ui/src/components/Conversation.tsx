@@ -445,7 +445,7 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
       !(it.parentId && background.has(it.parentId))
     ) {
       const d = describeTool(it, names);
-      tool = `${runningVerb(d.verb) === d.verb ? "Running" : runningVerb(d.verb)} ${d.target}`.trim();
+      tool = d.label ?? `${runningVerb(d.verb) === d.verb ? "Running" : runningVerb(d.verb)} ${d.target}`.trim();
       // A call of the conversation's own shows on its line above; one inside a sub-agent is folded away.
       ownCall = !it.parentId;
       break;

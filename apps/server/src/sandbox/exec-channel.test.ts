@@ -1,12 +1,13 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CertAuthority } from "../proxy/ca.js";
 import type { Settings } from "../settings.js";
 import { DISPATCHER, ExecChannel } from "./exec-channel.js";
 import { PodmanRuntime } from "./podman.js";
+import { groupMembers, runAndExit } from "./exit-test-helper.js";
 
 // The dispatcher runs here under the local bash, as it would inside a container under `podman exec -i`.
 describe("ExecChannel", () => {
@@ -61,6 +62,28 @@ describe("ExecChannel", () => {
     expect((await ch.run(["echo", "still here"])).stdout).toBe("still here\n");
   });
 
+  it("streams output while a command runs when asked, before its result, which stays whole", async () => {
+    const seen: { stream: string; text: string; at: number }[] = [];
+    const t0 = Date.now();
+    const r = await ch.run(["bash", "-c", "echo one; sleep 0.6; echo two >&2; sleep 0.6; printf 'ünïcødé ✓'"], { onOutput: (stream, text) => seen.push({ stream, text, at: Date.now() - t0 }) });
+    expect(r).toMatchObject({ code: 0, stdout: "one\nünïcødé ✓", stderr: "two\n" });
+    const out = seen.filter((s) => s.stream === "stdout").map((s) => s.text).join("");
+    expect(seen.filter((s) => s.stream === "stderr").map((s) => s.text).join("")).toBe("two\n");
+    // Everything up to the last poll before the end came while it ran; the rest is in the result.
+    expect(out.startsWith("one\n")).toBe(true);
+    expect(seen[0]!.at).toBeLessThan(600);
+    // Commands without it get no live frames, and the channel keeps working.
+    expect((await ch.run(["echo", "plain"])).stdout).toBe("plain\n");
+  });
+
+  it("sends only the end of a flood in each poll", async () => {
+    let got = "";
+    const r = await ch.run(["bash", "-c", "head -c 600000 /dev/zero | tr '\\0' x; sleep 0.5"], { onOutput: (_s, t) => (got += t) });
+    expect(r.stdout.length).toBe(600000);
+    expect(got.length).toBeGreaterThan(0);
+    expect(got.length).toBeLessThanOrEqual(262144);
+  });
+
   it("fails pending and later commands once the channel closes", async () => {
     const c = new ExecChannel("bash", ["-c", DISPATCHER]);
     await c.start();
@@ -68,6 +91,24 @@ describe("ExecChannel", () => {
     c.close();
     expect((await p).code).toBe(125);
     expect((await c.run(["true"])).code).toBe(125);
+  });
+
+  it("leaves nothing running when it closes: writer, watchers, commands; and nothing else is touched", async () => {
+    const group = groupMembers;
+    const bystander = spawn("sleep", ["30"]);
+    const c = new ExecChannel("bash", ["-c", DISPATCHER]);
+    await c.start();
+    const pgid = c.pid!;
+    const running = c.run(["sleep", "30"]);
+    const watched = c.run(["bash", "-c", "while :; do echo x; sleep 0.1; done"], { onOutput: () => {} });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(group(pgid).length).toBeGreaterThan(3); // the dispatcher, its writer, the commands, a watcher
+    c.close();
+    expect((await running).code).toBe(125);
+    expect((await watched).code).toBe(125);
+    await vi.waitFor(() => expect(group(pgid)).toEqual([]), { timeout: 5000, interval: 100 });
+    expect(bystander.exitCode).toBeNull();
+    bystander.kill();
   });
 
   it("rejects start when the dispatcher cannot run", async () => {
@@ -108,8 +149,34 @@ describe("PodmanRuntime commands", () => {
 
   // execShell bounds commands with coreutils' timeout, as in the sandbox image.
   const hasTimeout = spawnSync("sh", ["-c", "command -v timeout"]).status === 0;
+  it.skipIf(!hasTimeout)("streams a shell command's output through the channel", async () => {
+    const seen: string[] = [];
+    const r = await rt.execShell(rt.containerName("c1"), "echo a; sleep 0.5; echo b >&2", { timeoutMs: 10_000, onOutput: (s, t) => seen.push(`${s}:${t}`) });
+    expect(r).toMatchObject({ code: 0, stdout: "a\n", stderr: "b\n" });
+    expect(seen[0]).toBe("stdout:a\n");
+    expect(await calls()).toEqual(["bash", "wc"]); // still the one channel
+  });
+
   it.skipIf(!hasTimeout)("reports a command that outlives its timeout as timed out", async () => {
     const r = await rt.execShell(rt.containerName("c1"), "sleep 30", { timeoutMs: 1000 });
     expect(r).toMatchObject({ timedOut: true });
+  });
+});
+
+describe("Swan exiting with a channel open", () => {
+  it("ends the channel's process group, the command it was running included", async () => {
+    const pgid = Number(
+      await runAndExit(`
+        import { DISPATCHER, ExecChannel } from "HERE/exec-channel.ts";
+        const ch = new ExecChannel("bash", ["-c", DISPATCHER]);
+        await ch.start();
+        void ch.run(["sleep", "30"]);
+        void ch.run(["bash", "-c", "while :; do echo x; sleep 0.1; done"], { onOutput: () => {} });
+        console.log(ch.pid);
+        setTimeout(() => process.exit(0), 500);
+      `),
+    );
+    expect(pgid).toBeGreaterThan(1);
+    await vi.waitFor(() => expect(groupMembers(pgid)).toEqual([]), { timeout: 5000, interval: 100 });
   });
 });

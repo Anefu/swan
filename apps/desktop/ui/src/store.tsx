@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
+import { appendLive, dropLive, setLive } from "./live-output";
 import type {
   Mention,
   RewindMode,
@@ -1381,6 +1382,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const onEvent = useRef<(ev: ServerEvent) => void>(() => {});
   onEvent.current = (ev: ServerEvent) => {
+    if (ev.type === "item.output") {
+      appendLive(ev.itemId, ev.text, ev.dropped);
+      return;
+    }
     if (ev.type === "item.delta") {
       const buf = deltaBuf.current;
       const last = buf[buf.length - 1];
@@ -1416,9 +1421,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case "session.snapshot":
         dispatch({ type: "session.upsert", session: ev.session });
         dispatch({ type: "transcript.set", sessionId: ev.session.id, items: ev.items, source: "ws" });
+        // Only a reply to subscribe says what is running; other snapshots (a rewind) leave it be.
+        if (ev.live) setLive(ev.live, ev.items.flatMap((it) => (it.kind === "tool_call" ? [it.id] : [])));
         break;
       case "item.added":
       case "item.updated":
+        if (ev.item.kind === "tool_call" && ev.item.status !== "running") dropLive(ev.item.id);
         dispatch({ type: "item.put", sessionId: ev.sessionId, item: ev.item });
         break;
       case "egress":

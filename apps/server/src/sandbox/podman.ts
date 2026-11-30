@@ -2,12 +2,13 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { FolderMount, RuntimeStatus } from "@ph/shared";
 import type { CertAuthority } from "../proxy/ca.js";
 import { paths, type Settings } from "../settings.js";
 import { adoptFiles, adoptKey, buildArgs, hasTools, proxyEnv, buildFiles, buildKey } from "./image.js";
 import { TypedEmitter, errMsg, log, randomId } from "../util.js";
-import type { SandboxRuntime } from "./runtime.js";
+import type { OnOutput, SandboxRuntime, ShellOpts } from "./runtime.js";
 import { CHANNEL_MAX_INPUT, DISPATCHER, ExecChannel } from "./exec-channel.js";
 
 export interface RunResult {
@@ -25,6 +26,7 @@ interface RunOpts {
   signal?: AbortSignal;
   maxOutput?: number;
   onStdout?: (chunk: string) => void;
+  onOutput?: OnOutput;
 }
 
 export interface SessionContainerSpec {
@@ -101,11 +103,16 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
         if (cur.length + s.length > max) truncated = true;
         return cur + s.slice(0, max - cur.length);
       };
+      const live = opts.onOutput ? { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") } : null;
       child.stdout.on("data", (c: Buffer) => {
         stdout = append(stdout, c);
         opts.onStdout?.(c.toString("utf8"));
+        if (live) opts.onOutput!("stdout", live.stdout.write(c));
       });
-      child.stderr.on("data", (c: Buffer) => (stderr = append(stderr, c)));
+      child.stderr.on("data", (c: Buffer) => {
+        stderr = append(stderr, c);
+        if (live) opts.onOutput!("stderr", live.stderr.write(c));
+      });
       const timer = opts.timeoutMs
         ? setTimeout(() => {
             timedOut = true;
@@ -446,12 +453,12 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
    * Run a shell command so it can be killed as a unit: setsid makes it a session leader that
    * records its pid; `timeout` bounds it inside the container; abort kills the whole session.
    */
-  async execShell(container: string, command: string, opts: { cwd?: string; timeoutMs: number; signal?: AbortSignal; maxOutput?: number; env?: Record<string, string> }) {
+  async execShell(container: string, command: string, opts: ShellOpts) {
     const secs = Math.max(1, Math.ceil(opts.timeoutMs / 1000));
     // The channel already runs each command in a session of its own and kills it as a unit.
     const ch = await this.channel(container);
     if (ch) {
-      const r = await ch.run(["timeout", "-k", "5", String(secs), "bash", "-lc", command], { cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs + 15_000, signal: opts.signal, maxOutput: opts.maxOutput });
+      const r = await ch.run(["timeout", "-k", "5", String(secs), "bash", "-lc", command], { cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs + 15_000, signal: opts.signal, maxOutput: opts.maxOutput, onOutput: opts.onOutput });
       return { ...r, timedOut: r.timedOut || r.code === 124 };
     }
     const id = randomId("", 6);
@@ -461,7 +468,7 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
     const kill = () => void this.exec(container, ["sh", "-c", `p=$(cat ${pidFile} 2>/dev/null) && pkill -KILL -s "$p"; rm -f ${pidFile}`]);
     opts.signal?.addEventListener("abort", kill, { once: true });
     try {
-      const r = await this.exec(container, argv, { cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs + 15_000, maxOutput: opts.maxOutput });
+      const r = await this.exec(container, argv, { cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs + 15_000, maxOutput: opts.maxOutput, onOutput: opts.onOutput });
       return { ...r, timedOut: r.timedOut || r.code === 124 };
     } finally {
       opts.signal?.removeEventListener("abort", kill);

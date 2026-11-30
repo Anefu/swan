@@ -1,11 +1,12 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CertAuthority } from "../proxy/ca.js";
 import { paths, type Settings } from "../settings.js";
 import { agentHome, defaultMount, skillPath, useWorkspaceLayout } from "./layout.js";
 import { WorkspaceRuntime, passedEnv } from "./workspace.js";
+import { groupMembers, runAndExit } from "./exit-test-helper.js";
 
 const CA = "-----BEGIN CERTIFICATE-----\nU1dBTi1URVNU\n-----END CERTIFICATE-----";
 let dir: string;
@@ -55,6 +56,19 @@ describe("variables commands get from Swan's environment", () => {
 });
 
 describe("commands in the workspace", () => {
+  it("stream their output while they run, a character split across chunks kept whole", async () => {
+    const rt = await started("s-live");
+    const seen: { stream: string; text: string; at: number }[] = [];
+    const t0 = Date.now();
+    const r = await rt.execShell("s-live", "echo first; sleep 0.5; printf '\\xc3'; printf '\\xbc\\n'; echo oops >&2", { timeoutMs: 10_000, onOutput: (stream, text) => seen.push({ stream, text, at: Date.now() - t0 }) });
+    expect(r).toMatchObject({ code: 0, stdout: "first\nü\n", stderr: "oops\n" });
+    expect(seen[0]).toMatchObject({ stream: "stdout", text: "first\n" });
+    expect(Date.now() - t0 - seen[0]!.at).toBeGreaterThan(400); // before the sleep ended, not with the result
+    expect(seen.filter((s) => s.stream === "stdout").map((s) => s.text).join("")).toBe("first\nü\n");
+    expect(seen.filter((s) => s.stream === "stderr").map((s) => s.text).join("")).toBe("oops\n");
+    await rt.stopSession("s-live");
+  });
+
   it("run in the folder, through Swan's proxy, trusting Swan's CA", async () => {
     const rt = await started();
     const r = await rt.execShell("s1", 'pwd; echo "$HTTPS_PROXY"; echo "$PERSONA_VAR"; echo "$SWAN_AGENT_HOME"; grep -c U1dBTi1URVNU "$SSL_CERT_FILE"', { timeoutMs: 10_000 });
@@ -67,6 +81,7 @@ describe("commands in the workspace", () => {
   it("report a timeout as exit 124 and end what the command started", async () => {
     const rt = await started();
     const marker = path.join(dir, "late");
+    await rt.execShell("s1", "true", { timeoutMs: 60_000 }); // reads the login environment once (seconds on a busy Mac), not part of what's timed
     const t0 = Date.now();
     const r = await rt.execShell("s1", `(sleep 2; touch ${marker}) & sleep 30`, { timeoutMs: 500 });
     expect(r.code).toBe(124);
@@ -118,5 +133,23 @@ describe("commands in the workspace", () => {
     await expect(
       rt.startSession({ sessionId: "s2", personaId: "p", folders: [{ hostPath: "/no/such/folder", mountPath: "/no/such/folder", mode: "rw" }], skills: [], env: {}, proxyUrl: "", workdir: "/", cpus: 1, memory: "1g", pidsLimit: 1 }),
     ).rejects.toThrow(/doesn't exist/);
+  });
+});
+
+describe("Swan exiting while commands run in the workspace", () => {
+  it("ends their process groups", async () => {
+    const pgid = Number(
+      await runAndExit(`
+        import { WorkspaceRuntime } from "HERE/workspace.ts";
+        import { useWorkspaceLayout } from "HERE/layout.ts";
+        useWorkspaceLayout(true);
+        const rt = new WorkspaceRuntime({ proxyPort: 1, runtime: { passEnv: [] } } as never, { certPem: "" } as never);
+        (rt as unknown as { status: { available: boolean } }).status.available = true;
+        await rt.startSession({ sessionId: "x", personaId: "p", folders: [], skills: [], env: {}, proxyUrl: "", workdir: process.cwd(), cpus: 1, memory: "1g", pidsLimit: 10 });
+        void rt.exec("x", ["sh", "-c", "sleep 30 & echo $$; sleep 30"], { onStdout: (t) => { process.stdout.write(t); setTimeout(() => process.exit(0), 200); } });
+      `),
+    );
+    expect(pgid).toBeGreaterThan(1);
+    await vi.waitFor(() => expect(groupMembers(pgid)).toEqual([]), { timeout: 5000, interval: 100 });
   });
 });

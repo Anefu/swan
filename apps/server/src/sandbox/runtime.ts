@@ -12,7 +12,10 @@ export type ExecOpts = {
   onStdout?: (chunk: string) => void;
 };
 
-export type ShellOpts = { cwd?: string; timeoutMs: number; signal?: AbortSignal; maxOutput?: number; env?: Record<string, string> };
+/** A command's output as it arrives, decoded (a character split across chunks waits for the rest). */
+export type OnOutput = (stream: "stdout" | "stderr", text: string) => void;
+
+export type ShellOpts = { cwd?: string; timeoutMs: number; signal?: AbortSignal; maxOutput?: number; env?: Record<string, string>; onOutput?: OnOutput };
 
 /** Where conversations' commands run: a Podman container each, or this machine (a cloud workspace). */
 export interface SandboxRuntime {

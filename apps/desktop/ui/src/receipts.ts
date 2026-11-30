@@ -36,6 +36,8 @@ export interface ReceiptText {
   icon: "file" | "search" | "terminal" | "pencil" | "plug" | "sparkles" | "tool" | "globe";
   /** The target is words (an agent's description, a question), not code. */
   prose?: boolean;
+  /** Plain words that stand for the whole line (a command's description); verb and target then show only when expanded. */
+  label?: string;
 }
 
 /**
@@ -121,7 +123,8 @@ export function describeTool(item: ToolItem, agents?: ReadonlyMap<string, string
         if (code !== null) parts.push(`exit ${code}`);
         result = parts.length ? parts.join(", ") : null;
       }
-      return { verb: "Ran", target: firstLine(cmd, 90), result, icon: "terminal" };
+      const label = item.via ? undefined : item.description?.trim() || undefined;
+      return { verb: "Ran", target: firstLine(cmd, 90), result, icon: "terminal", ...(label ? { label } : {}) };
     }
     case "write_file": {
       const p = str(item.input, PATH_KEYS) ?? item.inputPreview;
@@ -256,21 +259,6 @@ const NOUNS: Record<string, [string, string, string]> = {
   "Checked agents": ["checked", "agent status", "agent statuses"],
 };
 
-// What a kind of call is doing while one of them runs.
-const PROGRESSIVE: Record<string, string> = {
-  read: "reading",
-  ran: "running",
-  wrote: "writing",
-  edited: "editing",
-  called: "calling",
-  loaded: "loading",
-  used: "using",
-};
-
-/**
- * "Read 3 files, ran 2 commands" for a run of consecutive tool calls; with `live`, a kind with a call
- * still running reads "reading 3 files".
- */
 // "Ran" -> "Running": a line's verb while its call is still at work.
 const RUNNING_VERB: Record<string, string> = {
   Ran: "Running",
@@ -286,21 +274,25 @@ const RUNNING_VERB: Record<string, string> = {
 };
 export const runningVerb = (verb: string) => RUNNING_VERB[verb] ?? verb;
 
+/**
+ * "Read 4 files, ran 3 commands" for a run of consecutive tool calls; with `live`, the calls still
+ * at work are counted at the end: "Ran 3 commands, 1 still running".
+ */
 export function summarizeTools(items: ToolItem[], live = false): string {
   const counts = new Map<string, number>();
-  const runningKinds = new Set<string>();
+  let running = 0;
   for (const it of items) {
     const v = describeTool(it).verb;
     const key = NOUNS[v] ? v : "other";
     counts.set(key, (counts.get(key) ?? 0) + 1);
-    if (live && it.status === "running") runningKinds.add(key);
+    if (it.status === "running") running++;
   }
   const parts: string[] = [];
   for (const [v, n] of counts) {
     const [verb, one, many] = v === "other" ? ["used", "tool", "tools"] : NOUNS[v];
-    const shown = runningKinds.has(v) ? (PROGRESSIVE[verb] ?? verb) : verb;
-    parts.push(`${shown} ${n} ${n === 1 ? one : many}`);
+    parts.push(`${verb} ${n} ${n === 1 ? one : many}`);
   }
+  if (live && running) parts.push(`${running} still running`);
   const s = parts.join(", ");
   return s.charAt(0).toUpperCase() + s.slice(1);
 }

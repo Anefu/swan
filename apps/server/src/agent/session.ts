@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { ApprovalBody, ChatItem, Mention, RewindInfo, RewindMode, RewindResult, Checkpoint, Effort, FolderMount, MemoryRecord, PendingApproval, ServerEvent, SessionStatus, SessionSummary, SlashCommand, ToolCallStatus, ToolSummary } from "@ph/shared";
+import type { ApprovalBody, ChatItem, LiveOutput, Mention, RewindInfo, RewindMode, RewindResult, Checkpoint, Effort, FolderMount, MemoryRecord, PendingApproval, ServerEvent, SessionStatus, SessionSummary, SlashCommand, ToolCallStatus, ToolSummary } from "@ph/shared";
 import type { AttachmentMeta, QueuedMessage } from "@ph/shared";
 import type { AttachmentStore } from "../attachments.js";
 import type { MemoryStore } from "../memory.js";
@@ -37,6 +37,7 @@ import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
 import { isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
 import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ProviderRegistry, type SystemPrompt, type ToolUse, type TurnResult } from "./providers.js";
 import { z } from "zod";
+import { LiveOutputBuffer } from "./live-output.js";
 import { builtinTools, skillTool, zodTool, type ToolContext, type ToolDef, type ToolOutput } from "./tools.js";
 
 const DEFAULT_SUBAGENT_TURNS = 60;
@@ -288,6 +289,8 @@ export class Session {
   private mcp: SessionMcp | null = null;
   private liveTools = new Map<string, ToolDef>();
   /** bash calls running now, by id: what a swan-tool call from inside one runs under. */
+  /** Output so far of the commands running now, by call id, for windows that open the conversation meanwhile. */
+  private live = new Map<string, LiveOutputBuffer>();
   private scriptCalls = new Map<string, { signal: AbortSignal; policy: PermissionPolicy; unattended: boolean; parentId?: string; tools?: Map<string, ToolDef> }>();
   private workdir = "/workspace";
   private starting: Promise<void> | null = null;
@@ -1970,6 +1973,24 @@ export class Session {
     };
   }
 
+  /** What the window shows of commands still running (late subscribers get this with the snapshot). */
+  liveOutput(): Record<string, LiveOutput> {
+    return Object.fromEntries([...this.live].map(([id, b]) => [id, b.snapshot()]));
+  }
+
+  /**
+   * Credential values to rewrite in live output. Commands only ever hold placeholders (the proxy
+   * rewrites echoed values), so the result is passed on as is; this is a second guard for what is
+   * shown while it runs.
+   */
+  private liveRedactions(): { secret: string; placeholder: string }[] {
+    try {
+      return this.creds.namedRefs().flatMap((ref) => credentialValues(this.deps.connections.resolve(ref)).map((secret) => ({ secret, placeholder: `[credential ${ref}]` })));
+    } catch {
+      return [];
+    }
+  }
+
   private toolCtx(signal: AbortSignal, toolUseId: string): ToolContext {
     const cfg = this.deps.personas.get(this.personaId)?.config;
     return {
@@ -2385,6 +2406,8 @@ export class Session {
     item.inputPreview = tool.preview(v.value);
     const why = (v.value as { reason?: unknown }).reason;
     if (typeof why === "string" && why.trim()) item.reason = why.trim();
+    const what = (v.value as { description?: unknown }).description;
+    if (tool.name === "bash" && !via && typeof what === "string" && what.trim()) item.description = what.trim();
     this.lastActivity = { preview: item.inputPreview, reason: item.reason };
 
     const gated = permissionView(tool);
@@ -2459,11 +2482,20 @@ export class Session {
       this.scriptCalls.set(tu.id, { signal: commandDone.signal, policy, unattended, parentId, tools });
     }
     const watched = await this.beforeChange(tool.name, v.value);
+    const ctx = this.toolCtx(signal, tu.id);
+    let live: LiveOutputBuffer | undefined;
+    if (tool.name === "bash") {
+      live = new LiveOutputBuffer((text, dropped) => this.deps.broadcast({ type: "item.output", sessionId: this.id, itemId: tu.id, text, dropped }), { values: this.liveRedactions() });
+      this.live.set(tu.id, live);
+      ctx.onOutput = (stream, text) => live!.push(stream, text);
+    }
     try {
-      out = await tool.run(v.value, this.toolCtx(signal, tu.id));
+      out = await tool.run(v.value, ctx);
     } catch (e) {
       out = { text: `Tool failed: ${errMsg(e)}`, isError: true };
     } finally {
+      live?.close();
+      this.live.delete(tu.id);
       if (watched) await this.deps.snapshots!.afterCommand(this.id).catch((e) => log.warn("snapshots", `${this.id}: ${errMsg(e)}`));
       if (tool.name === "bash") {
         this.scriptCalls.delete(tu.id);

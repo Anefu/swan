@@ -821,7 +821,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
         const s = d.sessions.get(msg.sessionId);
         if (!s) return;
         client.subs.add(msg.sessionId);
-        ws.send(JSON.stringify({ type: "session.snapshot", session: s.summary, items: s.items } satisfies ServerEvent));
+        ws.send(JSON.stringify({ type: "session.snapshot", session: s.summary, items: s.items, live: s.liveOutput() } satisfies ServerEvent));
       } else if (msg.type === "unsubscribe") client.subs.delete(msg.sessionId);
     });
   });
