@@ -51,7 +51,7 @@ function Providers() {
   const { state } = useStore();
   return (
     <section className="swan-section">
-      <h3>Model providers</h3>
+      <h3 id="swan-providers">Model providers</h3>
       {state.providers.length === 0 && <p className="muted small">No providers configured.</p>}
       <ul className="plain-list">
         {state.providers.map((p) => (
@@ -244,7 +244,7 @@ function Connections() {
   return (
     <section className="swan-section">
       <div className="row gap">
-        <h3 className="grow">Connections</h3>
+        <h3 className="grow" id="swan-connections">Connections</h3>
         {!adding && (
           <button type="button" className="link-btn" onClick={() => setAdding(true)}>
             <IconPlus /> Add credential
@@ -635,7 +635,7 @@ function Sandbox() {
   const label = !r ? "Unknown" : r.busy ? "Working" : level === "ok" ? "Ready" : "Not ready";
   return (
     <section className="swan-section">
-      <h3>Sandbox</h3>
+      <h3 id="swan-sandbox">Sandbox</h3>
       <div className="row gap">
         <span className="grow">
           {r ? `${r.runtime[0]?.toUpperCase() ?? ""}${r.runtime.slice(1)}${r.version ? ` ${r.version}` : ""}` : "Runtime"}

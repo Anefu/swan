@@ -1,5 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 import type {
+  Mention,
+  RewindMode,
+  RewindResult,
   ApprovalBody,
   AttachmentMeta,
   ChatItem,
@@ -67,6 +70,8 @@ export interface UiPrefs {
   highlight: boolean;
   /** Where a file from the Changes pane opens. */
   editor: EditorChoice;
+  /** The plan above the message box is open (⌃T). */
+  planOpen: boolean;
 }
 
 export type TextSize = "small" | "default" | "large";
@@ -176,6 +181,11 @@ export interface State {
   focusApproval: { sessionId: string; toolUseId: string; seq: number } | null;
   focusItem: { sessionId: string; itemId: string; seq: number } | null;
   personaMenuSeq: number;
+  /** Files, folders and conversations @-mentioned in the draft, per persona. */
+  mentions: Record<string, Mention[]>;
+  paletteOpen: boolean;
+  /** Bumped to open the rewind menu on a message. */
+  rewindAsk: { sessionId: string; itemId: string; seq: number } | null;
   /** A persona file chosen for import; the import pane previews it. */
   importFile: { name: string; text: string } | null;
   usageRev: Record<string, number>;
@@ -205,6 +215,7 @@ const DEFAULT_UI: UiPrefs = {
   textSize: "default",
   highlight: true,
   editor: "text",
+  planOpen: true,
   dock: null,
   widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT },
 };
@@ -253,6 +264,9 @@ function initState(): State {
     focusApproval: null,
     focusItem: null,
     personaMenuSeq: 0,
+    mentions: {},
+    paletteOpen: false,
+    rewindAsk: null,
     importFile: null,
     usageRev: {},
     memoryRev: {},
@@ -282,7 +296,10 @@ type Action =
   | { type: "migration"; note: MigrationNote | null }
   | { type: "ruleOrder"; note: RuleOrderNote | null }
   | { type: "list"; open: boolean }
-  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor">> }
+  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">> }
+  | { type: "mentions"; personaId: string; mentions: Mention[] }
+  | { type: "palette"; open: boolean }
+  | { type: "rewind.ask"; sessionId: string; itemId: string }
   | { type: "seen"; sessionId: string; at: string }
   | { type: "rename.start"; sessionId: string }
   | { type: "secrets"; error: string | null }
@@ -407,6 +424,12 @@ function reducer(state: State, a: Action): State {
       return { ...state, ui: { ...state.ui, listOpen: a.open } };
     case "uiPrefs":
       return { ...state, ui: { ...state.ui, ...a.patch } };
+    case "mentions":
+      return { ...state, mentions: { ...state.mentions, [a.personaId]: a.mentions } };
+    case "palette":
+      return state.paletteOpen === a.open ? state : { ...state, paletteOpen: a.open };
+    case "rewind.ask":
+      return { ...state, rewindAsk: { sessionId: a.sessionId, itemId: a.itemId, seq: (state.rewindAsk?.seq ?? 0) + 1 } };
     case "seen":
       return state.seen[a.sessionId] === a.at ? state : { ...state, seen: { ...state.seen, [a.sessionId]: a.at } };
     case "rename.start":
@@ -646,7 +669,16 @@ export interface Actions {
   deleteConversation(personaId: string, sessionId: string): Promise<boolean>;
   archiveConversation(personaId: string, sessionId: string, archived: boolean): Promise<boolean>;
   toggleList(open?: boolean): void;
-  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor">>): void;
+  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">>): void;
+  setMentions(personaId: string, mentions: Mention[]): void;
+  /** The command palette (⌘K). */
+  openPalette(open: boolean): void;
+  /** Open the rewind menu on a message (Esc Esc, or the palette). */
+  askRewind(sessionId: string, itemId: string): void;
+  /** Back to before a message; its text (and mentions) go back in the box. False when it failed. */
+  rewind(sessionId: string, itemId: string, mode: RewindMode, opts?: { quiet?: boolean; toBox?: boolean }): Promise<RewindResult | null>;
+  /** A new conversation with the transcript up to (not including) that message, whose text goes in its box. */
+  forkFrom(personaId: string, sessionId: string, itemId: string): Promise<boolean>;
   /** Start renaming the conversation on screen in place. */
   startRename(sessionId: string): void;
   editQueued(sessionId: string, queuedId: string, text: string): Promise<boolean>;
@@ -657,7 +689,7 @@ export interface Actions {
   refreshModels(): Promise<void>;
 
   /** mode "next" waits for the running turn to end (Tab); "steer" is read before the next step (Enter). */
-  sendMessage(sessionId: string, text: string, attachmentIds?: string[], mode?: "steer" | "next"): Promise<boolean>;
+  sendMessage(sessionId: string, text: string, attachmentIds?: string[], mode?: "steer" | "next", mentions?: Mention[]): Promise<boolean>;
   addAttachments(personaId: string, files: File[]): void;
   removeAttachment(personaId: string, key: string): void;
   clearAttachments(personaId: string, keys: string[]): void;
@@ -1043,6 +1075,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       toggleList: (open) => dispatch({ type: "list", open: open ?? !stateRef.current.ui.listOpen }),
       setUiPrefs: (patch) => dispatch({ type: "uiPrefs", patch }),
+      setMentions: (personaId, mentions) => dispatch({ type: "mentions", personaId, mentions }),
+      openPalette: (open) => dispatch({ type: "palette", open }),
+      askRewind: (sessionId, itemId) => dispatch({ type: "rewind.ask", sessionId, itemId }),
+      rewind: async (sessionId, itemId, mode, opts) => {
+        const personaId = stateRef.current.sessions[sessionId]?.personaId;
+        try {
+          const r = await api.rewind(sessionId, itemId, mode);
+          if (personaId && mode !== "files" && opts?.toBox !== false) {
+            dispatch({ type: "composer", personaId, text: r.text });
+            dispatch({ type: "mentions", personaId, mentions: r.mentions ?? [] });
+          }
+          if (!opts?.quiet) {
+            const files = r.restored.length ? `${r.restored.length} ${r.restored.length === 1 ? "file" : "files"} put back` : "";
+            const lost = r.lost.length ? `${r.lost.length} changed by commands couldn't be put back` : "";
+            const what = mode === "files" ? "Files rewound" : mode === "conversation" ? "Conversation rewound" : "Rewound";
+            toast(r.lost.length ? "warn" : "success", [`${what}.`, [files, lost].filter(Boolean).join("; ")].filter(Boolean).join(" "));
+          }
+          return r;
+        } catch (e) {
+          toast("error", errorMessage(e), "Rewind");
+          return null;
+        }
+      },
+      forkFrom: async (personaId, sessionId, itemId) => {
+        try {
+          const fork = await api.forkSession(sessionId, itemId);
+          const { draft, ...summary } = fork;
+          dispatch({ type: "session.upsert", session: summary });
+          await openConversation(personaId, summary.id);
+          if (draft) {
+            dispatch({ type: "composer", personaId, text: draft.text });
+            dispatch({ type: "mentions", personaId, mentions: draft.mentions });
+          }
+          toast("success", `Forked to “${summary.title}”`);
+          return true;
+        } catch (e) {
+          toast("error", errorMessage(e), "Fork");
+          return false;
+        }
+      },
       startRename: (sessionId) => dispatch({ type: "rename.start", sessionId }),
       editQueued: async (sessionId, queuedId, text) => {
         try {
@@ -1074,9 +1146,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refreshProviders,
       refreshModels,
 
-      sendMessage: async (sessionId, text, attachmentIds, mode) => {
+      sendMessage: async (sessionId, text, attachmentIds, mode, mentions) => {
         try {
-          await api.sendMessage(sessionId, text, attachmentIds, mode);
+          await api.sendMessage(sessionId, text, attachmentIds, mode, mentions);
           return true;
         } catch (e) {
           reportError(e, "Message not sent");

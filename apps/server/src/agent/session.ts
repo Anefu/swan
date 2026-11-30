@@ -309,6 +309,7 @@ export class Session {
   private turnHosts = new Set<string>(); // allowed once: until the running turn ends
   private foreignNoticed = new Set<string>(); // hosts already named in a notice this run
   private persistSoon = debounce(() => void this.persist(), 400);
+  private changesSoon = debounce(() => this.deps.broadcast({ type: "changes.updated", sessionId: this.id }), 300);
   readonly creds: SessionCredentials;
 
   constructor(
@@ -2438,6 +2439,7 @@ export class Session {
       }
     }
     const durationMs = Date.now() - started;
+    if (this.deps.snapshots && this.checkpointId && (watched || tool.name === "write_file" || tool.name === "edit_file")) this.changesSoon();
     if (signal.aborted) return finish("interrupted", { text: truncateMiddle(`${out.text}\n[interrupted by the user]`, this.deps.settings.toolOutputLimit), isError: true }, { durationMs });
     return finish(out.isError ? "error" : "done", out, { durationMs });
   }

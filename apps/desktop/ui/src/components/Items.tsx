@@ -18,7 +18,9 @@ import { attachmentFileUrl } from "../api";
 import { attachmentPreviews, modelLabel, useStore } from "../store";
 import { basename, cls, EFFORT_LABEL, exitCode, fmtBytes, fmtDuration, isEditableTarget, isRecord, prettyJson, toolDisplayName, useNow } from "../util";
 import { DeviceCodePanel } from "./DeviceCode";
-import { IconChevronDown, IconChevronRight, IconFile, IconRepeat } from "./icons";
+import { IconChevronDown, IconChevronRight, IconEdit, IconFile, IconFork, IconRepeat, IconRewind } from "./icons";
+import { EditMessage, RewindMenu } from "./Rewind";
+import { MentionChip } from "./Mentions";
 import { splitQuotes } from "../quote";
 import { Markdown } from "./Markdown";
 import { CopyButton, Fold, Kbd, Spinner } from "./ui";
@@ -52,8 +54,22 @@ function SentMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "use
   const [preview, setPreview] = useState<{ url: string; name: string; trigger: HTMLElement | null } | null>(null);
   // If the server cannot serve an image, fall back to this session's local copy, then to a file chip.
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
+  const { state, actions } = useStore();
+  const personaId = sessionId ? state.sessions[sessionId]?.personaId : undefined;
+  const [editing, setEditing] = useState(false);
+  const [rewinding, setRewinding] = useState(false);
+  const rewindBtn = useRef<HTMLButtonElement>(null);
+  // Esc Esc in an empty message box, or Rewind in the palette, opens the menu here.
+  const asked = state.rewindAsk;
+  const handled = useRef(asked?.seq ?? 0);
+  useEffect(() => {
+    if (!asked || asked.seq === handled.current || asked.itemId !== item.id || asked.sessionId !== sessionId) return;
+    handled.current = asked.seq;
+    setRewinding(true);
+    document.getElementById(`item-${item.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [asked, item.id, sessionId]);
   return (
-    <div className="msg-user" id={`item-${item.id}`}>
+    <div className={cls("msg-user", rewinding && "is-rewinding")} id={`item-${item.id}`}>
       <span className="sr-only">You said:</span>
       <div className="user-col">
         {atts.length > 0 && (
@@ -94,21 +110,74 @@ function SentMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "use
             })}
           </ul>
         )}
-        {item.text && (
-          <div className="user-block">
-            {/^>( |$)/m.test(item.text)
-              ? splitQuotes(item.text).map((p, i) => (
-                  <div key={i} className={p.quote ? "user-quote" : "user-reply"}>
-                    {p.text}
-                  </div>
-                ))
-              : item.text}
+        {editing && sessionId ? (
+          <EditMessage item={item} sessionId={sessionId} onDone={() => setEditing(false)} />
+        ) : (
+          <>
+            {item.mentions && item.mentions.length > 0 && (
+              <ul className="mention-row sent" aria-label="Mentioned">
+                {item.mentions.map((m, i) => (
+                  <li key={i}>
+                    <MentionChip m={m} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {item.text && (
+              <div className="user-block">
+                {/^>( |$)/m.test(item.text)
+                  ? splitQuotes(item.text).map((p, i) => (
+                      <div key={i} className={p.quote ? "user-quote" : "user-reply"}>
+                        {p.text}
+                      </div>
+                    ))
+                  : item.text}
+              </div>
+            )}
+          </>
+        )}
+        {(item.text || item.mentions?.length) && !editing && (
+          <div className={cls("msg-actions", rewinding && "is-open")} role="toolbar" aria-label="Message actions">
+            {item.text && <CopyButton text={item.text} label="Copy" />}
+            {sessionId && (
+              <>
+                <button type="button" className="icon-btn sm" aria-label="Edit and resend" title="Edit and resend" onClick={() => setEditing(true)}>
+                  <IconEdit size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-label="Fork from here"
+                  title="Fork from here: a new conversation up to this message"
+                  onClick={() => personaId && void actions.forkFrom(personaId, sessionId, item.id)}
+                >
+                  <IconFork size={15} />
+                </button>
+                <button
+                  ref={rewindBtn}
+                  type="button"
+                  className={cls("icon-btn sm", rewinding && "is-on")}
+                  aria-label="Rewind to here"
+                  aria-haspopup="menu"
+                  aria-expanded={rewinding}
+                  title="Rewind to before this message"
+                  onClick={() => setRewinding(!rewinding)}
+                >
+                  <IconRewind size={15} />
+                </button>
+              </>
+            )}
           </div>
         )}
-        {item.text && (
-          <div className="msg-actions" role="toolbar" aria-label="Message actions">
-            <CopyButton text={item.text} label="Copy" />
-          </div>
+        {rewinding && sessionId && (
+          <RewindMenu
+            sessionId={sessionId}
+            itemId={item.id}
+            onClose={(focusBack) => {
+              setRewinding(false);
+              if (focusBack) rewindBtn.current?.focus();
+            }}
+          />
         )}
       </div>
       {preview && (

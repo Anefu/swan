@@ -7,6 +7,7 @@ import { ConversationList } from "./components/ConversationList";
 import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock";
 import { FirstRun } from "./components/FirstRun";
 import { Header } from "./components/Header";
+import { Palette } from "./components/Palette";
 import { conversationSession, useStore } from "./store";
 import { isWorking } from "./status";
 
@@ -21,7 +22,9 @@ function useGlobalShortcuts(overlay: boolean) {
       if (mod && !e.altKey && e.key.toLowerCase() === "k") {
         if (s.personas.length === 0) return;
         e.preventDefault();
-        actions.openPersonaMenu();
+        // ⌘K opens the palette (personas are in it); ⇧⌘K the persona menu as before.
+        if (e.shiftKey) actions.openPersonaMenu();
+        else actions.openPalette(!s.paletteOpen);
       } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "n") {
         if (!s.selectedPersonaId) return;
         e.preventDefault();
@@ -112,6 +115,7 @@ export function App() {
         </main>
         {dock && <Dock mode={dock} overlay={overlay} />}
       </div>
+      {state.paletteOpen && <Palette />}
       <Toasts />
     </div>
   );

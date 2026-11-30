@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { ConnectionStatus, CredentialRule, FolderMode, ModelOption, PermissionMode, PersonaConfigView, PersonaSummary, RuleApi, SubagentsConfig } from "@ph/shared";
+import type { ShadowedRule, ConnectionStatus, CredentialRule, FolderMode, ModelOption, PermissionMode, PersonaConfigView, PersonaSummary, RuleApi, SubagentsConfig } from "@ph/shared";
 import { api, personaExportUrl, serverMachine } from "../api";
 import { conversationSession, NEW_PERSONA, useSelectedPersona, useStore, type SettingsDraft } from "../store";
 import { allowanceRows, keepAllowances } from "../allowances";
@@ -427,6 +427,8 @@ function PersonaSettings({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [keeping, setKeeping] = useState<string | null>(null);
+  // Kept rules an ask rule still overrides (ask beats allow), with how to narrow it.
+  const [shadowed, setShadowed] = useState<ShadowedRule[]>([]);
   const [mcpText, setMcpText] = useState<string | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [newModel, setNewModel] = useState<{ provider: string; id: string }>({ provider: "", id: "" });
@@ -566,6 +568,50 @@ function PersonaSettings({
   const allowances = session?.allowances ?? [];
   const changed = isNew ? [] : changedSections(entry.base, entry.draft);
 
+  /** Save a change to the persona now; unsaved edits stay a draft, with the same change made to them. */
+  const saveNow = async (change: (v: PersonaConfigView) => PersonaConfigView) => {
+    if (!persona) return;
+    const nextBase = change(entry.base);
+    let result = entry.result ?? null;
+    let base = entry.base;
+    if (!sameJson(nextBase, entry.base)) {
+      result = await actions.saveConfig(persona.id, nextBase);
+      base = nextBase;
+      try {
+        base = withDefaults(await api.config(persona.id));
+      } catch {
+        /* keep what we sent */
+      }
+    }
+    actions.setDraft(draftKey, { ...entry, base, draft: change(entry.draft), result, error: null });
+  };
+
+  /**
+   * Narrow an ask rule that overrides a kept allow rule: it leaves Ask, and the allow rules it also
+   * overrode move to Ask, so nothing else is allowed that wasn't. Then the temporary rules go.
+   */
+  const narrow = async (sessionId: string, sh: ShadowedRule) => {
+    if (!persona || !sh.narrow) return;
+    const n = sh.narrow;
+    setKeeping(sh.rule);
+    try {
+      await saveNow((v) => {
+        const x = clone(v);
+        x.permissions.ask = [...x.permissions.ask.filter((r) => r !== n.removeAsk), ...n.moveToAsk.filter((r) => !x.permissions.ask.includes(r))];
+        x.permissions.allow = x.permissions.allow.filter((r) => !n.moveToAsk.includes(r));
+        return x;
+      });
+      const left = shadowed.filter((x) => x.ask !== sh.ask);
+      setShadowed(left);
+      const freed = shadowed.filter((x) => x.ask === sh.ask).map((x) => x.rule);
+      for (const r of allowances) if (freed.some((f) => r === f || r === `bash(${f.replace(/ \*$/, "")})`)) await actions.removeAllowance(sessionId, r);
+    } catch (e) {
+      actions.reportError(e, "Could not change the ask rule");
+    } finally {
+      setKeeping(null);
+    }
+  };
+
   /** Keep what was allowed for this conversation: save it to the persona now, then drop the temporary rules. */
   const keep = async (sessionId: string, rules: string[]) => {
     if (!persona) return;
@@ -585,7 +631,10 @@ function PersonaSettings({
       }
       // Unsaved edits stay a draft; the kept rules join them.
       actions.setDraft(draftKey, { ...entry, base, draft: keepAllowances(entry.draft, rules), result, error: null });
-      for (const r of rules) await actions.removeAllowance(sessionId, r);
+      // An ask rule may still ask first. Then the temporary rule stays, so this conversation goes on as it was.
+      const still = await api.shadowedRules(persona.id, rules).catch(() => [] as ShadowedRule[]);
+      if (still.length) setShadowed([...shadowed.filter((x) => !rules.includes(x.rule)), ...still]);
+      for (const r of rules) if (!still.some((x) => x.rule === r)) await actions.removeAllowance(sessionId, r);
     } catch (e) {
       actions.reportError(e, "Could not keep it in the persona");
     } finally {
@@ -678,6 +727,15 @@ function PersonaSettings({
       <div className={cls("pane-body", !state.settingsSection && "set-list")} key={state.settingsSection ?? "list"}>
         {!state.settingsSection && (
           <>
+            {session && shadowed.length > 0 && (
+              <ShadowedCard
+                shadowed={shadowed}
+                busy={!!keeping}
+                onNarrow={(sh) => void narrow(session.id, sh)}
+                onPermissions={() => actions.setSettingsSection("permissions")}
+                onDismiss={() => setShadowed([])}
+              />
+            )}
             {session && allowances.length > 0 && (
               <AllowedCard
                 allowances={allowances}
@@ -1823,6 +1881,64 @@ function AllowedCard({
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+/**
+ * A kept allow rule that an ask rule still overrides (ask beats allow): said plainly, with an offer to
+ * narrow that ask rule when that allows nothing else. Never changed without the click.
+ */
+function ShadowedCard({ shadowed, busy, onNarrow, onPermissions, onDismiss }: { shadowed: ShadowedRule[]; busy: boolean; onNarrow: (s: ShadowedRule) => void; onPermissions: () => void; onDismiss: () => void }) {
+  const byAsk = [...new Map(shadowed.map((s) => [s.ask, s])).values()];
+  return (
+    <section className="allowed-card shadowed-card" role="status">
+      <div className="row gap">
+        <span className="strong grow">Kept, but an Ask rule still asks first</span>
+        <button type="button" className="icon-btn sm" aria-label="Dismiss" onClick={onDismiss}>
+          <IconX size={13} />
+        </button>
+      </div>
+      {byAsk.map((s) => {
+        const kept = shadowed.filter((x) => x.ask === s.ask).map((x) => x.rule);
+        return (
+          <div key={s.ask} className="shadowed-row">
+            <p className="small">
+              <span className="mono">{kept.join(", ")}</span> is allowed now, but the Ask rule <span className="mono">{s.ask}</span> matches it too, and Ask beats Allow. It still
+              works in this conversation.
+            </p>
+            {s.narrow ? (
+              <>
+                <p className="small muted">
+                  Narrowing takes <span className="mono">{s.ask}</span> out of Ask: what it covered is asked about anyway, since anything not listed{" "}
+                  {s.narrow.defaultMode === "deny" ? "is denied" : "asks"}
+                  {s.narrow.moveToAsk.length > 0 && (
+                    <>
+                      , and <span className="mono">{s.narrow.moveToAsk.join(", ")}</span> {s.narrow.moveToAsk.length === 1 ? "moves" : "move"} from Allow to Ask, so {s.narrow.moveToAsk.length === 1 ? "it keeps" : "they keep"} asking
+                    </>
+                  )}
+                  .
+                </p>
+                <div className="row gap">
+                  <button type="button" className="btn sm" disabled={busy} onClick={() => onNarrow(s)}>
+                    Narrow the Ask rule
+                  </button>
+                  <button type="button" className="link-btn small muted-link" onClick={onPermissions}>
+                    Open Permissions
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="small muted">
+                Anything not listed is allowed for this persona, so taking <span className="mono">{s.ask}</span> out of Ask would allow more than this.{" "}
+                <button type="button" className="link-btn small" onClick={onPermissions}>
+                  Change it in Permissions
+                </button>
+              </p>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }

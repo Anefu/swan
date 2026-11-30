@@ -8,6 +8,7 @@ import { browse, isLongPaste, pasteLabel, remember, searchHistory, withPastes } 
 import { composeMessage, type DraftQuote } from "../quote";
 import { IconArrowRight, IconArrowUp, IconFile, IconMessage, IconPaperclip, IconReply, IconStop, IconX } from "./icons";
 import { MOD, Spinner } from "./ui";
+import { addMention, insertMention, MentionChip, MentionMenu, mentionQuery, useMentionCandidates } from "./Mentions";
 
 const SWAN_COMMANDS: SlashCommand[] = [
   { name: "dream", description: "Consolidate memory now", source: "swan" },
@@ -41,11 +42,15 @@ export const SHORTCUTS: Array<[string, string]> = [
   ["↑", "Earlier prompts (in an empty box)"],
   ["Ctrl R", "Search earlier prompts"],
   ["/", "Commands and skills"],
+  ["@", "Mention a file, folder or conversation"],
+  ["Esc Esc", "Rewind the last message (in an empty box)"],
+  ["⌃ T", "Show or hide the plan"],
   [`${MOD} F`, "Find in the conversation"],
   ["⌥ ↑  ⌥ ↓", "Previous or next prompt"],
   [`${MOD} .`, "Stop"],
   [`${MOD} N`, "New conversation"],
-  [`${MOD} K`, "Switch persona"],
+  [`${MOD} K`, "Commands, conversations, settings and personas"],
+  [`⇧ ${MOD} K`, "Switch persona"],
   [`${MOD} \\`, "Conversation list"],
   [`${MOD} ,`, "Swan settings"],
   ["F2", "Rename the conversation"],
@@ -121,6 +126,18 @@ export function Composer({
     setHistorySearch(null);
   }, [persona.id]);
   const commands = useCommands(persona);
+  // @-mentions: the query at the caret, its candidates, and what the draft mentions so far.
+  const [caret, setCaret] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState<number | null>(null); // the @ the user closed the menu on
+  const mentions = state.mentions[persona.id] ?? [];
+  const setMentions = (m: typeof mentions) => actions.setMentions(persona.id, m);
+  const mq = text.startsWith("/") ? null : mentionQuery(text, caret);
+  const candidates = useMentionCandidates(persona.id, sessionId, mq && mentionDismissed !== mq.start ? mq.query : null);
+  const mentionOpen = !!mq && mentionDismissed !== mq.start && candidates.length > 0;
+  const mentionId = useId();
+  useEffect(() => setMentionIndex(0), [mq?.query, candidates.length]);
+  const lastEscape = useRef(0);
   const working = isWorking(session);
   const items = sessionId ? state.transcripts[sessionId]?.items : undefined;
   const asked = useMemo(() => !!items?.some((it) => it.kind === "tool_call" && it.name === "ask_user" && it.status === "pending_approval"), [items]);
@@ -164,7 +181,7 @@ export function Composer({
   const setQuotes = (q: DraftQuote[]) => actions.setQuotes(persona.id, q);
   // A comment on a diff with nothing written isn't sent, so on its own it is no message.
   const sendable = quotes.filter((q) => !q.on || q.reply.trim());
-  const canSend = (!!text.trim() || ready.length > 0 || sendable.length > 0 || pastes.length > 0) && !uploading && !failed && !sending;
+  const canSend = (!!text.trim() || ready.length > 0 || sendable.length > 0 || pastes.length > 0 || mentions.length > 0) && !uploading && !failed && !sending;
 
   // A quote added from the conversation gets the cursor in its reply box. A comment on a diff is
   // written in the Changes pane, so it keeps the cursor there.
@@ -182,7 +199,8 @@ export function Composer({
     const sentPastes = pastes;
     const raw = withPastes(typed, sentPastes.map((p) => p.text));
     const value = sentQuotes.length ? composeMessage(sentQuotes, raw) : raw.trim();
-    if (sending || (!value && ready.length === 0)) return;
+    const sentMentions = mentions;
+    if (sending || (!value && ready.length === 0 && sentMentions.length === 0)) return;
     if (blockReason) {
       actions.toast("info", `${blockReason}.`);
       return;
@@ -202,6 +220,7 @@ export function Composer({
       value,
       ready.map((a) => a.meta!.id),
       working ? mode : undefined,
+      sentMentions,
     );
     setSending(false);
     if (ok) {
@@ -210,6 +229,7 @@ export function Composer({
       setText("");
       if (sentPastes.length) setPastes([]);
       if (sentQuotes.length) setQuotes([]);
+      if (sentMentions.length) setMentions([]);
       actions.clearAttachments(
         persona.id,
         ready.map((a) => a.key),
@@ -245,7 +265,53 @@ export function Composer({
     taRef.current?.focus();
   };
 
+  const pickMention = (m: (typeof candidates)[number]) => {
+    if (!mq) return;
+    const { score: _s, detail: _d, ...mention } = m;
+    const next = insertMention(text, mq, mention);
+    setText(next.text);
+    setMentions(addMention(mentions, mention));
+    setCaret(next.caret);
+    window.setTimeout(() => {
+      taRef.current?.focus();
+      taRef.current?.setSelectionRange(next.caret, next.caret);
+    }, 0);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionOpen) {
+      const n = candidates.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIndex((i) => (i + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+        return;
+      }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        e.preventDefault();
+        pickMention(candidates[mentionIndex] ?? candidates[0]!);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionDismissed(mq!.start);
+        return;
+      }
+    }
+    // Esc Esc in an empty box: rewind the last message.
+    if (e.key === "Escape" && !text && !quotes.length && !mentions.length && sessionId) {
+      const now = Date.now();
+      if (now - lastEscape.current < 600) {
+        lastEscape.current = 0;
+        const last = [...(items ?? [])].reverse().find((it) => it.kind === "user" && !it.trigger);
+        if (last) {
+          e.preventDefault();
+          actions.askRewind(sessionId, last.id);
+        }
+        return;
+      }
+      lastEscape.current = now;
+    }
     const question = e.key === "?" || (e.key === "/" && e.shiftKey);
     if (showKeys && !question) setShowKeys(false);
     const ta = e.currentTarget;
@@ -323,6 +389,9 @@ export function Composer({
 
   return (
     <div className="composer-area">
+      {mentionOpen && mq && (
+        <MentionMenu id={mentionId} list={candidates} query={mq.query} active={mentionIndex} onHover={setMentionIndex} onPick={pickMention} />
+      )}
       {menuOpen && (
         <div className="popover command-menu" role="listbox" id={menuId} aria-label="Commands">
           {swanMatches.length > 0 && <div className="menu-group">Swan</div>}
@@ -369,8 +438,13 @@ export function Composer({
             ))}
           </div>
         )}
-        {(atts.length > 0 || pastes.length > 0) && (
-          <ul className="att-chips" aria-label="Attachments">
+        {(atts.length > 0 || pastes.length > 0 || mentions.length > 0) && (
+          <ul className="att-chips" aria-label="Attachments and mentions">
+            {mentions.map((m) => (
+              <li key={`${m.kind}:${m.path ?? m.id}`}>
+                <MentionChip m={m} onRemove={() => setMentions(mentions.filter((x) => x !== m))} />
+              </li>
+            ))}
             {pastes.map((p) => (
               <li key={p.id} className="att-chip paste-chip" title={p.text.slice(0, 400)}>
                 <button
@@ -430,15 +504,17 @@ export function Composer({
             placeholder={quotes.length ? `Anything else for ${persona.name}? (optional)` : asked ? `Answer ${persona.name}'s question…` : `Message ${persona.name}`}
             onChange={(e) => {
               setText(e.target.value);
+              setCaret(e.target.selectionStart);
               if (historyAt !== null) setHistoryAt(null);
             }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
             onKeyDown={onKeyDown}
             onBlur={() => setShowKeys(false)}
             onPaste={onPaste}
             role="combobox"
-            aria-expanded={menuOpen}
-            aria-controls={menuOpen ? menuId : undefined}
-            aria-activedescendant={menuOpen ? optId(menuIndex) : undefined}
+            aria-expanded={menuOpen || mentionOpen}
+            aria-controls={mentionOpen ? mentionId : menuOpen ? menuId : undefined}
+            aria-activedescendant={mentionOpen ? `${mentionId}-o${mentionIndex}` : menuOpen ? optId(menuIndex) : undefined}
             aria-autocomplete="list"
             spellCheck
           />

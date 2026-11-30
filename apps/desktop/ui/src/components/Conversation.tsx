@@ -1,3 +1,4 @@
+import { PlanList, usePlanShortcut } from "./Plan";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChatItem, QueuedMessage as QueuedMessageT, SessionSummary } from "@ph/shared";
 import { agentLive, describeTool, runningVerb, type ToolItem } from "../receipts";
@@ -33,6 +34,7 @@ const FINISHED = new Set(["done", "error", "denied", "interrupted"]);
 
 export function Conversation() {
   const { state, actions } = useStore();
+  usePlanShortcut();
   const persona = useSelectedPersona();
   const pid = persona?.id ?? null;
   const session = conversationSession(state, pid);
@@ -339,6 +341,7 @@ export function Conversation() {
             )}
           </div>
         )}
+        <PlanList session={session} />
         <Composer persona={persona} session={session} sessionId={sid ?? null} />
       </div>
     </div>

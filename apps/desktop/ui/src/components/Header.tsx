@@ -69,7 +69,7 @@ function PersonaMenu() {
     setActive(Math.max(0, i));
   };
 
-  // Cmd+K
+  // ⇧⌘K (⌘K opens the command palette, which lists the personas too)
   const seq = state.personaMenuSeq;
   const firstSeq = useRef(seq);
   useEffect(() => {
@@ -149,7 +149,7 @@ function PersonaMenu() {
         className={cls("persona-trigger", open && "is-open")}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`Persona: ${persona?.name ?? "none"}. Switch persona (${MOD}K)`}
+        aria-label={`Persona: ${persona?.name ?? "none"}. Switch persona (⇧${MOD}K)`}
         onClick={() => (open ? close() : openMenu())}
       >
         <span>{persona?.name ?? "Choose persona"}</span>

@@ -3878,3 +3878,383 @@ html[data-highlight="off"] .md .tok {
   flex: 1 1 0;
   min-width: 0;
 }
+
+/* ---------- Message actions: edit, fork, rewind ---------- */
+
+.msg-actions.is-open,
+.msg-user.is-rewinding .msg-actions {
+  opacity: 1;
+}
+.msg-actions .icon-btn.is-on {
+  background: var(--raised);
+}
+.rewind-menu {
+  position: absolute;
+  top: calc(100% + 34px);
+  right: 0;
+  z-index: 30;
+  width: 330px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+}
+.rewind-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 10px 8px;
+}
+.rewind-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rewind-option.is-active:not(:disabled),
+.rewind-option:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.rewind-option:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.rewind-note {
+  margin: 6px 10px;
+}
+.edit-message {
+  width: min(680px, 100%);
+  min-width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--raised);
+  border-radius: var(--r);
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.edit-message textarea {
+  width: 100%;
+  resize: none;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.5;
+}
+.edit-message-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- @-mentions ---------- */
+
+.mention-chip {
+  height: 30px;
+  gap: 6px;
+  padding: 0 4px 0 10px;
+}
+.mention-chip > svg {
+  flex: none;
+  color: var(--ink-2);
+}
+.mention-chip .mono {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-row {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.mention-row.sent .mention-chip {
+  padding-right: 10px;
+}
+.mention-menu {
+  width: min(440px, 100%);
+  padding: 6px;
+  border-radius: 12px;
+}
+.mention-menu .menu-group {
+  padding: 6px 10px 2px;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.command-opt.menu-btn {
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+.command-opt.menu-btn.is-active {
+  background: var(--hover);
+}
+.command-opt.menu-btn .mono {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-icon {
+  display: flex;
+  color: var(--ink-2);
+}
+
+/* ---------- Plan ---------- */
+
+.plan {
+  margin-bottom: 8px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+  font-size: 13.5px;
+}
+.plan-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.plan-head svg {
+  color: var(--ink-2);
+}
+.plan-steps {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.plan-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.plan-mark {
+  flex: none;
+  width: 15px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+}
+.plan-step.is-done,
+.plan-step.is-pending {
+  color: var(--ink-2);
+}
+.plan-step.is-done .plan-text {
+  text-decoration: line-through;
+}
+.plan-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+}
+.plan-dot.is-on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* ---------- Command palette ---------- */
+
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(8, 10, 14, 0.55);
+}
+.palette {
+  position: absolute;
+  left: 50%;
+  top: 110px;
+  transform: translateX(-50%);
+  width: min(620px, calc(100vw - 32px));
+  background: var(--surface);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+.palette-search {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+}
+.palette-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 17px;
+}
+.palette-search input::placeholder {
+  color: var(--ink-2);
+}
+.palette-icon {
+  flex: none;
+  color: var(--ink-2);
+}
+.palette-sep {
+  height: 1px;
+  background: var(--line-soft);
+}
+.palette-list {
+  max-height: min(460px, 60vh);
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+}
+.palette-group {
+  padding: 12px 10px 4px;
+}
+.palette-list > div:first-child .palette-group {
+  padding-top: 8px;
+}
+.palette-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.palette-option.is-active {
+  background: var(--raised);
+}
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-option .small {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-empty {
+  margin: 8px 10px;
+}
+
+/* ---------- Changes: keep or undo ---------- */
+
+.tracked {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  outline: none;
+}
+.tracked-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tracked-note {
+  padding: 0;
+}
+.tracked-keys {
+  margin: 4px 0 0;
+}
+.change-head-row .link-btn {
+  flex: none;
+  margin-right: 10px;
+}
+.change-file.is-kept .change-path {
+  color: var(--ink-2);
+}
+.kept-mark {
+  color: var(--ok) !important;
+}
+.change-hunk {
+  align-items: center;
+}
+.change-hunk.is-focused {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+.hunk-actions {
+  position: sticky;
+  right: 0;
+  display: flex;
+  gap: 4px;
+  padding: 3px 6px;
+  background: var(--surface);
+  font-family: var(--sans);
+}
+.hunk-actions .btn.sm {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.change-kept-hunk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--sans);
+}
+.change-kept-hunk svg {
+  color: var(--ok);
+}
+
+/* ---------- Kept, but an ask rule still asks ---------- */
+
+.shadowed-card {
+  background: var(--attention-soft);
+}
+.shadowed-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.shadowed-row p {
+  margin: 0;
+}
