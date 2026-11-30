@@ -8,7 +8,9 @@ only reach the network through a credential-injecting egress proxy. Agents never
 
 The server runs the agent loop on your Mac. The model only proposes tool calls; the server checks
 them against the persona's permissions (asking you where they say so) and runs them in the
-session's container with `podman exec`. The container's only way out is the relay to the egress
+session's container: one `podman exec -i` per container keeps a small shell open that starts each
+command in a session of its own (plain `podman exec` when that shell can't start, and for stdin over
+64 KB). The container's only way out is the relay to the egress
 proxy, which applies the allowlists and the credential rules.
 
 ```mermaid

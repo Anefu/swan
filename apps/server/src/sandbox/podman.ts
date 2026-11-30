@@ -8,6 +8,7 @@ import { paths, type Settings } from "../settings.js";
 import { adoptFiles, adoptKey, buildArgs, hasTools, proxyEnv, buildFiles, buildKey } from "./image.js";
 import { TypedEmitter, errMsg, log, randomId } from "../util.js";
 import type { SandboxRuntime } from "./runtime.js";
+import { CHANNEL_MAX_INPUT, DISPATCHER, ExecChannel } from "./exec-channel.js";
 
 export interface RunResult {
   code: number;
@@ -50,6 +51,7 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
 
   private buildKey: string | null = null; // set by ensureImage when mirrors or extra CAs are configured
   private adopting = new Map<string, Promise<string>>(); // persona images being built, by tag
+  private channels = new Map<string, Promise<ExecChannel | null>>(); // by container; null: use plain exec
 
   constructor(
     private settings: Settings,
@@ -334,6 +336,7 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
     if (!this.status.available || !this.status.imageReady || !this.status.relayRunning)
       throw new Error(`sandbox runtime not ready: ${this.status.busy ?? this.status.errors.join("; ") ?? "initialising"}`);
     const name = this.containerName(spec.sessionId);
+    this.dropChannel(name);
     await this.run(["rm", "-f", name]);
     const env: Record<string, string> = {
       ...spec.env,
@@ -374,6 +377,7 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
   }
 
   async stopSession(sessionId: string): Promise<void> {
+    this.dropChannel(this.containerName(sessionId));
     await this.run(["rm", "-f", "-t", "2", this.containerName(sessionId)], { timeoutMs: 30_000 });
   }
 
@@ -409,8 +413,38 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
   }
 
   /** Run argv in the session container. Arguments are passed as argv, never through a host shell. */
-  exec(container: string, argv: string[], opts: RunOpts & { cwd?: string; env?: Record<string, string> } = {}) {
+  async exec(container: string, argv: string[], opts: RunOpts & { cwd?: string; env?: Record<string, string> } = {}): Promise<RunResult> {
+    const ch = opts.onStdout || Buffer.byteLength(opts.input ?? "") > CHANNEL_MAX_INPUT ? null : await this.channel(container);
+    if (ch) return ch.run(argv, opts);
     return this.run(this.execArgs(container, argv, { env: opts.env, cwd: opts.cwd, interactive: opts.input !== undefined }), opts);
+  }
+
+  /** The container's command channel, started on first use; null when it cannot start (plain exec then). */
+  private channel(container: string): Promise<ExecChannel | null> {
+    const cur = this.channels.get(container);
+    if (cur) {
+      return cur.then((ch) => {
+        if (ch && !ch.closed) return ch;
+        if (this.channels.get(container) === cur) this.channels.delete(container);
+        return ch ? this.channel(container) : null; // a closed channel is replaced; one that never started is not retried
+      });
+    }
+    const ch = new ExecChannel(this.rt.binary, ["exec", "-i", container, "bash", "-c", DISPATCHER, "swan-exec"]);
+    const p = ch.start().then(
+      () => ch,
+      (e) => {
+        log.warn("runtime", `${container}: no command channel, using podman exec for each command (${errMsg(e)})`);
+        return null;
+      },
+    );
+    this.channels.set(container, p);
+    return p;
+  }
+
+  private dropChannel(container: string) {
+    const p = this.channels.get(container);
+    this.channels.delete(container);
+    void p?.then((ch) => ch?.close());
   }
 
   /**
@@ -418,9 +452,15 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
    * records its pid; `timeout` bounds it inside the container; abort kills the whole session.
    */
   async execShell(container: string, command: string, opts: { cwd?: string; timeoutMs: number; signal?: AbortSignal; maxOutput?: number; env?: Record<string, string> }) {
+    const secs = Math.max(1, Math.ceil(opts.timeoutMs / 1000));
+    // The channel already runs each command in a session of its own and kills it as a unit.
+    const ch = await this.channel(container);
+    if (ch) {
+      const r = await ch.run(["timeout", "-k", "5", String(secs), "bash", "-lc", command], { cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs + 15_000, signal: opts.signal, maxOutput: opts.maxOutput });
+      return { ...r, timedOut: r.timedOut || r.code === 124 };
+    }
     const id = randomId("", 6);
     const pidFile = `/tmp/.ph-exec-${id}.pid`;
-    const secs = Math.max(1, Math.ceil(opts.timeoutMs / 1000));
     // -w: setsid forks when already a group leader; wait so output and exit status come back.
     const argv = ["setsid", "-w", "bash", "-c", `echo $$ > ${pidFile}; exec timeout -k 5 ${secs} bash -lc "$1"`, "ph", command];
     const kill = () => void this.exec(container, ["sh", "-c", `p=$(cat ${pidFile} 2>/dev/null) && pkill -KILL -s "$p"; rm -f ${pidFile}`]);
