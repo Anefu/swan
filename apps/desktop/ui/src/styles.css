@@ -1260,6 +1260,14 @@ button.line:focus-visible .chev,
   white-space: nowrap;
   color: var(--ink);
 }
+/* After the model's intent, the command it is running: the first thing to give way when space runs out. */
+.working-tool {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .working-glyph {
   font-size: 13px;
   animation: spin 3s linear infinite;

@@ -1,7 +1,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { CopilotClient, type CopilotSession, type ModelInfo, type PermissionHandler, type SessionEvent } from "@github/copilot-sdk";
-import type { Effort, ProviderModel, Usage } from "@ph/shared";
+import type { Effort, ProviderModel, QuotaReading, Usage } from "@ph/shared";
+import { contextReport, quotaReading } from "./copilot-events.js";
 import { paths, type ProviderConfig } from "../settings.js";
 import { networkEnv } from "../network.js";
 import { errMsg, log, randomId, sha256Hex } from "../util.js";
@@ -172,6 +173,7 @@ export class CopilotProvider {
   private clients = new Map<string, Promise<ClientEntry>>();
   private sessions = new Map<string, SdkSessionState>();
   private gens = new Map<string, number>(); // bumped by release(); a turn started before it must not store a session
+  private quotaById = new Map<string, QuotaReading>(); // the account's allowances, as the runtime last reported them
 
   constructor(
     private name: string,
@@ -181,6 +183,17 @@ export class CopilotProvider {
 
   private get secretName() {
     return this.cfg.apiKeySecret ?? "COPILOT_GITHUB_TOKEN";
+  }
+
+  /** The account's allowances the runtime has reported (premium requests, AI credits), newest per quota. */
+  quotas(): QuotaReading[] {
+    return [...this.quotaById.values()];
+  }
+
+  private noteQuota(ev: SessionEvent) {
+    if (ev.type !== "session.quota_observation") return;
+    const q = quotaReading(ev.data.observation);
+    if (q) this.quotaById.set(q.id, q);
   }
 
   /** One runtime per credential. A rotated token gets a fresh runtime; the old one is retired. */
@@ -513,6 +526,8 @@ export class CopilotProvider {
       toolUses: r.toolUses,
       usage: r.usage,
       ...(r.credits !== undefined ? { credits: r.credits } : {}),
+      ...(r.context ? { context: r.context } : {}),
+      ...(r.contextLost ? { contextLost: r.contextLost } : {}),
       ...(notices.length ? { notice: notices.join(" ") } : {}),
     };
   }
@@ -521,6 +536,7 @@ export class CopilotProvider {
   private track(entry: ClientEntry, session: CopilotSession, configKey: string): SdkSessionState {
     const st: SdkSessionState = { entry, session, configKey, fedLen: 0, fedHash: "", pending: new Map(), dirty: false, collecting: false, offEvents: () => {} };
     st.offEvents = session.on((ev: SessionEvent) => {
+      this.noteQuota(ev); // account-wide, whenever it arrives
       if (st.collecting || (ev as { agentId?: string }).agentId) return;
       switch (ev.type) {
         case "external_tool.completed":
@@ -534,6 +550,12 @@ export class CopilotProvider {
         case "assistant.message_delta":
         case "session.error":
           st.dirty = true;
+          break;
+        case "session.truncation":
+        case "session.compaction_complete":
+        case "session.context_cleared":
+          // The runtime changed its history between turns: rebuild it from the harness's transcript.
+          if (contextReport(ev)?.lost) st.dirty = true;
           break;
       }
     });
@@ -549,7 +571,16 @@ export class CopilotProvider {
 
   /** Stream one model step: until the runtime asks for tools (tool_use) or goes idle (end_turn). */
   private collect(st: SdkSessionState, req: TurnRequest, cb: TurnCallbacks, kick: (s: SdkSessionState) => Promise<unknown>) {
-    type Collected = { content: ContentBlockParam[]; stopReason: string; toolUses: ToolUse[]; usage: Usage; credits?: number; notices: string[] };
+    type Collected = {
+      content: ContentBlockParam[];
+      stopReason: string;
+      toolUses: ToolUse[];
+      usage: Usage;
+      credits?: number;
+      notices: string[];
+      context?: { tokens: number; limit: number };
+      contextLost?: string;
+    };
     return new Promise<Collected>((resolve, reject) => {
       // Text per assistant message, in arrival order; separate messages are joined with a blank line.
       const parts: { id: string; text: string }[] = [];
@@ -560,6 +591,8 @@ export class CopilotProvider {
       const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
       let credits: number | undefined;
       const notices: string[] = [];
+      let context: Collected["context"];
+      let contextLost: string | undefined;
       let settle: NodeJS.Timeout | undefined;
       let done = false;
 
@@ -618,7 +651,7 @@ export class CopilotProvider {
           .join("\n\n");
         if (text) content.push({ type: "text", text });
         for (const t of toolUses) content.push({ type: "tool_use", id: t.id, name: t.name, input: (t.input ?? {}) as Record<string, unknown> });
-        resolve({ content, stopReason, toolUses, usage, credits, notices });
+        resolve({ content, stopReason, toolUses, usage, credits, notices, ...(context ? { context } : {}), ...(contextLost ? { contextLost } : {}) });
       };
       function fail(e: unknown) {
         if (done) return;
@@ -674,6 +707,21 @@ export class CopilotProvider {
         unsubscribe = st.session.on((ev: SessionEvent) => {
           if ((ev as { agentId?: string }).agentId) return; // sub-agent traffic (none expected in empty mode)
           switch (ev.type) {
+            case "assistant.intent":
+              if (ev.data.intent?.trim()) cb.onIntent?.(ev.data.intent.trim());
+              break;
+            case "session.usage_info":
+            case "session.truncation":
+            case "session.compaction_complete":
+            case "session.context_cleared": {
+              const r = contextReport(ev);
+              if (r?.context) context = r.context;
+              if (r?.lost) {
+                contextLost = r.lost.reason;
+                notices.push(r.lost.notice);
+              }
+              break;
+            }
             case "assistant.reasoning_delta":
               if (!thinkingOpen) cb.onBlockStart(0, "thinking");
               thinkingOpen = true;

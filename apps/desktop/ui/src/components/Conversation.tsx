@@ -400,6 +400,7 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
   const last = items[items.length - 1];
   if (last && (last.kind === "assistant_text" || last.kind === "thinking") && last.streaming) return null;
   let text = session.status === "starting" ? session.statusDetail || "Starting the sandbox" : "Working";
+  let tool: string | null = null;
   // Background agents and waiting questions are not what the parent is doing now.
   const background = new Set<string>();
   for (const it of items) if (it.kind === "tool_call" && it.agent?.background) background.add(it.id);
@@ -413,7 +414,7 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
       !(it.parentId && background.has(it.parentId))
     ) {
       const d = describeTool(it, names);
-      text = `${PROGRESSIVE[d.verb] ?? "Running"} ${d.target}`.trim();
+      tool = `${PROGRESSIVE[d.verb] ?? "Running"} ${d.target}`.trim();
       break;
     }
     if (it.kind === "user") break;
@@ -425,6 +426,10 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
       break;
     }
   }
+  // The model's own account of what it is doing leads; the running command follows it.
+  const intent = session.status === "running" ? session.intent : undefined;
+  if (intent) text = intent;
+  else if (tool) text = tool;
   const secs = since ? Math.max(0, Math.round((now - Date.parse(since)) / 1000)) : null;
   return (
     <div className="working" role="status" aria-live="off">
@@ -435,6 +440,7 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
         {text}
         <Dots />
       </span>
+      {intent && tool && <span className="line-meta working-tool">· {tool}</span>}
       {secs !== null && <span className="line-meta">{secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`}</span>}
       <span className="line-meta">· {navigator.platform.includes("Mac") ? "⌘." : "Ctrl+."} to stop</span>
     </div>

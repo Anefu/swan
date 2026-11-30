@@ -237,3 +237,48 @@ describe("sub-agent handoff", () => {
     for (const x of m.list()) await m.remove(x.id);
   });
 });
+
+describe("what the provider says about its own context", () => {
+  const epochFor = (s: Record<string, any>): Record<string, any> => { // eslint-disable-line @typescript-eslint/no-explicit-any
+    Object.assign(s.deps.settings, { contextLimitTokens: 200_000, rolloverAt: 0.8 });
+    return {
+    n: 1,
+    model: s.currentModel(),
+    frozen: { system: "", tools: [...s.liveTools.keys()].map((name: string) => ({ name, description: "", inputSchema: {} })) },
+    messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
+    startedAt: new Date().toISOString(),
+    };
+  };
+
+  it("learns the limit and replaces Swan's estimate with the provider's count", async () => {
+    const { m, s } = setup();
+    const e = epochFor(s);
+    s.epochs.push(e);
+    s.applyProviderContext(e, { context: { tokens: 41_000, limit: 64_000 } });
+    expect(s.contextLimit()).toBe(64_000);
+    expect(e.contextTokens).toBe(41_000);
+    expect(s.rolloverReason()).toBeNull();
+    for (const x of m.list()) await m.remove(x.id);
+  });
+
+  it("starts a new context after the provider dropped history on its own", async () => {
+    const { m, s } = setup();
+    const e = epochFor(s);
+    s.epochs.push(e);
+    s.applyProviderContext(e, { context: { tokens: 90_000, limit: 128_000 }, contextLost: "Copilot truncated the context" });
+    expect(s.rolloverReason()).toBe("Copilot truncated the context");
+    expect(e.contextTokens).toBeUndefined(); // a post-truncation count would hide how big Swan's transcript is
+    for (const x of m.list()) await m.remove(x.id);
+  });
+
+  it("keeps the model's intent only while it works", async () => {
+    const { m, s } = setup();
+    s.setStatus("running");
+    s.summary = { ...s.summary, intent: "Checking the configmap" };
+    s.setStatus("running");
+    expect(s.summary.intent).toBe("Checking the configmap");
+    s.setStatus("idle");
+    expect(s.summary.intent).toBeUndefined();
+    for (const x of m.list()) await m.remove(x.id);
+  });
+});

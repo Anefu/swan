@@ -163,6 +163,7 @@ export interface SessionSummary {
   epoch: number; // current context epoch (starts at 1)
   allowances: string[]; // "Allow until stopped" rules; cleared on stop, interrupt or restart
   queued: number; // user messages waiting to steer the next model step
+  intent?: string; // what the model says it is doing now ("Checking the configmap"), while it works
 }
 
 export type ToolCallStatus =
@@ -612,6 +613,22 @@ export interface ProviderAllowance {
   available: boolean;
   detail: string; // "Unavailable for this connection" when not reported
   usagePage?: string;
+  observedAt: string;
+  quotas?: QuotaReading[]; // what the provider last reported about the account's allowance
+}
+
+/** One allowance the provider reported (Copilot: premium requests, AI credits). */
+export interface QuotaReading {
+  id: string; // the provider's quota id
+  label: string; // "Premium requests"
+  unit: "requests" | "ai_credits" | "tokens" | "unknown";
+  used?: number;
+  limit?: number; // absent when unlimited or not reported
+  remainingPercent?: number;
+  unlimited?: boolean;
+  exhausted?: boolean;
+  resetsAt?: string; // ISO time
+  resetEstimated?: boolean;
   observedAt: string;
 }
 
