@@ -61,6 +61,28 @@ describe("ExecChannel", () => {
     expect((await ch.run(["echo", "still here"])).stdout).toBe("still here\n");
   });
 
+  it("streams output while a command runs when asked, before its result, which stays whole", async () => {
+    const seen: { stream: string; text: string; at: number }[] = [];
+    const t0 = Date.now();
+    const r = await ch.run(["bash", "-c", "echo one; sleep 0.6; echo two >&2; sleep 0.6; printf 'ünïcødé ✓'"], { onOutput: (stream, text) => seen.push({ stream, text, at: Date.now() - t0 }) });
+    expect(r).toMatchObject({ code: 0, stdout: "one\nünïcødé ✓", stderr: "two\n" });
+    const out = seen.filter((s) => s.stream === "stdout").map((s) => s.text).join("");
+    expect(seen.filter((s) => s.stream === "stderr").map((s) => s.text).join("")).toBe("two\n");
+    // Everything up to the last poll before the end came while it ran; the rest is in the result.
+    expect(out.startsWith("one\n")).toBe(true);
+    expect(seen[0]!.at).toBeLessThan(600);
+    // Commands without it get no live frames, and the channel keeps working.
+    expect((await ch.run(["echo", "plain"])).stdout).toBe("plain\n");
+  });
+
+  it("sends only the end of a flood in each poll", async () => {
+    let got = "";
+    const r = await ch.run(["bash", "-c", "head -c 600000 /dev/zero | tr '\\0' x; sleep 0.5"], { onOutput: (_s, t) => (got += t) });
+    expect(r.stdout.length).toBe(600000);
+    expect(got.length).toBeGreaterThan(0);
+    expect(got.length).toBeLessThanOrEqual(262144);
+  });
+
   it("fails pending and later commands once the channel closes", async () => {
     const c = new ExecChannel("bash", ["-c", DISPATCHER]);
     await c.start();
@@ -108,6 +130,14 @@ describe("PodmanRuntime commands", () => {
 
   // execShell bounds commands with coreutils' timeout, as in the sandbox image.
   const hasTimeout = spawnSync("sh", ["-c", "command -v timeout"]).status === 0;
+  it.skipIf(!hasTimeout)("streams a shell command's output through the channel", async () => {
+    const seen: string[] = [];
+    const r = await rt.execShell(rt.containerName("c1"), "echo a; sleep 0.5; echo b >&2", { timeoutMs: 10_000, onOutput: (s, t) => seen.push(`${s}:${t}`) });
+    expect(r).toMatchObject({ code: 0, stdout: "a\n", stderr: "b\n" });
+    expect(seen[0]).toBe("stdout:a\n");
+    expect(await calls()).toEqual(["bash", "wc"]); // still the one channel
+  });
+
   it.skipIf(!hasTimeout)("reports a command that outlives its timeout as timed out", async () => {
     const r = await rt.execShell(rt.containerName("c1"), "sleep 30", { timeoutMs: 1000 });
     expect(r).toMatchObject({ timedOut: true });

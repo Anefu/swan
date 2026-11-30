@@ -191,6 +191,21 @@ const SCRIPTS: Record<string, Step[]> = {
     { text: "The playbook finished." },
   ],
   "pb-run-forbidden": [{ tool: "run_playbook", args: { name: "forbidden", wait: true } }, { text: "That one isn't allowed." }],
+  // Grouped tool lines: reads, described commands, a slow one with live output, one without a
+  // description, and a sub-agent whose command streams inside its card.
+  toolline: [
+    { text: "Looking around first.", tool: "list_dir", args: {} },
+    { tool: "bash", args: { command: "ls -la && echo listed", description: "List the working folder" } },
+    { tool: "bash", args: { command: "for i in $(seq 1 12); do echo \"tick $i of 12\"; [ $((i % 4)) = 0 ] && echo \"warning at $i\" >&2; sleep 1; done; echo done", description: "Count to twelve, a line a second" } },
+    { tool: "bash", args: { command: "echo no description here" } },
+    { tool: "agent", args: { description: "Count in a sub-agent", prompt: "toolsub: count slowly", max_turns: 4 } },
+    { text: "Ran the commands." },
+  ],
+  // Long enough to reload the window while they run (a late window gets the output so far).
+  longrun: [{ tool: "bash", args: { command: "for i in $(seq 1 40); do echo \"line $i of 40\"; sleep 1; done", description: "Print forty lines, one a second" } }, { text: "Printed forty lines." }],
+  agentlong: [{ tool: "agent", args: { description: "Print lines in a sub-agent", prompt: "sublong: print lines", max_turns: 4 } }, { text: "The sub-agent printed its lines." }],
+  sublong: [{ tool: "bash", args: { command: "for i in $(seq 1 30); do echo \"sub line $i of 30\"; sleep 1; done", description: "Print thirty lines in the sub-agent" } }, { text: "Printed thirty lines." }],
+  toolsub: [{ tool: "bash", args: { command: "for i in 1 2 3 4 5 6; do echo \"sub tick $i\"; sleep 1; done", description: "Count to six in the sub-agent" } }, { text: "Counted to six." }],
   chain: [
     { tool: "bash", args: { command: "cd /workspace && ls -la" } },
     { tool: "bash", args: { command: "cd /tmp && ls" } },

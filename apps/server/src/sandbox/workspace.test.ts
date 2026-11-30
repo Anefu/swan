@@ -55,6 +55,19 @@ describe("variables commands get from Swan's environment", () => {
 });
 
 describe("commands in the workspace", () => {
+  it("stream their output while they run, a character split across chunks kept whole", async () => {
+    const rt = await started("s-live");
+    const seen: { stream: string; text: string; at: number }[] = [];
+    const t0 = Date.now();
+    const r = await rt.execShell("s-live", "echo first; sleep 0.5; printf '\\xc3'; printf '\\xbc\\n'; echo oops >&2", { timeoutMs: 10_000, onOutput: (stream, text) => seen.push({ stream, text, at: Date.now() - t0 }) });
+    expect(r).toMatchObject({ code: 0, stdout: "first\nü\n", stderr: "oops\n" });
+    expect(seen[0]).toMatchObject({ stream: "stdout", text: "first\n" });
+    expect(Date.now() - t0 - seen[0]!.at).toBeGreaterThan(400); // before the sleep ended, not with the result
+    expect(seen.filter((s) => s.stream === "stdout").map((s) => s.text).join("")).toBe("first\nü\n");
+    expect(seen.filter((s) => s.stream === "stderr").map((s) => s.text).join("")).toBe("oops\n");
+    await rt.stopSession("s-live");
+  });
+
   it("run in the folder, through Swan's proxy, trusting Swan's CA", async () => {
     const rt = await started();
     const r = await rt.execShell("s1", 'pwd; echo "$HTTPS_PROXY"; echo "$PERSONA_VAR"; echo "$SWAN_AGENT_HOME"; grep -c U1dBTi1URVNU "$SSL_CERT_FILE"', { timeoutMs: 10_000 });

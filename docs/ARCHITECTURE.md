@@ -360,6 +360,19 @@ playbooks with `run_playbook`, whose rules match the playbook's name. Schedules 
 - Interrupt aborts the stream, kills running execs, and closes open tool calls with
   "interrupted" results so the transcript stays valid.
 - Tool output is truncated (head + tail) before it enters the transcript, never edited later.
+- Live output of commands: while a `bash` call runs (the conversation's own or a sub-agent's), its
+  stdout and stderr go to subscribed windows as `item.output` events, at most one every 150 ms per
+  command (`LIVE_OUTPUT_INTERVAL_MS`), and only the last 256 KB is kept (`LIVE_OUTPUT_MAX`; the
+  window says when the start was cut). A window that subscribes mid-command gets that tail in
+  `session.snapshot.live`. Under Podman the exec channel's dispatcher polls a command's output files
+  every 0.2 s when the request asks for it (`O` frames, sent before its `D` result, at most 256 KB
+  per poll); under the workspace runtime the process's pipes are read as they fill. Bash output
+  holds no secret values (commands only see placeholders, and the proxy rewrites echoed values), and
+  live output also goes through the proxy's `Redactor` with the session's credential values, holding
+  back text that could be the start of one until the rest arrives. The tool result is unchanged:
+  the final output, truncated as above, replaces the live tail when the command ends.
+- `bash` takes an optional `description` (a few plain words on what the command does, which the
+  model is told to always give) that labels its line; `reason` (why) is only for approval cards.
 - Tool calls from commands (`swan-tool`): each `bash` exec gets `SWAN_CALL=<its tool_use id>`, and
   Swan writes `~/.swan/bin/swan-tool` (sh + curl) into the sandbox and puts it on PATH through
   `BASH_ENV`. It sends `http://tools.swan.internal/...` through the session's egress proxy, which

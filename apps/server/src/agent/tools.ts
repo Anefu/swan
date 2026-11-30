@@ -3,7 +3,7 @@ import { Ajv, type ValidateFunction } from "ajv";
 import { z } from "zod";
 import type { ChatItem } from "@ph/shared";
 import { skillPath } from "../sandbox/layout.js";
-import type { SandboxRuntime } from "../sandbox/runtime.js";
+import type { OnOutput, SandboxRuntime } from "../sandbox/runtime.js";
 import type { SkillRegistry } from "../skills.js";
 import { truncateMiddle } from "../util.js";
 
@@ -25,6 +25,8 @@ export interface ToolContext {
   skills: SkillRegistry;
   personaSkills: string[];
   toolUseId: string;
+  /** A running command's output as it arrives, for the window (bash only). */
+  onOutput?: OnOutput;
 }
 
 export interface ToolDef {
@@ -102,9 +104,15 @@ export function builtinTools(): ToolDef[] {
         "egress proxy and only allowlisted hosts are reachable. Commands are killed after the timeout. " +
         "A command can call Swan's other tools with `swan-tool <tool> '<json input>'` (the result on stdout; exit 1 when the tool reports an error, 2 when the call is refused; " +
         "`swan-tool --list` lists them, `swan-tool --help <tool>` shows one's input). Use it to chain calls and loop over results in a script, so only what the script prints " +
-        "comes back to you instead of every intermediate result. Each call is checked and shown to the user like a direct one.",
+        "comes back to you instead of every intermediate result. Each call is checked and shown to the user like a direct one. " +
+        "Always give a `description`: the user sees it as the command's label instead of the command itself.",
       schema: z.object({
         command: z.string().min(1).describe("The command to run"),
+        description: z
+          .string()
+          .max(120)
+          .optional()
+          .describe("5–10 plain words on what the command does, e.g. 'Install, typecheck and test the release branch'. Always give one."),
         cwd: z.string().optional().describe("Working directory (default: the persona's working directory)"),
         timeout_ms: z.number().int().min(1000).max(600_000).optional().describe("Timeout in ms (default 120000)"),
         reason: z.string().max(200).optional().describe("One short sentence on why; shown to the user when the command or a website it reaches needs approval"),
@@ -119,6 +127,7 @@ export function builtinTools(): ToolDef[] {
           signal: ctx.signal,
           maxOutput: ctx.outputLimit * 4,
           env: { SWAN_CALL: ctx.toolUseId },
+          onOutput: ctx.onOutput,
         });
         const parts: string[] = [];
         if (r.stdout) parts.push(r.stdout.trimEnd());

@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { RuntimeStatus } from "@ph/shared";
 import type { CertAuthority } from "../proxy/ca.js";
 import { paths, type Settings } from "../settings.js";
 import { TypedEmitter, errMsg, log } from "../util.js";
 import { agentHome } from "./layout.js";
 import type { RunResult, SessionContainerSpec } from "./podman.js";
-import type { ExecOpts, SandboxRuntime, ShellOpts } from "./runtime.js";
+import type { ExecOpts, OnOutput, SandboxRuntime, ShellOpts } from "./runtime.js";
 
 /** Variables from Swan's own environment that commands get as well. */
 const PASS_ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TZ", "TMPDIR"];
@@ -177,6 +178,7 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
       maxOutput: opts.maxOutput,
       procs: s.procs,
       replaceEnv: true,
+      onOutput: opts.onOutput,
     });
     // Match the sandbox: a timed-out command reports exit code 124.
     return { ...r, code: r.timedOut ? 124 : r.code };
@@ -215,7 +217,7 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
   }
 
   /** Run argv (never through a shell of Swan's) in a new process group; a timeout or abort kills the group. */
-  private run(argv: string[], opts: ExecOpts & { procs?: Set<number>; replaceEnv?: boolean } = {}): Promise<RunResult> {
+  private run(argv: string[], opts: ExecOpts & { procs?: Set<number>; replaceEnv?: boolean; onOutput?: OnOutput } = {}): Promise<RunResult> {
     const max = opts.maxOutput ?? 2_000_000;
     return new Promise((resolve) => {
       const env = opts.replaceEnv ? opts.env : { ...process.env, ...opts.env };
@@ -235,11 +237,16 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
         if (cur.length + t.length > max) truncated = true;
         return cur + t.slice(0, max - cur.length);
       };
+      const live = opts.onOutput ? { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") } : null;
       child.stdout.on("data", (c: Buffer) => {
         stdout = append(stdout, c);
         opts.onStdout?.(c.toString("utf8"));
+        if (live) opts.onOutput!("stdout", live.stdout.write(c));
       });
-      child.stderr.on("data", (c: Buffer) => (stderr = append(stderr, c)));
+      child.stderr.on("data", (c: Buffer) => {
+        stderr = append(stderr, c);
+        if (live) opts.onOutput!("stderr", live.stderr.write(c));
+      });
       const kill = () => pid && killGroup(pid);
       const timer = opts.timeoutMs
         ? setTimeout(() => {

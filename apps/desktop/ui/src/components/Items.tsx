@@ -24,6 +24,7 @@ import { MentionChip } from "./Mentions";
 import { splitQuotes } from "../quote";
 import { Markdown } from "./Markdown";
 import { CopyButton, Fold, Kbd, Spinner } from "./ui";
+import { useLiveOutput } from "../live-output";
 
 // ---------- Messages ----------
 
@@ -504,6 +505,8 @@ export const ToolLine = memo(function ToolLine({
   if (d.result) meta.push(d.result);
   if (item.durationMs !== undefined && !isAsk && !AGENT_CONTROL_TOOLS.has(item.name)) meta.push(fmtDuration(item.durationMs));
   const showPrompt = pending && (promptOpen || open);
+  // A running command shows what it prints so far; its result replaces that when it ends.
+  const streams = item.name === "bash" && item.status === "running";
   // A decision card is its own headline: the line above it would say the same.
   const cardOnly = pending && promptOpen && !open;
   return (
@@ -511,20 +514,34 @@ export const ToolLine = memo(function ToolLine({
       {!cardOnly && (
         <button type="button" className="line" aria-expanded={open} onClick={() => setOpen(!open)}>
           <ToolGlyph item={item} />
-          <span className="line-verb">{item.status === "running" ? runningVerb(d.verb) : d.verb}</span>
-          {d.target && !(isQuestion && showPrompt) && <span className={cls("line-target", !d.prose && "mono")}>{d.target}</span>}
+          {d.label ? (
+            <span className="line-label">{d.label}</span>
+          ) : (
+            <>
+              <span className="line-verb">{item.status === "running" ? runningVerb(d.verb) : d.verb}</span>
+              {d.target && !(isQuestion && showPrompt) && <span className={cls("line-target", !d.prose && "mono")}>{d.target}</span>}
+            </>
+          )}
           {meta.length > 0 && <span className="line-meta">· {meta.join(" · ")}</span>}
           {status && item.status !== "running" && (
             <span className={cls("line-status", pending ? "tone-attention" : item.status === "interrupted" ? "tone-muted" : "tone-error")}>
               {status}
             </span>
           )}
-          <IconChevronRight className="chev" size={14} />
+          {streams && !open ? (
+            <span className="line-live">
+              View live output
+              <IconChevronRight size={13} />
+            </span>
+          ) : (
+            <IconChevronRight className="chev" size={14} />
+          )}
         </button>
       )}
       {open && !isAsk && (
         <div className="line-detail">
           <ToolInput item={item} />
+          {streams && <LiveTail id={item.id} />}
           {item.output !== undefined && (
             <Section label={item.isError ? "Error output" : "Output"} copy={item.output}>
               <pre className={cls("code-plain", item.isError && "tone-error")}>{item.output || "(empty)"}</pre>
@@ -551,6 +568,29 @@ export const ToolLine = memo(function ToolLine({
     </div>
   );
 });
+
+/** A running command's output so far: follows new lines until the reader scrolls up, and again once they scroll back down. */
+function LiveTail({ id }: { id: string }) {
+  const live = useLiveOutput(id);
+  const ref = useRef<HTMLPreElement>(null);
+  const follow = useRef(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [live?.text]);
+  const onScroll = () => {
+    const el = ref.current;
+    if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  };
+  return (
+    <Section label="Live output">
+      <pre ref={ref} className="code-plain live-tail" onScroll={onScroll} tabIndex={0} aria-label="Live output" aria-live="off">
+        {live?.text || "Waiting for output…"}
+      </pre>
+      {live && live.dropped > 0 && <p className="muted small">Showing the last 256 KB.</p>}
+    </Section>
+  );
+}
 
 function Facts({ item }: { item: ToolItem }) {
   const code = item.name === "bash" ? exitCode(item.output) : null;
@@ -599,9 +639,9 @@ function Facts({ item }: { item: ToolItem }) {
 }
 
 /**
- * Consecutive tool calls fold into one summary line as they finish ("Read 4 files, ran 3
- * commands"); while one runs the line is live ("Reading 4 files, ran 3 commands…") and only the
- * running calls show under it.
+ * Consecutive tool calls fold into one summary line ("Read 4 files, ran 3 commands"); while some
+ * run it counts them ("Ran 3 commands, 1 still running") and only those show under it. Expanded,
+ * the calls sit in one outlined box, a row each.
  */
 export function ToolGroup({
   items,
@@ -630,10 +670,7 @@ export function ToolGroup({
             ●
           </span>
         )}
-        <span className="line-verb">
-          {summarizeTools(items, true)}
-          {running.length > 0 && "…"}
-        </span>
+        <span className="line-verb">{summarizeTools(items, true)}</span>
         <span className="line-meta">
           {failed > 0 && `· ${failed} failed `}
           {denied > 0 && `· ${denied} denied `}
@@ -643,12 +680,12 @@ export function ToolGroup({
       </button>
       {!open &&
         running.map((it) => (
-          <div key={it.id} className="group-running line-meta mono">
-            {it.inputPreview || describeTool(it).target}
+          <div key={it.id} className={cls("group-running line-meta", !describeTool(it).label && "mono")}>
+            {describeTool(it).label ?? (it.inputPreview || describeTool(it).target)}
           </div>
         ))}
       {open && (
-        <div className="group-body">
+        <div className="group-body group-box">
           {items.map((it) =>
             it.name === "agent" ? (
               <AgentLine key={it.id} item={it} sessionId={sessionId} persona={persona} subItems={childrenOf.get(it.id) ?? []} oldestPendingId={null} />
@@ -709,9 +746,10 @@ function ToolInput({ item }: { item: ToolItem }) {
     const path = str(input, ["path", "file_path", "filePath", "file"]);
     if (tool === "bash") {
       const cmd = str(input, ["command", "cmd"]);
+      const cwd = str(input, ["cwd"]);
       if (cmd)
         return (
-          <Section label="Command" copy={cmd}>
+          <Section label={cwd ? `Command in ${cwd}` : "Command"} copy={cmd}>
             <pre className="code">
               <span className="sh-prompt" aria-hidden="true">
                 ${" "}

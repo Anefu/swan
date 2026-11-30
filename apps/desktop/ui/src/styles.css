@@ -1140,6 +1140,36 @@ button.line:focus-visible .chev,
   margin: 2px 0 4px 6px;
   padding-left: 18px;
 }
+/* A group's calls, expanded: one hairline box around the rows, nothing between them. */
+.group-body.group-box {
+  margin: 4px 0 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+}
+/* A command's own description stands for its line. */
+.line-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line-live {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+button.line:hover .line-live {
+  color: var(--ink);
+}
+.code-plain.live-tail {
+  max-height: 260px;
+}
 .thinking-text {
   white-space: pre-wrap;
   color: var(--ink-2);
