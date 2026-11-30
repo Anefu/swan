@@ -20,8 +20,8 @@ const serial = () => "01" + randomBytes(15).toString("hex"); // positive, 128-bi
  */
 export class CertAuthority {
   private cache = new Map<string, tls.SecureContext>();
-  private leafKey = newRsaKey();
-  private leafKeyPem = forge.pki.privateKeyToPem(this.leafKey);
+  // Made on the first intercepted host rather than at start-up (an RSA key takes ~50 ms).
+  private leaf: { key: forge.pki.rsa.PrivateKey; pem: string } | null = null;
 
   private constructor(
     private caCert: forge.pki.Certificate,
@@ -71,8 +71,12 @@ export class CertAuthority {
   contextFor(host: string): tls.SecureContext {
     const hit = this.cache.get(host);
     if (hit) return hit;
+    if (!this.leaf) {
+      const key = newRsaKey();
+      this.leaf = { key, pem: forge.pki.privateKeyToPem(key) };
+    }
     const cert = forge.pki.createCertificate();
-    cert.publicKey = forge.pki.setRsaPublicKey(this.leafKey.n, this.leafKey.e);
+    cert.publicKey = forge.pki.setRsaPublicKey(this.leaf.key.n, this.leaf.key.e);
     cert.serialNumber = serial();
     cert.validity.notBefore = new Date(Date.now() - 86400_000);
     cert.validity.notAfter = new Date(Date.now() + 300 * 86400_000);
@@ -86,7 +90,7 @@ export class CertAuthority {
     ]);
     cert.sign(this.caKey, forge.md.sha256.create());
     const ctx = tls.createSecureContext({
-      key: this.leafKeyPem,
+      key: this.leaf.pem,
       cert: forge.pki.certificateToPem(cert) + this.certPem,
     });
     this.cache.set(host, ctx);

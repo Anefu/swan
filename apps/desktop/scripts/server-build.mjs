@@ -1,7 +1,7 @@
 // The server as the app ships it, shared by build.mjs (the app's Resources) and
-// build-server-linux.mjs (the headless Linux package): the bundle, the Copilot SDK it loads from
-// disk with the native packages for the target platform, the Containerfile, examples and licences;
-// and the pinned Node runtime.
+// build-server-linux.mjs (the headless Linux package): the bundle, the list of Copilot SDK packages
+// it downloads on first use (for the target platform, with their lockfile hashes), the
+// Containerfile, examples and licences; and the pinned Node runtime.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -22,13 +22,16 @@ const cache = path.join(desktop, ".cache");
  */
 export async function buildServer(out, target) {
   // Server: one ESM file. Workspace packages are TypeScript sources, so they are bundled in.
+  // Minified (7 MB -> 3.4 MB); keepNames so errors still name the class or function.
   await esbuild.build({
     entryPoints: [path.join(repo, "apps", "server", "src", "index.ts")],
-    outfile: path.join(out, "server", "index.mjs"),
+    outfile: path.join(out, "server", "swan.mjs"),
     bundle: true,
     platform: "node",
     format: "esm",
     target: "node22",
+    minify: true,
+    keepNames: true,
     // The Copilot SDK finds its runtime next to its own files; ws loads these only if present.
     external: ["@github/copilot-sdk", "bufferutil", "utf-8-validate"],
     banner: { js: "import { createRequire as __swanRequire } from 'node:module'; const require = __swanRequire(import.meta.url);" },
@@ -38,7 +41,26 @@ export async function buildServer(out, target) {
   // Node looks for the nearest package.json to scope the bundle; without one here it walks up past
   // the app (into ~/Documents for a build inside a checkout, which makes macOS ask for access).
   fs.writeFileSync(path.join(out, "server", "package.json"), '{ "type": "module", "private": true }\n');
-  await copyPackage("@github/copilot-sdk", path.join(repo, "apps", "server"), path.join(out, "server", "node_modules"), target);
+  // The entry: Node's compile cache (in the user's cache folder, not a shared /tmp) before the bundle
+  // loads, so starts after the first skip compiling it (~100 ms).
+  fs.writeFileSync(
+    path.join(out, "server", "index.mjs"),
+    `import module from "node:module";
+import os from "node:os";
+import path from "node:path";
+const cache = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Caches", "Swan") : path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "swan");
+try {
+  module.enableCompileCache?.(path.join(cache, "node-compile-cache"));
+} catch {
+  // no cache: a slower start
+}
+await import("./swan.mjs");
+`,
+  );
+  // The Copilot SDK isn't shipped (its runtime is ~150 MB): the server downloads these on first use.
+  const packages = [];
+  collectPackages("@github/copilot-sdk", path.join(repo, "apps", "server"), target, packages);
+  fs.writeFileSync(path.join(out, "server", "copilot-packages.json"), JSON.stringify({ platform: `${target.os}-${target.cpu}`, packages }, null, 2) + "\n");
 
   fs.mkdirSync(path.join(out, "sandbox"), { recursive: true });
   for (const f of ["Containerfile", "Containerfile.base"]) fs.copyFileSync(path.join(repo, "sandbox", f), path.join(out, "sandbox", f));
@@ -55,29 +77,26 @@ function packageDir(name, fromDir) {
   }
 }
 
-/** Copy a package and its installed dependencies as real files (pnpm keeps them as links). */
-async function copyPackage(name, fromDir, dest, target, seen = new Set()) {
+/** name@version and lockfile integrity of a package and what it needs on the target, as installed here. */
+function collectPackages(name, fromDir, target, out, seen = new Set()) {
   if (seen.has(name)) return;
   const dir = packageDir(name, fromDir);
   if (!dir) throw new Error(`cannot find ${name} from ${fromDir}`);
   seen.add(name);
-  fs.cpSync(dir, path.join(dest, name), {
-    recursive: true,
-    dereference: true,
-    filter: (src) => !path.relative(dir, src).split(path.sep).includes("node_modules"),
-  });
   const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-  for (const dep of Object.keys(pkg.dependencies ?? {})) await copyPackage(dep, dir, dest, target, seen);
+  const entry = lockEntry(name, pkg.version);
+  if (!entry?.resolution?.integrity) throw new Error(`pnpm-lock.yaml has no integrity for ${name}@${pkg.version}`);
+  out.push({ name, version: pkg.version, integrity: entry.resolution.integrity });
+  for (const dep of Object.keys(pkg.dependencies ?? {})) collectPackages(dep, dir, target, out, seen);
   for (const [dep, version] of Object.entries(pkg.optionalDependencies ?? {})) {
-    const entry = lockEntry(dep, version);
-    if (entry && !forTarget(dep, entry, target)) continue; // another platform's native package
+    const e = lockEntry(dep, version);
+    if (!e || !forTarget(dep, e, target) || seen.has(dep)) continue; // another platform's native package
     const installed = packageDir(dep, dir);
-    if (installed && (!entry || JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8")).version === version)) {
-      await copyPackage(dep, dir, dest, target, seen);
-    } else if (entry && entry.os) {
-      // The target's native package, not installed on this machine.
-      await fetchPackage(dep, version, entry.resolution.integrity, path.join(dest, dep));
+    if (installed && JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8")).version === version) collectPackages(dep, dir, target, out, seen);
+    else {
+      // The target's native package, not installed on this machine (it has no dependencies of its own).
       seen.add(dep);
+      out.push({ name: dep, version, integrity: e.resolution.integrity });
     }
   }
 }
@@ -97,28 +116,6 @@ function forTarget(name, entry, target) {
   const allows = (list, value) => !list || list.includes(value);
   const glibc = target.os !== "linux" || (allows(entry.libc, "glibc") && !/musl/.test(name));
   return allows(entry.os, target.os) && allows(entry.cpu, target.cpu) && glibc;
-}
-
-/** Downloads name@version from the npm registry into `dest`, checked against the lockfile's integrity. */
-async function fetchPackage(name, version, integrity, dest) {
-  const [algo, want] = integrity.split("-", 2);
-  const file = path.join(cache, `${name.replace("/", "+")}-${version}.tgz`);
-  const digest = (f) => createHash(algo).update(fs.readFileSync(f)).digest("base64");
-  fs.mkdirSync(cache, { recursive: true });
-  if (!fs.existsSync(file) || digest(file) !== want) {
-    const registry = (process.env.npm_config_registry || "https://registry.npmjs.org/").replace(/\/?$/, "/");
-    const url = `${registry}${name}/-/${name.split("/").pop()}-${version}.tgz`;
-    console.log(`downloading ${url}`);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-    fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
-    if (digest(file) !== want) {
-      fs.rmSync(file);
-      throw new Error(`${name}@${version} does not match the integrity in pnpm-lock.yaml`);
-    }
-  }
-  fs.mkdirSync(dest, { recursive: true });
-  execFileSync("tar", ["-xzf", file, "-C", dest, "--strip-components=1"]); // npm packs into package/
 }
 
 /** The pinned Node release for os-cpu, checked against the hash in node-runtime.json: `node` and `node-LICENSE` in `out`. */

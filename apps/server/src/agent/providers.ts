@@ -329,7 +329,7 @@ export class ProviderRegistry {
     if (!cfg || cfg.type !== "copilot") throw new ProviderError(`"${name}" is not a copilot provider`);
     let p = this.copilot.get(name);
     if (!p) {
-      p = new CopilotProvider(name, cfg, this.keyFor(cfg));
+      p = new CopilotProvider(name, cfg, this.keyFor(cfg), this.settings.mirrors?.npm);
       this.copilot.set(name, p);
     }
     return p;

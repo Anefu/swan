@@ -17,7 +17,15 @@ const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE|_K
 /** CA bundles of common Linux distributions, to which Swan adds its own CA for commands. */
 const SYSTEM_BUNDLES = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"];
 
-type Running = { env: Record<string, string>; workdir: string; procs: Set<number> };
+type Running = { env: Record<string, string>; workdir: string; procs: Set<number>; login?: { stamp: string; env: Record<string, string> } };
+
+/** What a bash login shell reads, and the files people often source from them; a change to any re-reads the environment. */
+const profileFiles = (home: string) => [
+  "/etc/profile", "/etc/profile.d", "/etc/bash.bashrc", "/etc/bashrc", "/etc/zprofile", "/etc/zshrc",
+  ...[".bash_profile", ".bash_login", ".profile", ".bashrc", ".zprofile", ".zshrc"].map((f) => path.join(home, f)),
+];
+/** Set by the shell itself, not by a profile. */
+const SHELL_OWN = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
 
 /** Variables of `from` that commands may see: the always-passed ones, LC_*, and passEnv, none named like a secret. */
 export function passedEnv(from: NodeJS.ProcessEnv, passEnv: string[]): Record<string, string> {
@@ -158,9 +166,11 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
 
   async execShell(container: string, command: string, opts: ShellOpts) {
     const s = this.session(container);
-    // A login shell, as in the sandbox; its own process group, so a timeout or Stop ends everything it started.
-    const r = await this.run([this.shell, "-lc", command], {
-      env: { ...s.env, ...opts.env },
+    // The login shell's environment, as in the sandbox, read once rather than per command (a heavy
+    // profile costs a second each time); its own process group, so a timeout or Stop ends everything it started.
+    const login = await this.loginEnv(s);
+    const r = await this.run(login ? [this.shell, "-c", command] : [this.shell, "-lc", command], {
+      env: { ...(login ?? s.env), ...opts.env },
       cwd: opts.cwd ?? s.workdir,
       timeoutMs: opts.timeoutMs,
       signal: opts.signal,
@@ -170,6 +180,33 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
     });
     // Match the sandbox: a timed-out command reports exit code 124.
     return { ...r, code: r.timedOut ? 124 : r.code };
+  }
+
+  /** The environment a login shell ends up with, cached until a profile file changes; null when it can't be read (then each command runs a login shell). */
+  private async loginEnv(s: Running): Promise<Record<string, string> | null> {
+    const stamps = await Promise.all(
+      profileFiles(s.env.HOME ?? "").map((f) =>
+        fs.stat(f).then(
+          (st) => `${st.mtimeMs}:${st.size}`,
+          () => "-",
+        ),
+      ),
+    );
+    const stamp = stamps.join("|");
+    if (s.login?.stamp === stamp) return s.login.env;
+    const r = await this.run([this.shell, "-lc", "env -0"], { env: s.env, cwd: s.workdir, timeoutMs: 30_000, procs: s.procs, replaceEnv: true });
+    if (r.code !== 0 || r.truncated) {
+      log.warn("runtime", `could not read the login shell's environment (${r.stderr.trim().slice(0, 200) || `exit ${r.code}`}); commands run a login shell each`);
+      s.login = undefined;
+      return null;
+    }
+    const env: Record<string, string> = {};
+    for (const entry of r.stdout.split("\0")) {
+      const eq = entry.indexOf("=");
+      if (eq > 0 && !SHELL_OWN.has(entry.slice(0, eq))) env[entry.slice(0, eq)] = entry.slice(eq + 1);
+    }
+    s.login = { stamp, env };
+    return env;
   }
 
   stdioCommand(container: string, argv: string[], opts: { env?: Record<string, string>; cwd?: string }) {
@@ -211,6 +248,7 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
           }, opts.timeoutMs)
         : undefined;
       opts.signal?.addEventListener("abort", kill, { once: true });
+      if (opts.signal?.aborted) kill(); // aborted while this command waited to start
       const done = (code: number, extra = "") => {
         clearTimeout(timer);
         opts.signal?.removeEventListener("abort", kill);

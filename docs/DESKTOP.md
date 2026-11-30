@@ -49,8 +49,9 @@ swan-server                              # in the foreground; Ctrl-C stops it
 tmux new-session -d -s swan swan-server  # or in the background
 ```
 
-The package holds the same server, Copilot SDK, examples and Containerfile as the app, with its own
-Node (the version in `apps/desktop/node-runtime.json`); nothing else needs installing. Data lives
+The package holds the same server, examples and Containerfile as the app, with its own Node (the
+version in `apps/desktop/node-runtime.json`); nothing else needs installing. The Copilot SDK is
+downloaded on first use of a Copilot provider, as in the app. Data lives
 in `~/.swan` (`PH_HOME` for another folder) and the API listens on 127.0.0.1 only, on the port in
 `config.yaml` (4317 by default). The app connects over SSH: it reads `~/.swan/api-token` and
 reaches the port through a tunnel, so nothing is exposed on the network. A running server keeps
@@ -88,7 +89,8 @@ mirrors:
 - `mirrors`: the sandbox image is built from `baseImage`. If the registry needs a login, run
   `podman login` for it first. Where there are mirrors for those too, `apt` maps a Debian source URL
   to its mirror (`http://deb.debian.org/debian: https://…/debian-remote`), and `pypi` and `npm` set
-  the index and registry for pip, uv and npm, in the build and inside the sandbox. Changing any of
+  the index and registry for pip, uv and npm, in the build and inside the sandbox (`npm` also for
+  Swan's first-use download of the Copilot SDK). Changing any of
   these builds a new image on the next start.
   Images based on Debian fetch from two sources, and each needs its mirror once only mirrors are
   reachable: `http://deb.debian.org/debian` and `http://deb.debian.org/debian-security`. If the
@@ -204,8 +206,9 @@ pnpm package    # apps/desktop/release/mac-arm64/Swan.app and Swan-<version>-arm
 pnpm dev        # server with restart + the UI with hot reload, inside the app window
 ```
 
-`pnpm start` and `pnpm package` build everything into `apps/desktop/build/resources`; `pnpm package`
-also downloads the Node runtime pinned in `apps/desktop/node-runtime.json` and checks its SHA-256.
+`pnpm start` and `pnpm package` build everything into `apps/desktop/build/resources`. The Linux
+server package (`pnpm package-server`) also downloads the Node runtime pinned in
+`apps/desktop/node-runtime.json` and checks its SHA-256; the app uses Electron's own Node.
 
 ### Test instances
 
@@ -228,14 +231,14 @@ and quits (CI runs this).
 
 ## How it works
 
-- **Server.** The app runs `Contents/Resources/server/index.mjs` (the server as one bundle) on its
-  own Node 22, not Electron's. The Copilot SDK starts its runtime with `process.execPath`, which must
-  be Node; and with its own Node the app can turn off Electron's `RunAsNode` switch. The server
-  gets your login shell's environment (as from a terminal), so Podman, connection wrappers and
-  their CLIs are found.
+- **Server.** The app runs `Contents/Resources/server/index.mjs` (turns on Node's compile cache, then
+  loads `swan.mjs`, the server as one minified bundle) in an Electron utility process, on Electron's
+  own Node: no second Node ships in the app, and Electron's `RunAsNode` switch stays off.
+  `SWAN_NODE=/path/to/node` runs it on that Node instead, in development. The server gets your login
+  shell's environment (as from a terminal), so Podman, connection wrappers and their CLIs are found.
 - **Start.** The server uses the ports in `config.yaml` and takes free ones when those are taken.
-  Over an IPC channel it reports `ready` (or that another Swan holds the data folder, or why it
-  failed). If the app goes away, the server shuts down.
+  Over the utility process's message port it reports `ready` (or that another Swan holds the data
+  folder, or why it failed). When the app quits it stops the server, which stops its containers.
 - **UI.** The app serves the UI from its bundle at `swan://app`, puts the API token and the
   WebSocket address into the page, and passes `/api/` requests to the server. The page gets a
   Content Security Policy, cannot navigate away from Swan (links open in your browser), and is

@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { Checkpoint, MemoryChange, MemoryOrigin, MemoryRecord, MemoryStatus, MemoryType } from "@ph/shared";
+import type { Checkpoint, MemoryChange, MemoryOrigin, MemoryRecord, MemoryType } from "@ph/shared";
 import { paths } from "./settings.js";
 import { TypedEmitter, exists, nowIso, randomId, writeFileAtomic } from "./util.js";
 
@@ -295,9 +295,5 @@ export class MemoryStore extends TypedEmitter<{ changed: [string] }> {
   async removePersona(personaId: string) {
     this.cache.delete(personaId);
     await fs.rm(this.file(personaId), { force: true });
-  }
-
-  status(s: MemoryStatus) {
-    return s;
   }
 }

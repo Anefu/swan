@@ -14,7 +14,7 @@ import { describeAuth, sign, verify } from "@ph/aws-sigv4";
 import type { EgressEvent } from "@ph/shared";
 import type { Rule } from "../connections/config.js";
 import type { ConnectionManager, ResolvedCredential } from "../connections/manager.js";
-import { evaluate, ruleKey, rulePath, type RequestFacts, type Verdict } from "../connections/rules.js";
+import { evaluate, rulePath, type RequestFacts, type Verdict } from "../connections/rules.js";
 import { paths } from "../settings.js";
 import { TypedEmitter, errMsg, hostMatches, hostMatchesAny, log, nowIso, randomId } from "../util.js";
 import type { CertAuthority } from "./ca.js";

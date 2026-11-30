@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BrowserWindow, Menu, type MenuItemConstructorOptions, type WebPreferences, app, dialog, powerMonitor, protocol, session, shell } from "electron";
+import { BrowserWindow, Menu, type MenuItemConstructorOptions, type WebPreferences, app, dialog, powerMonitor, protocol, session, shell, utilityProcess } from "electron";
 import type { LauncherMessage } from "@ph/shared";
 import { appCsp, resolveUiFile, uiContentType } from "./app-protocol.js";
 import { connectPage, readConnectUrl } from "./remote-page.js";
 import { type RemoteServer, type ServerChoice, SshTunnel, freePort, loadChoice, readRemoteToken, saveChoice, tunnelArgs, waitForServer } from "./remote.js";
-import { ServerProcess } from "./server.js";
+import { type Launcher, ServerProcess, nodeLauncher } from "./server.js";
 import { loginShellEnv, serverEnv } from "./shell-env.js";
 import { loadWindowState, trackWindowState } from "./window-state.js";
 
@@ -40,7 +40,32 @@ if (instance) app.setPath("userData", path.join(app.getPath("appData"), "Swan", 
 
 const resources = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build", "resources");
 const uiDir = path.join(resources, "ui");
-const nodeBinary = app.isPackaged ? path.join(resources, "node") : (process.env.SWAN_NODE ?? "node");
+/**
+ * The server runs on Electron's own Node in a utility process (no second Node in the app; Electron's
+ * RunAsNode switch stays off). SWAN_NODE runs it on that Node binary instead, in development.
+ */
+const electronLauncher: Launcher = (entry, env, cwd) => {
+  const child = utilityProcess.fork(entry, [], { env, cwd, stdio: "pipe", serviceName: "Swan Server" });
+  return {
+    get pid() {
+      return child.pid;
+    },
+    stdout: child.stdout,
+    stderr: child.stderr,
+    onMessage: (fn) => child.on("message", fn),
+    onExit: (fn) => {
+      let done = false;
+      child.once("exit", (code) => {
+        if (!done) (done = true), fn(code, null);
+      });
+    },
+    kill: (signal) => {
+      if (signal === "SIGTERM") child.kill();
+      else if (child.pid) process.kill(child.pid, signal);
+    },
+  };
+};
+const launcher = !app.isPackaged && process.env.SWAN_NODE ? nodeLauncher(process.env.SWAN_NODE) : electronLauncher;
 const logFile = path.join(app.getPath("logs"), instance ? `server-${instance}.log` : "server.log");
 
 let win: BrowserWindow | null = null;
@@ -215,7 +240,7 @@ async function launch(): Promise<void> {
     SWAN_VERSION: app.getVersion(),
     ...(homeOverride ? { PH_HOME: homeOverride } : {}),
   });
-  const proc = new ServerProcess({ node: nodeBinary, entry: path.join(resources, "server", "index.mjs"), env, logFile });
+  const proc = new ServerProcess({ launch: launcher, entry: path.join(resources, "server", "index.mjs"), env, logFile });
   proc.on("exit", (code, signal) => void onServerExit(proc, code, signal));
   server = proc;
   const msg = await proc.start();

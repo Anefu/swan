@@ -229,6 +229,21 @@ const fmtElapsed = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms /
 
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 40) : []);
 
+/** Tools allowed when no rule of the persona's names them, with the rule shown on the call; each call is still checked. */
+function allowedByDefault(name: string): string | null {
+  if (MEMORY_READ_TOOLS.has(name)) return "memory read";
+  if (TRACKER_TOOLS.has(name)) return "tracker";
+  if (SCHEDULE_TOOLS.has(name)) return "schedule";
+  if (name === ASK_USER) return "question";
+  if (name === CLEAR_DIFFS) return "changes pane";
+  if (name === CONVERSATIONS) return "conversations";
+  // Connection status and sign-in requests only show the user a card.
+  if (CONNECTION_TOOLS.has(name)) return "connection tool";
+  // Delegating: every call the sub-agent makes is still checked on its own.
+  if (AGENT_TOOLS.has(name) || name === "ask_parent") return "sub-agent";
+  return null;
+}
+
 export class Session {
   summary: SessionSummary;
   items: ChatItem[];
@@ -763,11 +778,7 @@ export class Session {
     }
 
     const tools = [
-      ...builtinTools(),
-      ...(cfg.skills.length || connectionSkills.length ? [skillTool()] : []),
-      ...memoryTools({ memory: this.deps.memory, personaId: this.personaId, items: () => this.items }),
-      ...trackerTools({ tracker: this.deps.tracker, personaId: this.personaId }), ...triggerTools({ personas: this.deps.personas, personaId: this.personaId }), ...this.conversationTools(), askUserTool(), ...this.diffTools(),
-      ...this.creds.tools(),
+      ...this.hostTools(!!(cfg.skills.length || connectionSkills.length)),
       ...(await this.agentTools()),
       ...(await this.mcp.tools()),
     ];
@@ -1725,6 +1736,21 @@ export class Session {
 
   // ---------- tools ----------
 
+  /** The built-in tools every conversation has (sub-agents and MCP tools come on top while it runs). */
+  private hostTools(skills: boolean): ToolDef[] {
+    return [
+      ...builtinTools(),
+      ...(skills ? [skillTool()] : []),
+      ...memoryTools({ memory: this.deps.memory, personaId: this.personaId, items: () => this.items }),
+      ...trackerTools({ tracker: this.deps.tracker, personaId: this.personaId }),
+      ...triggerTools({ personas: this.deps.personas, personaId: this.personaId }),
+      ...this.conversationTools(),
+      askUserTool(),
+      ...this.diffTools(),
+      ...this.creds.tools(),
+    ];
+  }
+
   private diffTools() {
     return diffTools({ diffs: this.deps.diffs, sessionId: this.id, changed: () => this.deps.broadcast({ type: "changes.updated", sessionId: this.id }) });
   }
@@ -2163,17 +2189,10 @@ export class Session {
 
     const gated = permissionView(tool);
     let perm = policy.evaluate(gated, v.value);
-    // Memory and history reads are allowed unless a rule says otherwise.
-    if (perm.rule.startsWith("default") && MEMORY_READ_TOOLS.has(tool.name)) perm = { mode: "allow", rule: "memory read" };
-    if (perm.rule.startsWith("default") && TRACKER_TOOLS.has(tool.name)) perm = { mode: "allow", rule: "tracker" };
-    if (perm.rule.startsWith("default") && SCHEDULE_TOOLS.has(tool.name)) perm = { mode: "allow", rule: "schedule" };
-    if (perm.rule.startsWith("default") && tool.name === ASK_USER) perm = { mode: "allow", rule: "question" };
-    if (perm.rule.startsWith("default") && tool.name === CLEAR_DIFFS) perm = { mode: "allow", rule: "changes pane" };
-    if (perm.rule.startsWith("default") && tool.name === CONVERSATIONS && !conversationAsks(v.value as Record<string, unknown>, { selfId: this.id, personaId: this.personaId, all: this.deps.conversations?.list(this.personaId) ?? [], personas: this.deps.conversations?.personas() ?? [] })) perm = { mode: "allow", rule: "conversations" };
-    // Connection status and sign-in requests only show the user a card: allowed by default.
-    if (perm.rule.startsWith("default") && CONNECTION_TOOLS.has(tool.name)) perm = { mode: "allow", rule: "connection tool" };
-    // Delegating is allowed by default: every call the sub-agent makes is still checked on its own.
-    if (perm.rule.startsWith("default") && (AGENT_TOOLS.has(tool.name) || tool.name === "ask_parent")) perm = { mode: "allow", rule: "sub-agent" };
+    // Some tools are allowed unless a rule says otherwise; conversations only for calls that wouldn't ask.
+    const byDefault = perm.rule.startsWith("default") ? allowedByDefault(tool.name) : null;
+    if (byDefault && (tool.name !== CONVERSATIONS || !conversationAsks(v.value as Record<string, unknown>, { selfId: this.id, personaId: this.personaId, all: this.deps.conversations?.list(this.personaId) ?? [], personas: this.deps.conversations?.personas() ?? [] })))
+      perm = { mode: "allow", rule: byDefault };
     if (perm.mode === "deny") return finish("denied", { text: `Denied by the persona's permission policy (${perm.rule}).`, isError: true }, { denyReason: perm.rule });
     // A question pauses the turn like an approval, and the card is the answer. Sub-agents get a refusal instead.
     if (tool.name === ASK_USER && !parentId) {
@@ -2344,9 +2363,8 @@ export class Session {
     const cfg = this.deps.personas.get(this.personaId)?.config;
     const defs = this.liveTools.size
       ? [...this.liveTools.values()]
-      : [...builtinTools(), ...(cfg?.skills.length ? [skillTool()] : []), ...memoryTools({ memory: this.deps.memory, personaId: this.personaId, items: () => this.items }), ...trackerTools({ tracker: this.deps.tracker, personaId: this.personaId }), ...triggerTools({ personas: this.deps.personas, personaId: this.personaId }), ...this.conversationTools(), askUserTool(), ...this.diffTools(), ...this.creds.tools()];
-    const byDefault = (n: string) => MEMORY_READ_TOOLS.has(n) || TRACKER_TOOLS.has(n) || SCHEDULE_TOOLS.has(n) || n === ASK_USER || n === CLEAR_DIFFS || n === CONVERSATIONS || CONNECTION_TOOLS.has(n) || AGENT_TOOLS.has(n) || n === "ask_parent";
-    return defs.map((t) => ({ name: t.name, source: t.source, server: t.server, description: t.description, permission: byDefault(t.name) && policy.describe(permissionView(t)) !== "deny" ? "allow" : policy.describe(permissionView(t)) }));
+      : this.hostTools(!!cfg?.skills.length);
+    return defs.map((t) => ({ name: t.name, source: t.source, server: t.server, description: t.description, permission: allowedByDefault(t.name) && policy.describe(permissionView(t)) !== "deny" ? "allow" : policy.describe(permissionView(t)) }));
   }
 
   get isActive() {

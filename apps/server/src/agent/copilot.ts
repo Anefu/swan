@@ -1,11 +1,12 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { CopilotClient, type CopilotSession, type ModelInfo, type PermissionHandler, type SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotSession, ModelInfo, PermissionHandler, SessionEvent } from "@github/copilot-sdk";
 import type { Effort, ProviderModel, QuotaReading, Usage } from "@ph/shared";
 import { contextReport, quotaReading } from "./copilot-events.js";
 import { paths, type ProviderConfig } from "../settings.js";
 import { networkEnv } from "../network.js";
 import { errMsg, log, randomId, sha256Hex } from "../util.js";
+import { loadCopilotSdk } from "./copilot-sdk.js";
 import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ToolUse, type TurnCallbacks, type TurnRequest, type TurnResult } from "./providers.js";
 
 /*
@@ -179,6 +180,7 @@ export class CopilotProvider {
     private name: string,
     private cfg: ProviderConfig,
     private token: () => string | undefined,
+    private npmRegistry?: string, // config.yaml's mirrors.npm, for the first-use download
   ) {}
 
   private get secretName() {
@@ -237,6 +239,10 @@ export class CopilotProvider {
     const home = path.join(paths.copilotRuntime, "home");
     await fs.mkdir(home, { recursive: true, mode: 0o700 });
     await fs.mkdir(path.join(paths.copilotRuntime, "tmp"), { recursive: true, mode: 0o700 });
+    // Loaded (and the first time downloaded) on first use: only Copilot providers need the SDK and its runtime.
+    const { CopilotClient } = await loadCopilotSdk(this.npmRegistry).catch((e) => {
+      throw new ProviderError(errMsg(e));
+    });
     const client = new CopilotClient({
       mode: "empty", // no ambient CLI tools, skills, instructions or host access
       gitHubToken: token,

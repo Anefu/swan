@@ -38,9 +38,12 @@ async function apiToken(): Promise<string> {
 
 const VERSION = process.env.SWAN_VERSION ?? "dev";
 
-// Only when a launcher (the desktop app) started the server with an IPC channel.
+// Only when a launcher started the server with a channel: the desktop app (an Electron utility
+// process, with parentPort) or a Node parent (an IPC channel, in tests and development).
+const parentPort = (process as { parentPort?: { postMessage(m: unknown): void } }).parentPort;
 const tellLauncher = (msg: LauncherMessage) =>
   new Promise<void>((resolve) => {
+    if (parentPort) return resolve(parentPort.postMessage(msg));
     if (!process.send || !process.connected) return resolve();
     process.send(msg, undefined, {}, () => resolve());
   });
