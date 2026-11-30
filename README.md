@@ -249,6 +249,9 @@ awayAfterSeconds: 60     # no Swan window for this long: you're away
   aren't enforced, and nothing stops a command from ignoring the proxy or reading Swan's files: the
   workspace's own network policy is the boundary, and Swan should hold no secrets there beyond the
   model sign-in it needs.
+- **Commands get your login shell's environment.** Swan reads it once (`bash -l`) and again when
+  one of your shell profiles changes, then runs each command with `bash -c`: variables and `PATH`
+  from the profile are there, shell functions and aliases defined in it are not.
 - **Swan's proxy still applies.** Commands get `HTTPS_PROXY` pointing at Swan's proxy, which
   forwards to the `proxy` above. Website approvals, per-site rules, connections and swan-tool work
   as on the Mac, and commands trust Swan's certificate through `SSL_CERT_FILE` and friends.

@@ -15,10 +15,10 @@ function runtime() {
   return new WorkspaceRuntime(settings, { certPem: CA } as CertAuthority);
 }
 
-async function started(id = "s1") {
+async function started(id = "s1", env: Record<string, string> = {}) {
   const rt = runtime();
   await rt.init();
-  await rt.startSession({ sessionId: id, personaId: "p", folders: [{ hostPath: dir, mountPath: dir, mode: "rw" }], skills: [], env: { PERSONA_VAR: "x" }, proxyUrl: rt.proxyUrl(id, "tok"), workdir: dir, cpus: 1, memory: "1g", pidsLimit: 100 });
+  await rt.startSession({ sessionId: id, personaId: "p", folders: [{ hostPath: dir, mountPath: dir, mode: "rw" }], skills: [], env: { PERSONA_VAR: "x", ...env }, proxyUrl: rt.proxyUrl(id, "tok"), workdir: dir, cpus: 1, memory: "1g", pidsLimit: 100 });
   return rt;
 }
 
@@ -82,6 +82,24 @@ describe("commands in the workspace", () => {
     const p = rt.execShell("s1", "sleep 30", { timeoutMs: 60_000, signal: ac.signal });
     setTimeout(() => ac.abort(), 200);
     expect((await p).code).not.toBe(0);
+    await rt.stopSession("s1");
+  });
+
+  it("get the login shell's environment, read again only when a profile file changes", async () => {
+    const home = path.join(dir, "home");
+    await fs.mkdir(home, { recursive: true });
+    const profile = path.join(home, ".bash_profile");
+    const reads = path.join(home, "reads");
+    await fs.writeFile(profile, `echo x >> "${reads}"\nexport FROM_PROFILE=one\nfn() { :; }\n`);
+    const rt = await started("s1", { HOME: home });
+    const run = async () => (await rt.execShell("s1", 'echo "$FROM_PROFILE $SWAN_CALL"; type fn >/dev/null 2>&1 && echo fn', { timeoutMs: 10_000, env: { SWAN_CALL: "c1" } })).stdout;
+    expect(await run()).toBe("one c1\n"); // functions from the profile aren't there
+    expect(await run()).toBe("one c1\n");
+    expect((await fs.readFile(reads, "utf8")).length).toBe(2); // read once
+    await fs.writeFile(profile, `echo x >> "${reads}"\nexport FROM_PROFILE=two\n`);
+    await fs.utimes(profile, new Date(), new Date(Date.now() + 5_000));
+    expect(await run()).toBe("two c1\n");
+    expect((await fs.readFile(reads, "utf8")).length).toBe(4);
     await rt.stopSession("s1");
   });
 
