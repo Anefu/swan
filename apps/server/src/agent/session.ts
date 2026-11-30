@@ -30,7 +30,7 @@ import { CONVERSATIONS, conversationAsks, conversationTools, type ConversationAc
 import { hasTools } from "../sandbox/image.js";
 import { PermissionPolicy, type Evaluation } from "./permissions.js";
 import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
-import { IMAGE_CHARS, isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
+import { isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
 import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ProviderRegistry, type SystemPrompt, type ToolUse, type TurnResult } from "./providers.js";
 import { z } from "zod";
 import { builtinTools, skillTool, zodTool, type ToolContext, type ToolDef, type ToolOutput } from "./tools.js";
