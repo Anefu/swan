@@ -181,6 +181,11 @@ const SCRIPTS: Record<string, Step[]> = {
     { text: "Answered." },
   ],
   "pb-step-mute": [{ text: "I'd rather not say." }],
+  "pb-step-review": [
+    { tool: "bash", args: { command: "echo 'MR !512 merged, pipeline green'" } },
+    { tool: "result", args: { kind: "close", key: "close-512", text: "Close PROJ-1432? MR !512 merged and its pipeline passed." } },
+    { text: "Answered." },
+  ],
   "pb-run-demo": [
     { tool: "run_playbook", args: { name: "e2e-demo", inputs: { who: "Ada" }, wait: true } },
     { text: "The playbook finished." },

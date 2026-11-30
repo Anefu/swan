@@ -1,6 +1,6 @@
 import { fuzzyFilter } from "@ph/shared";
 
-export type PaletteGroup = "Recent" | "Conversations" | "Actions" | "Personas" | "Settings";
+export type PaletteGroup = "Recent" | "Playbooks" | "Conversations" | "Actions" | "Personas" | "Settings";
 
 export interface PaletteItem {
   id: string; // stable, for "recent": "c:<session>", "a:new", "p:<persona>", "s:<persona>:<section>"
@@ -9,7 +9,7 @@ export interface PaletteItem {
   detail?: string; // a conversation's persona and date, a setting's persona
   hint?: string; // its shortcut
   keywords?: string; // more words it is found by
-  icon: "chat" | "action" | "persona" | "settings" | "rewind" | "diff" | "plus";
+  icon: "chat" | "action" | "persona" | "settings" | "rewind" | "diff" | "plus" | "play";
   ts?: string; // a conversation's last change: newest first when nothing is typed
 }
 
@@ -18,8 +18,8 @@ export interface PaletteSection {
   items: (PaletteItem & { at?: number[] })[];
 }
 
-const LIMIT: Record<PaletteItem["group"], number> = { Conversations: 6, Actions: 5, Personas: 4, Settings: 5 };
-const ORDER: PaletteItem["group"][] = ["Conversations", "Actions", "Personas", "Settings"];
+const LIMIT: Record<PaletteItem["group"], number> = { Playbooks: 4, Conversations: 6, Actions: 5, Personas: 4, Settings: 5 };
+const ORDER: PaletteItem["group"][] = ["Playbooks", "Conversations", "Actions", "Personas", "Settings"];
 
 /**
  * The palette's sections for what was typed. Nothing typed: recent picks first, then the actions,

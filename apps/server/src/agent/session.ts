@@ -2768,6 +2768,8 @@ export class Session {
       out = await attempt();
     }
     if (o.hasResult()) {
+      // Stopped once it answered: that is the step done.
+      if (it.agent) it.agent = { ...it.agent, state: "done" };
       finish("done", out.kind === "report" ? out.text : "Answered");
       return { ok: true, turns, itemId: it.id };
     }

@@ -22,8 +22,7 @@ import type {
   SaveResult,
   ServerEvent,
   SessionSummary,
-  SkillSummary,
-} from "@ph/shared";
+  SkillSummary, RunSummary, Suggestion } from "@ph/shared";
 import { api, ApiError, configureApi, probeToken, readToken, uploadAttachment, type ApiHealth, type ConnectionAction } from "./api";
 import { errorMessage, isMissingEndpoint, loadPref, savePref } from "./util";
 import { isEmptyConversation } from "./conversations";
@@ -38,8 +37,8 @@ export type ToastKind = "info" | "success" | "warn" | "error";
  * "overview" is the rail of cards; memory, usage, network and attachments open from it and lead back to it.
  * "settings" is the selected persona's settings; "swan" is Swan's own (providers, connections, sandbox).
  */
-export type DockMode = "overview" | "settings" | "swan" | "memory" | "usage" | "network" | "attachments" | "import" | "tracker" | "triggers" | "changes";
-export const RAIL_MODES: readonly DockMode[] = ["overview", "memory", "usage", "network", "attachments", "tracker", "triggers"];
+export type DockMode = "overview" | "settings" | "swan" | "memory" | "usage" | "network" | "attachments" | "import" | "tracker" | "triggers" | "changes" | "runs";
+export const RAIL_MODES: readonly DockMode[] = ["overview", "memory", "usage", "network", "attachments", "tracker", "triggers", "runs"];
 export const inRail = (mode: DockMode | null): boolean => !!mode && RAIL_MODES.includes(mode);
 /** The rail and the screens it opens share one width, so moving between them never jumps. */
 export const dockWidthKey = (mode: DockMode): DockMode => (inRail(mode) ? "overview" : mode);
@@ -199,6 +198,14 @@ export interface State {
   seen: Record<string, string>;
   /** Bumped to start renaming the conversation on screen (F2, or a row's Rename). */
   renameSeq: { sessionId: string; seq: number } | null;
+  /** Playbook runs by id (live ones, and finished ones once loaded); a run's page replaces the conversation. */
+  runs: Record<string, RunSummary>;
+  runPage: string | null;
+  runStepRev: Record<string, number>;
+  playbooksRev: Record<string, number>;
+  suggestions: Suggestion[];
+  /** The playbook whose inputs form is open (palette, settings). */
+  runDialog: { personaId: string; name: string } | null;
 }
 
 const PREFS_KEY = "swan.ui.v1";
@@ -218,7 +225,7 @@ const DEFAULT_UI: UiPrefs = {
   editor: "text",
   planOpen: true,
   dock: null,
-  widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT },
+  widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT, runs: DOCK_DEFAULT },
 };
 
 /** Saved prefs hold every width, chosen or not; 400 and 440 were earlier defaults, so they move to the new one. */
@@ -278,6 +285,12 @@ function initState(): State {
     ui: loadUi(),
     seen: loadPref<Record<string, string>>(SEEN_KEY, {}),
     renameSeq: null,
+    runs: {},
+    runPage: null,
+    runStepRev: {},
+    playbooksRev: {},
+    suggestions: [],
+    runDialog: null,
   };
 }
 
@@ -338,6 +351,13 @@ type Action =
   | { type: "focus.item"; sessionId: string; itemId: string }
   | { type: "personaMenu.open" }
   | { type: "rev"; which: "usageRev" | "memoryRev" | "trackerRev" | "triggersRev" | "changesRev"; personaId: string }
+  | { type: "runs"; runs: RunSummary[] }
+  | { type: "run.upsert"; run: RunSummary }
+  | { type: "run.page"; id: string | null }
+  | { type: "run.step"; id: string }
+  | { type: "playbooks.rev"; personaId: string }
+  | { type: "suggestions"; suggestions: Suggestion[] }
+  | { type: "run.dialog"; dialog: { personaId: string; name: string } | null }
   | { type: "toast.add"; toast: Toast }
   | { type: "toast.remove"; id: number };
 
@@ -487,6 +507,8 @@ function reducer(state: State, a: Action): State {
         seen: { ...state.seen, [a.session.id]: a.session.updatedAt },
         transcripts,
         conversationError,
+        // Opening a conversation leaves a run's page.
+        runPage: null,
       };
     }
     case "conversation.error": {
@@ -535,9 +557,23 @@ function reducer(state: State, a: Action): State {
     }
     case "select.persona":
       if (a.id === state.selectedPersonaId) return { ...state, settingsNew: false };
-      return { ...state, selectedPersonaId: a.id, settingsNew: false };
+      return { ...state, selectedPersonaId: a.id, settingsNew: false, runPage: state.runPage && state.runs[state.runPage]?.personaId === a.id ? state.runPage : null };
     case "dock":
       return { ...state, ui: { ...state.ui, dock: a.dock } };
+    case "runs":
+      return { ...state, runs: { ...state.runs, ...Object.fromEntries(a.runs.map((r) => [r.id, r])) } };
+    case "run.upsert":
+      return { ...state, runs: { ...state.runs, [a.run.id]: a.run } };
+    case "run.page":
+      return { ...state, runPage: a.id };
+    case "run.step":
+      return { ...state, runStepRev: { ...state.runStepRev, [a.id]: (state.runStepRev[a.id] ?? 0) + 1 } };
+    case "playbooks.rev":
+      return { ...state, playbooksRev: { ...state.playbooksRev, [a.personaId]: (state.playbooksRev[a.personaId] ?? 0) + 1 } };
+    case "suggestions":
+      return { ...state, suggestions: a.suggestions };
+    case "run.dialog":
+      return { ...state, runDialog: a.dialog };
     case "dock.width":
       return { ...state, ui: { ...state.ui, widths: { ...state.ui.widths, [a.mode]: a.width } } };
     case "settings.new":
@@ -661,6 +697,13 @@ export interface Actions {
 
   loadConversation(personaId: string): Promise<void>;
   openConversation(personaId: string, sessionId: string): Promise<void>;
+  /** A run's page in place of the conversation (null goes back). */
+  openRun(id: string | null): void;
+  /** The inputs form for running a playbook (null closes it). */
+  openRunDialog(dialog: { personaId: string; name: string } | null): void;
+  /** Start a run; its page opens. False when it was refused (the toast says why). */
+  startRun(personaId: string, name: string, inputs: Record<string, unknown>): Promise<boolean>;
+  answerSuggestion(id: string, action: string): Promise<void>;
   /** Opens an empty conversation of the persona, starting one only if it has none. */
   newConversation(personaId: string): Promise<void>;
   renameConversation(sessionId: string, title: string): Promise<boolean>;
@@ -851,6 +894,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (skills.status === "fulfilled") dispatch({ type: "skills", skills: skills.value });
       void refreshModels();
       void refreshApprovals();
+      // Servers before playbooks have no runs: nothing to show.
+      void api.runs(true).then((runs) => dispatch({ type: "runs", runs }), () => {});
+      void api.suggestions().then((list) => dispatch({ type: "suggestions", suggestions: list }), () => {});
       if (personas.status === "fulfilled") {
         dispatch({ type: "personas", personas: personas.value });
         dispatch({ type: "loaded" });
@@ -984,6 +1030,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (a.personaId && a.personaId !== s.selectedPersonaId) {
           dispatch({ type: "select.persona", id: a.personaId });
         }
+        // A run's step: its page shows the card.
+        const run = Object.values(s.runs).find((r) => r.sessionId === a.sessionId);
+        if (run) {
+          dispatch({ type: "run.page", id: run.id });
+          return;
+        }
         // It may be waiting in another conversation; focus once that one is on screen.
         const focus = () => dispatch({ type: "focus.approval", sessionId: a.sessionId, toolUseId: a.toolUseId });
         if (a.personaId && s.conversations[a.personaId] !== a.sessionId) void openConversation(a.personaId, a.sessionId).then(focus);
@@ -1001,6 +1053,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       loadConversation,
       openConversation,
+      openRun: (id) => {
+        if (id) {
+          const r = stateRef.current.runs[id];
+          if (r && r.personaId !== stateRef.current.selectedPersonaId) dispatch({ type: "select.persona", id: r.personaId });
+        }
+        dispatch({ type: "run.page", id });
+      },
+      openRunDialog: (dialog) => dispatch({ type: "run.dialog", dialog }),
+      startRun: async (personaId, name, inputs) => {
+        try {
+          const s = stateRef.current;
+          const sid = s.runPage ? undefined : s.conversations[personaId];
+          const r = await api.runPlaybook(personaId, name, inputs, sid);
+          dispatch({ type: "run.upsert", run: r });
+          dispatch({ type: "run.page", id: r.id });
+          return true;
+        } catch (e) {
+          reportError(e, `Could not start ${name}`);
+          return false;
+        }
+      },
+      answerSuggestion: async (id, action) => {
+        try {
+          await api.answerSuggestion(id, action);
+          dispatch({ type: "suggestions", suggestions: stateRef.current.suggestions.filter((x) => x.id !== id) });
+        } catch (e) {
+          reportError(e, "Could not answer the suggestion");
+        }
+      },
       newConversation: async (personaId) => {
         const s = stateRef.current;
         const empty = Object.values(s.sessions).find((x) => isEmptyConversation(x, s.transcripts[x.id]?.items) && x.personaId === personaId);
@@ -1366,6 +1447,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case "changes.updated":
         dispatch({ type: "rev", which: "changesRev", personaId: ev.sessionId });
         break;
+      case "run.updated":
+        dispatch({ type: "run.upsert", run: ev.run });
+        break;
+      case "run.step":
+        dispatch({ type: "run.step", id: ev.runId });
+        break;
+      case "playbooks.updated":
+        dispatch({ type: "playbooks.rev", personaId: ev.personaId });
+        break;
+      case "suggestions.updated":
+        dispatch({ type: "suggestions", suggestions: ev.suggestions });
+        break;
     }
   };
 
@@ -1401,8 +1494,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [state.token, actions, loadAll]);
 
-  // Subscribe to the selected persona's conversation.
-  const currentSessionId = state.selectedPersonaId ? (state.conversations[state.selectedPersonaId] ?? null) : null;
+  // Subscribe to the selected persona's conversation, or to the session of the run on screen.
+  const runSession = state.runPage ? (state.runs[state.runPage]?.sessionId ?? null) : null;
+  const currentSessionId = runSession ?? (state.selectedPersonaId ? (state.conversations[state.selectedPersonaId] ?? null) : null);
   useEffect(() => {
     socketRef.current?.setSubscription(currentSessionId);
   }, [currentSessionId]);

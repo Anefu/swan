@@ -389,7 +389,17 @@ export class PlaybookRun {
     if (note) return note.label;
     if (ending) return ending;
     const ag = s.filter((x) => x.kind === "agent").at(-1);
-    if (ag) return `Agent: ${ag.detail ? oneLine(ag.detail, 100) : ag.label}`;
+    if (ag) {
+      // An answer's own words, when it has some.
+      let said: unknown;
+      try {
+        const v = JSON.parse(ag.detail ?? "") as Record<string, unknown>;
+        said = ["summary", "text", "reason", "kind"].map((k) => v?.[k]).find((x) => typeof x === "string" && x);
+      } catch {
+        said = undefined;
+      }
+      return `Agent: ${oneLine(String(said ?? ag.label), 120)}`;
+    }
     return s.some((x) => x.status === "error") ? "Something failed" : "Nothing new";
   }
 
@@ -722,7 +732,7 @@ export class PlaybookRun {
       await this.files.appendRecord(entry);
     }
     const t = Date.parse(entry.wakeAt);
-    const step = this.addStep("sleep", a.until ? `Until ${new Date(t).toLocaleString()}` : `Sleep ${a.label}`, undefined, "waiting");
+    const step = this.addStep("sleep", a.until ? `Until ${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC` : `Sleep ${a.label}`, undefined, "waiting");
     await this.sleepUntil(t);
     this.endStep(step, "done");
     return this.settle(entry, null);
