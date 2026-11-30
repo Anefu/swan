@@ -34,6 +34,7 @@ export const paths = {
   build: path.join(PH_HOME, "build"),
   audit: path.join(PH_HOME, "audit"),
   copilotRuntime: path.join(PH_HOME, "copilot-runtime"),
+  copilotSdk: path.join(PH_HOME, "copilot-sdk"), // downloaded on first use (agent/copilot-sdk.ts)
   memory: path.join(PH_HOME, "memory"),
   connections: path.join(PH_HOME, "connections"), // per-connection wrapper state and logs
   migrationNote: path.join(PH_HOME, "connections-migration.json"),

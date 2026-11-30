@@ -208,7 +208,10 @@ Swan can use your Copilot subscription through GitHub's official
 3. Pick a Copilot model in the model menu below the message box. Which ones you see depends on your
    plan.
 
-Good to know: usage counts against your Copilot plan. After you stop the agent or restart Swan,
+Good to know: the first time a Copilot provider is used, Swan downloads the Copilot SDK and its
+runtime (~60 MB, from the npm registry or `mirrors.npm`, checked against the versions Swan was built
+with) into `~/.swan/copilot-sdk`; nothing Copilot-related is installed otherwise. Usage counts
+against your Copilot plan. After you stop the agent or restart Swan,
 earlier turns are passed to Copilot as text, so it may lose some detail of past tool calls. Images
 reach Copilot models, PDFs don't.
 
@@ -282,6 +285,7 @@ Everything is in `~/.swan`:
 | `audit/` | Every outbound request the agents made (hosts and decisions, never values), and every model request with its usage |
 | `ca/` | Swan's own certificate authority, trusted only inside the sandbox |
 | `copilot-runtime/` | Copilot's working files |
+| `copilot-sdk/` | The Copilot SDK and runtime, downloaded on first use |
 | `connections/` | Your sign-in tools' working folders |
 | `api-token`, `server.json` | How the app talks to its server |
 

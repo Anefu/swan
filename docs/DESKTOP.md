@@ -49,8 +49,9 @@ swan-server                              # in the foreground; Ctrl-C stops it
 tmux new-session -d -s swan swan-server  # or in the background
 ```
 
-The package holds the same server, Copilot SDK, examples and Containerfile as the app, with its own
-Node (the version in `apps/desktop/node-runtime.json`); nothing else needs installing. Data lives
+The package holds the same server, examples and Containerfile as the app, with its own Node (the
+version in `apps/desktop/node-runtime.json`); nothing else needs installing. The Copilot SDK is
+downloaded on first use of a Copilot provider, as in the app. Data lives
 in `~/.swan` (`PH_HOME` for another folder) and the API listens on 127.0.0.1 only, on the port in
 `config.yaml` (4317 by default). The app connects over SSH: it reads `~/.swan/api-token` and
 reaches the port through a tunnel, so nothing is exposed on the network. A running server keeps
@@ -88,7 +89,8 @@ mirrors:
 - `mirrors`: the sandbox image is built from `baseImage`. If the registry needs a login, run
   `podman login` for it first. Where there are mirrors for those too, `apt` maps a Debian source URL
   to its mirror (`http://deb.debian.org/debian: https://…/debian-remote`), and `pypi` and `npm` set
-  the index and registry for pip, uv and npm, in the build and inside the sandbox. Changing any of
+  the index and registry for pip, uv and npm, in the build and inside the sandbox (`npm` also for
+  Swan's first-use download of the Copilot SDK). Changing any of
   these builds a new image on the next start.
   Images based on Debian fetch from two sources, and each needs its mirror once only mirrors are
   reachable: `http://deb.debian.org/debian` and `http://deb.debian.org/debian-security`. If the
