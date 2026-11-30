@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ServerProcess, rotateLog } from "./server.js";
+import { ServerProcess, nodeLauncher, rotateLog } from "./server.js";
 
 let dir: string;
 beforeEach(async () => {
@@ -39,7 +39,7 @@ if (mode === "ready") {
 }
 `,
   );
-  return new ServerProcess({ node: process.execPath, entry, env: { PATH: process.env.PATH ?? "" }, logFile: path.join(dir, "logs", "server.log"), readyTimeoutMs: 2000 });
+  return new ServerProcess({ launch: nodeLauncher(process.execPath), entry, env: { PATH: process.env.PATH ?? "" }, logFile: path.join(dir, "logs", "server.log"), readyTimeoutMs: 2000 });
 }
 
 describe("ServerProcess", () => {

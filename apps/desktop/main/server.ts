@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createWriteStream, promises as fs } from "node:fs";
 import os from "node:os";
@@ -6,12 +6,46 @@ import path from "node:path";
 import type { LauncherMessage } from "@ph/shared";
 
 export interface ServerOptions {
-  node: string; // the Node binary that runs the server
+  launch: Launcher; // starts the bundled server
   entry: string; // the bundled server
   env: Record<string, string>;
   logFile: string;
   readyTimeoutMs?: number;
 }
+
+/** A started server process, whichever way it was started. */
+export interface ServerChild {
+  pid?: number;
+  stdout: NodeJS.ReadableStream | null;
+  stderr: NodeJS.ReadableStream | null;
+  onMessage(fn: (m: unknown) => void): void;
+  /** Once, when the process has exited (or could not start). */
+  onExit(fn: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+  kill(signal: "SIGTERM" | "SIGKILL"): void;
+}
+export type Launcher = (entry: string, env: Record<string, string>, cwd: string) => ServerChild;
+
+/** Runs the server on a Node binary, with an IPC channel (tests, and SWAN_NODE in development). */
+export const nodeLauncher =
+  (node: string): Launcher =>
+  (entry, env, cwd) => {
+    const child = spawn(node, [entry], { env, cwd, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    return {
+      pid: child.pid,
+      stdout: child.stdout,
+      stderr: child.stderr,
+      onMessage: (fn) => child.on("message", fn),
+      onExit: (fn) => {
+        let done = false;
+        const once = (code: number | null, signal: NodeJS.Signals | null) => {
+          if (!done) (done = true), fn(code, signal);
+        };
+        child.on("exit", once);
+        child.on("error", () => once(null, null));
+      },
+      kill: (signal) => void child.kill(signal),
+    };
+  };
 
 const LOG_ROTATE_BYTES = 10 * 1024 * 1024;
 const TAIL_LINES = 40;
@@ -29,12 +63,13 @@ function isLauncherMessage(m: unknown): m is LauncherMessage {
 }
 
 /**
- * The Swan server as a child process with an IPC channel. It reports ready (or why it cannot
- * start) over the channel, and shuts itself down if the channel closes, so it never outlives the app.
+ * The Swan server as a child process with a message channel. It reports ready (or why it cannot
+ * start) over the channel; the app stops it when it quits.
  */
 export class ServerProcess extends EventEmitter<{ exit: [code: number | null, signal: NodeJS.Signals | null] }> {
-  private child: ChildProcess | null = null;
+  private child: ServerChild | null = null;
   private stopping = false;
+  private exited: (() => void)[] = [];
   private tail: string[] = [];
 
   constructor(private opts: ServerOptions) {
@@ -58,19 +93,22 @@ export class ServerProcess extends EventEmitter<{ exit: [code: number | null, si
     log.write(`\n--- ${new Date().toISOString()} starting Swan server ---\n`);
     this.stopping = false;
     this.tail = [];
-    const child = spawn(this.opts.node, [this.opts.entry], {
-      env: this.opts.env,
-      cwd: os.homedir(),
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    });
+    const child = this.opts.launch(this.opts.entry, this.opts.env, os.homedir());
     this.child = child;
     const capture = (chunk: Buffer) => {
       log.write(chunk);
       this.tail.push(...chunk.toString("utf8").split("\n").filter(Boolean));
       this.tail.splice(0, Math.max(0, this.tail.length - TAIL_LINES));
     };
-    child.stdout?.on("data", capture);
-    child.stderr?.on("data", capture);
+    // The log closes once both streams have drained.
+    let open = 2;
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream) open--;
+      stream?.on("data", capture);
+      stream?.on("end", () => --open === 0 && log.end());
+      stream?.on("error", () => --open === 0 && log.end());
+    }
+    if (!open) log.end();
 
     return new Promise<LauncherMessage>((resolve) => {
       let settled = false;
@@ -86,14 +124,14 @@ export class ServerProcess extends EventEmitter<{ exit: [code: number | null, si
         settle({ type: "fatal", message: `The server did not start within ${timeoutMs / 1000} s.` });
         child.kill("SIGKILL");
       }, timeoutMs);
-      child.on("message", (m) => {
+      child.onMessage((m) => {
         if (isLauncherMessage(m)) settle(m);
       });
-      child.on("error", (e) => settle({ type: "fatal", message: `Could not start the server: ${e.message}` }));
-      child.on("close", () => log.end()); // after stdout and stderr have drained
-      child.on("exit", (code, signal) => {
+      child.onExit((code, signal) => {
         this.child = null;
-        if (!settled) settle({ type: "fatal", message: `The server stopped before it was ready (${signal ?? `exit code ${code}`}).` });
+        this.exited.forEach((f) => f());
+        this.exited = [];
+        if (!settled) settle({ type: "fatal", message: code === null && signal === null ? "Could not start the server." : `The server stopped before it was ready (${signal ?? `exit code ${code}`}).` });
         else if (!this.stopping) this.emit("exit", code, signal);
       });
     });
@@ -104,7 +142,7 @@ export class ServerProcess extends EventEmitter<{ exit: [code: number | null, si
     const child = this.child;
     if (!child) return;
     this.stopping = true;
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const exited = new Promise<void>((resolve) => this.exited.push(resolve));
     child.kill("SIGTERM");
     const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
     await exited;

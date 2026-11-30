@@ -204,8 +204,9 @@ pnpm package    # apps/desktop/release/mac-arm64/Swan.app and Swan-<version>-arm
 pnpm dev        # server with restart + the UI with hot reload, inside the app window
 ```
 
-`pnpm start` and `pnpm package` build everything into `apps/desktop/build/resources`; `pnpm package`
-also downloads the Node runtime pinned in `apps/desktop/node-runtime.json` and checks its SHA-256.
+`pnpm start` and `pnpm package` build everything into `apps/desktop/build/resources`. The Linux
+server package (`pnpm package-server`) also downloads the Node runtime pinned in
+`apps/desktop/node-runtime.json` and checks its SHA-256; the app uses Electron's own Node.
 
 ### Test instances
 
@@ -229,14 +230,13 @@ and quits (CI runs this).
 ## How it works
 
 - **Server.** The app runs `Contents/Resources/server/index.mjs` (turns on Node's compile cache, then
-  loads `swan.mjs`, the server as one minified bundle) on its
-  own Node 22, not Electron's. The Copilot SDK starts its runtime with `process.execPath`, which must
-  be Node; and with its own Node the app can turn off Electron's `RunAsNode` switch. The server
-  gets your login shell's environment (as from a terminal), so Podman, connection wrappers and
-  their CLIs are found.
+  loads `swan.mjs`, the server as one minified bundle) in an Electron utility process, on Electron's
+  own Node: no second Node ships in the app, and Electron's `RunAsNode` switch stays off.
+  `SWAN_NODE=/path/to/node` runs it on that Node instead, in development. The server gets your login
+  shell's environment (as from a terminal), so Podman, connection wrappers and their CLIs are found.
 - **Start.** The server uses the ports in `config.yaml` and takes free ones when those are taken.
-  Over an IPC channel it reports `ready` (or that another Swan holds the data folder, or why it
-  failed). If the app goes away, the server shuts down.
+  Over the utility process's message port it reports `ready` (or that another Swan holds the data
+  folder, or why it failed). When the app quits it stops the server, which stops its containers.
 - **UI.** The app serves the UI from its bundle at `swan://app`, puts the API token and the
   WebSocket address into the page, and passes `/api/` requests to the server. The page gets a
   Content Security Policy, cannot navigate away from Swan (links open in your browser), and is
