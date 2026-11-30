@@ -6,6 +6,7 @@ import { sessionStatusLine, unreadyCredentials } from "../status";
 import { cls, useNow } from "../util";
 import { Composer } from "./Composer";
 import { QuoteReply } from "./QuoteReply";
+import { FindBar, jumpToPrompt } from "./FindBar";
 import { IconArrowRight, IconWarning } from "./icons";
 import {
   AgentLine,
@@ -104,6 +105,37 @@ export function Conversation() {
     if (bottom !== atBottom) setAtBottom(bottom);
     if (pid) scrollMemory.set(pid, { top: el.scrollTop, atBottom: bottom });
   };
+
+  // ⌘F finds in the conversation; ⌥↑ / ⌥↓ jump between the messages you sent.
+  const [finding, setFinding] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        if (finding) {
+          const inp = document.getElementById("find-input") as HTMLInputElement | null;
+          inp?.focus();
+          inp?.select();
+        } else setFinding(true);
+        return;
+      }
+      if (e.altKey && !mod && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        const t = e.target as HTMLElement | null;
+        const editing = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+        if (editing && !(t instanceof HTMLTextAreaElement && t.id === "composer-input" && !t.value)) return;
+        const root = contentRef.current;
+        const sc = scrollRef.current;
+        if (root && sc && jumpToPrompt(root, sc, e.key === "ArrowUp" ? "up" : "down")) {
+          e.preventDefault();
+          stick.current = false;
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [finding]);
+  useEffect(() => setFinding(false), [sid]);
 
   const jumpToLatest = () => {
     const el = scrollRef.current;
@@ -212,6 +244,16 @@ export function Conversation() {
         <div className="drop-overlay" aria-hidden="true">
           <span>Drop files to attach them to your next message</span>
         </div>
+      )}
+      {finding && (
+        <FindBar
+          root={contentRef}
+          scroller={scrollRef}
+          onClose={() => {
+            setFinding(false);
+            document.getElementById("composer-input")?.focus();
+          }}
+        />
       )}
       <QuoteReply
         scrollRef={scrollRef}

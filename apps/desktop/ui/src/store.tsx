@@ -1344,7 +1344,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => savePref(PREFS_KEY, state.ui), [state.ui]);
   useEffect(() => {
     document.documentElement.dataset.textSize = state.ui.textSize;
-  }, [state.ui.textSize]);
+    document.documentElement.dataset.highlight = state.ui.highlight ? "on" : "off";
+  }, [state.ui.textSize, state.ui.highlight]);
   useEffect(() => {
     const t = window.setTimeout(() => savePref(SEEN_KEY, state.seen), 1000);
     return () => window.clearTimeout(t);

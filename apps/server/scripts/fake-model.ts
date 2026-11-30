@@ -161,6 +161,8 @@ const SCRIPTS: Record<string, Step[]> = {
     { text: "Answered the background agent." },
   ],
   "finished]": [{ text: "The background agent is done." }],
+  // Markdown with a code block, for highlighting, copy and find.
+  codeblock: [{ text: "The worker starts 8 processes but the pool size is 5.\n\n```ts\nconst pool = 10; // was 5\nexport function size(): number {\n  return pool * 2;\n}\n```\n\nThe pool size is now 10." }],
   slow: [{ tool: "bash", args: { command: "for i in 1 2 3 4 5 6 7 8 9 10; do echo tick $i; sleep 1; done" } }, { text: "finished counting" }],
   // Two lines of the same commands with other arguments: allowing "cd *" and "ls *" on the first card lets the second run.
   chain: [

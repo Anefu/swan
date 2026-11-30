@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ChangedFile, ChangeLine } from "@ph/shared";
-import { api } from "../api";
+import { api, remoteHost } from "../api";
+import { desktop } from "../desktop";
+import { hostCandidates } from "../editor-path";
 import { diffQuote, type DraftQuote } from "../quote";
 import { useSelectedPersona, useStore } from "../store";
 import { cls } from "../util";
 import { PaneHead } from "./Cards";
-import { IconChevronDown, IconChevronRight, IconPlus, IconX } from "./icons";
+import { IconChevronDown, IconChevronRight, IconExternal, IconPlus, IconX } from "./icons";
 import { useLoad } from "./MemoryUsagePane";
 import { Empty, Spinner } from "./ui";
 
@@ -177,20 +179,27 @@ function CommentBox({ quote, onReply, onRemove }: { quote: DraftQuote; onReply: 
   );
 }
 
-function FileChanges({ file, c }: { file: ChangedFile; c: Commenting }) {
+function FileChanges({ file, c, onOpen }: { file: ChangedFile; c: Commenting; onOpen?: (file: ChangedFile) => void }) {
   const [open, setOpen] = useState(file.additions + file.deletions <= FOLD_OVER || c.comments.some((q) => q.on!.path === file.path));
   return (
     <section className="change-file">
-      <button type="button" className="change-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
-        <span className="change-path" title={file.path}>
-          {file.oldPath && `${file.oldPath} → `}
-          {file.path}
-        </span>
-        {file.status === "added" && <span className="muted small">new</span>}
-        {file.status === "deleted" && <span className="muted small">deleted</span>}
-        <Counts additions={file.additions} deletions={file.deletions} />
-      </button>
+      <div className="change-head-row">
+        <button type="button" className="change-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+          <span className="change-path" title={file.path}>
+            {file.oldPath && `${file.oldPath} → `}
+            {file.path}
+          </span>
+          {file.status === "added" && <span className="muted small">new</span>}
+          {file.status === "deleted" && <span className="muted small">deleted</span>}
+          <Counts additions={file.additions} deletions={file.deletions} />
+        </button>
+        {onOpen && file.status !== "deleted" && !file.binary && (
+          <button type="button" className="icon-btn sm change-open" aria-label={`Open ${file.path} in your editor`} title="Open in your editor" onClick={() => onOpen(file)}>
+            <IconExternal size={13} />
+          </button>
+        )}
+      </div>
       {open && (
         <div className="change-code">
           {file.binary && <p className="small muted change-note">Binary file; nothing to show.</p>}
@@ -218,6 +227,16 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
   const loaded = useLoad(() => (current ? api.diff(id, current.id) : Promise.resolve(undefined)), [id, current?.id]);
   const view = loaded.data?.id === current?.id ? loaded.data : undefined;
   const error = list.error ?? loaded.error;
+
+  // A file opens in the editor chosen in Appearance, on this Mac only (a remote Swan's files are elsewhere).
+  const bridge = desktop();
+  const canOpen = !!bridge && !remoteHost() && !!persona?.folders.length;
+  const openFile = async (f: ChangedFile) => {
+    if (!bridge || !persona) return;
+    const line = f.hunks[0]?.lines.find((l) => l.new !== undefined)?.new;
+    const ok = await bridge.openInEditor(hostCandidates(f.path, view?.cwd, persona.folders), line, state.ui.editor).catch(() => false);
+    if (!ok) actions.toast("info", `Couldn't find ${f.path} in ${persona.name}'s folders on this Mac.`);
+  };
 
   // Comments wait in the draft with quotes from the conversation, and go with the next message.
   const quotes = (persona && state.quotes[persona.id]) ?? [];
@@ -285,7 +304,7 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
         )}
         {view && <p className="small muted change-command">{view.command}</p>}
         {view?.files.map((f) => (
-          <FileChanges key={f.path} file={f} c={commenting} />
+          <FileChanges key={f.path} file={f} c={commenting} onOpen={canOpen ? openFile : undefined} />
         ))}
       </div>
     </div>

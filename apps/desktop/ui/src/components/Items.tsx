@@ -105,6 +105,11 @@ function SentMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "use
               : item.text}
           </div>
         )}
+        {item.text && (
+          <div className="msg-actions" role="toolbar" aria-label="Message actions">
+            <CopyButton text={item.text} label="Copy" />
+          </div>
+        )}
       </div>
       {preview && (
         <ImagePreview
@@ -153,6 +158,11 @@ export const AssistantText = memo(function AssistantText({ item }: { item: Extra
   return (
     <div className="msg-model" id={`item-${item.id}`}>
       <Markdown text={item.text} streaming={item.streaming} />
+      {!item.streaming && item.text.trim() && (
+        <div className="msg-actions" role="toolbar" aria-label="Message actions">
+          <CopyButton text={item.text} label="Copy as Markdown" />
+        </div>
+      )}
     </div>
   );
 });

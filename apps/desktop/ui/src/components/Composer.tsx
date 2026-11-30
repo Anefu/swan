@@ -1,9 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Effort, ModelOption, PersonaSummary, SessionSummary, SlashCommand } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useStore, type DraftAttachment } from "../store";
 import { isWorking, plural } from "../status";
-import { ALL_EFFORTS, cls, EFFORT_LABEL, fmtBytes } from "../util";
+import { ALL_EFFORTS, cls, EFFORT_LABEL, fmtBytes, loadPref, savePref } from "../util";
+import { browse, isLongPaste, pasteLabel, remember, searchHistory, withPastes } from "../composer-text";
 import { composeMessage, type DraftQuote } from "../quote";
 import { IconArrowRight, IconArrowUp, IconFile, IconMessage, IconPaperclip, IconReply, IconStop, IconX } from "./icons";
 import { MOD, Spinner } from "./ui";
@@ -15,6 +16,41 @@ const SWAN_COMMANDS: SlashCommand[] = [
 ];
 
 const commandCache = new Map<string, SlashCommand[]>();
+
+// Earlier prompts, per persona, for ↑ in an empty message box.
+const HISTORY_KEY = "swan.history.v1";
+let history: Record<string, string[]> | null = null;
+function historyOf(personaId: string): string[] {
+  history ??= loadPref<Record<string, string[]>>(HISTORY_KEY, {});
+  return history[personaId] ?? [];
+}
+function rememberPrompt(personaId: string, prompt: string) {
+  const next = remember(historyOf(personaId), prompt);
+  history = { ...history, [personaId]: next };
+  savePref(HISTORY_KEY, history);
+}
+
+// Long pastes waiting to be sent, per persona; kept while the composer is away (another persona).
+type Paste = { id: string; text: string };
+const pastesByPersona = new Map<string, Paste[]>();
+
+export const SHORTCUTS: Array<[string, string]> = [
+  ["Enter", "Send"],
+  ["Shift Enter", "New line"],
+  ["Tab", "While it works: send after this turn"],
+  ["↑", "Earlier prompts (in an empty box)"],
+  ["Ctrl R", "Search earlier prompts"],
+  ["/", "Commands and skills"],
+  [`${MOD} F`, "Find in the conversation"],
+  ["⌥ ↑  ⌥ ↓", "Previous or next prompt"],
+  [`${MOD} .`, "Stop"],
+  [`${MOD} N`, "New conversation"],
+  [`${MOD} K`, "Switch persona"],
+  [`${MOD} \\`, "Conversation list"],
+  [`${MOD} ,`, "Swan settings"],
+  ["F2", "Rename the conversation"],
+  ["?", "These shortcuts (in an empty box)"],
+];
 
 /** Grows the message box with its text, up to its CSS max-height; past that it scrolls. */
 function fitHeight(ta: HTMLTextAreaElement | null) {
@@ -71,6 +107,19 @@ export function Composer({
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const [historyAt, setHistoryAt] = useState<number | null>(null);
+  const [historySearch, setHistorySearch] = useState<string | null>(null);
+  const [showKeys, setShowKeys] = useState(false);
+  const [pastes, setPastesState] = useState<Paste[]>(() => pastesByPersona.get(persona.id) ?? []);
+  const setPastes = (p: Paste[]) => {
+    pastesByPersona.set(persona.id, p);
+    setPastesState(p);
+  };
+  useEffect(() => {
+    setPastesState(pastesByPersona.get(persona.id) ?? []);
+    setHistoryAt(null);
+    setHistorySearch(null);
+  }, [persona.id]);
   const commands = useCommands(persona);
   const working = isWorking(session);
   const items = sessionId ? state.transcripts[sessionId]?.items : undefined;
@@ -115,7 +164,7 @@ export function Composer({
   const setQuotes = (q: DraftQuote[]) => actions.setQuotes(persona.id, q);
   // A comment on a diff with nothing written isn't sent, so on its own it is no message.
   const sendable = quotes.filter((q) => !q.on || q.reply.trim());
-  const canSend = (!!text.trim() || ready.length > 0 || sendable.length > 0) && !uploading && !failed && !sending;
+  const canSend = (!!text.trim() || ready.length > 0 || sendable.length > 0 || pastes.length > 0) && !uploading && !failed && !sending;
 
   // A quote added from the conversation gets the cursor in its reply box. A comment on a diff is
   // written in the Changes pane, so it keeps the cursor there.
@@ -128,8 +177,10 @@ export function Composer({
   }, [quotes.length]);
   const blockReason = uploading ? "Waiting for uploads to finish" : failed ? "Remove the attachments that failed first" : null;
 
-  const submit = async (raw: string, mode: "steer" | "next" = "steer") => {
+  const submit = async (typed: string, mode: "steer" | "next" = "steer") => {
     const sentQuotes = quotes;
+    const sentPastes = pastes;
+    const raw = withPastes(typed, sentPastes.map((p) => p.text));
     const value = sentQuotes.length ? composeMessage(sentQuotes, raw) : raw.trim();
     if (sending || (!value && ready.length === 0)) return;
     if (blockReason) {
@@ -154,7 +205,10 @@ export function Composer({
     );
     setSending(false);
     if (ok) {
+      if (typed.trim() && !typed.startsWith("/")) rememberPrompt(persona.id, typed);
+      setHistoryAt(null);
       setText("");
+      if (sentPastes.length) setPastes([]);
       if (sentQuotes.length) setQuotes([]);
       actions.clearAttachments(
         persona.id,
@@ -167,7 +221,14 @@ export function Composer({
   const fileRef = useRef<HTMLInputElement>(null);
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(e.clipboardData.files);
-    if (files.length === 0) return;
+    if (files.length === 0) {
+      const pasted = e.clipboardData.getData("text/plain");
+      if (pasted && isLongPaste(pasted)) {
+        e.preventDefault();
+        setPastes([...pastes, { id: crypto.randomUUID(), text: pasted }]);
+      }
+      return;
+    }
     // Screenshots arrive as files only; keep normal text paste when text is present too.
     if (!e.clipboardData.types.includes("text/plain")) e.preventDefault();
     actions.addAttachments(persona.id, files);
@@ -185,6 +246,39 @@ export function Composer({
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const question = e.key === "?" || (e.key === "/" && e.shiftKey);
+    if (showKeys && !question) setShowKeys(false);
+    const ta = e.currentTarget;
+    const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !e.nativeEvent.isComposing;
+    if (question && plainKey && !text && !quotes.length) {
+      e.preventDefault();
+      setShowKeys(!showKeys);
+      return;
+    }
+    if (e.key === "r" && e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      setHistorySearch(historySearch === null ? "" : null);
+      return;
+    }
+    if (!menuOpen && plainKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      // ↑ in an empty box, or while browsing at the first line; ↓ while browsing at the last line.
+      const atStart = !text.slice(0, ta.selectionStart).includes("\n"); // on the first line
+      const atEnd = !text.slice(ta.selectionEnd).includes("\n"); // on the last line
+      const browsing = historyAt !== null;
+      if ((e.key === "ArrowUp" && (!text || (browsing && atStart))) || (e.key === "ArrowDown" && browsing && atEnd)) {
+        const step = browse(historyOf(persona.id), historyAt, e.key === "ArrowUp" ? "up" : "down");
+        if (step) {
+          e.preventDefault();
+          setHistoryAt(step.at);
+          setText(step.text);
+          window.setTimeout(() => {
+            const end = e.key === "ArrowUp" ? 0 : step.text.length;
+            taRef.current?.setSelectionRange(end, end);
+          }, 0);
+          return;
+        }
+      }
+    }
     if (menuOpen) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -243,6 +337,19 @@ export function Composer({
           })}
         </div>
       )}
+      {showKeys && <ShortcutHelp onClose={() => setShowKeys(false)} />}
+      {historySearch !== null && (
+        <HistorySearch
+          list={historyOf(persona.id)}
+          query={historySearch}
+          onQuery={setHistorySearch}
+          onPick={(p) => {
+            setHistorySearch(null);
+            if (p !== null) setText(p);
+            taRef.current?.focus();
+          }}
+        />
+      )}
       <div className={cls("composer", text.startsWith("/") && "is-command")}>
         {quotes.length > 0 && (
           <div className="quote-cards" ref={quotesRef} aria-label="Quoted passages">
@@ -262,8 +369,28 @@ export function Composer({
             ))}
           </div>
         )}
-        {atts.length > 0 && (
+        {(atts.length > 0 || pastes.length > 0) && (
           <ul className="att-chips" aria-label="Attachments">
+            {pastes.map((p) => (
+              <li key={p.id} className="att-chip paste-chip" title={p.text.slice(0, 400)}>
+                <button
+                  type="button"
+                  className="paste-open"
+                  aria-label={`Pasted text, ${pasteLabel(p.text)}. Put it in the message box`}
+                  onClick={() => {
+                    setPastes(pastes.filter((x) => x.id !== p.id));
+                    setText(text ? `${text}\n${p.text}` : p.text);
+                    taRef.current?.focus();
+                  }}
+                >
+                  <span>Pasted text</span>
+                  <span className="small muted">{pasteLabel(p.text)}</span>
+                </button>
+                <button type="button" className="icon-btn sm" aria-label="Remove pasted text" onClick={() => setPastes(pastes.filter((x) => x.id !== p.id))}>
+                  <IconX size={12} />
+                </button>
+              </li>
+            ))}
             {atts.map((a) => (
               <AttachmentChip key={a.key} a={a} onRemove={() => actions.removeAttachment(persona.id, a.key)} />
             ))}
@@ -301,8 +428,12 @@ export function Composer({
             rows={1}
             value={text}
             placeholder={quotes.length ? `Anything else for ${persona.name}? (optional)` : asked ? `Answer ${persona.name}'s question…` : `Message ${persona.name}`}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (historyAt !== null) setHistoryAt(null);
+            }}
             onKeyDown={onKeyDown}
+            onBlur={() => setShowKeys(false)}
             onPaste={onPaste}
             role="combobox"
             aria-expanded={menuOpen}
@@ -323,6 +454,7 @@ export function Composer({
       </div>
       <div className="composer-pickers">
         <DecisionsShortcut className="compact" />
+        {!text && !working && <span className="small muted keys-hint">? for shortcuts</span>}
         <span className="grow" />
         <ModelSelectors persona={persona} />
         <ContextRing session={session} />
@@ -587,5 +719,87 @@ export function DecisionsShortcut({ className }: { className?: string }) {
       {plural(approvals.length, "decision")} · Review
       <IconArrowRight size={14} />
     </button>
+  );
+}
+
+/** "?" in an empty message box: every keyboard shortcut, in a small panel above the box. */
+function ShortcutHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="popover shortcut-help" role="dialog" aria-label="Keyboard shortcuts">
+      <div className="row gap">
+        <span className="strong grow">Keyboard shortcuts</span>
+        <button type="button" className="icon-btn sm" aria-label="Close shortcuts" onMouseDown={(e) => e.preventDefault()} onClick={onClose}>
+          <IconX size={13} />
+        </button>
+      </div>
+      <dl className="shortcut-list">
+        {SHORTCUTS.map(([k, what]) => (
+          <Fragment key={k}>
+            <dt>
+              <kbd className="kbd">{k}</kbd>
+            </dt>
+            <dd>{what}</dd>
+          </Fragment>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/** Ctrl+R: search earlier prompts; Enter puts the chosen one in the box. */
+function HistorySearch({ list, query, onQuery, onPick }: { list: string[]; query: string; onQuery: (q: string) => void; onPick: (p: string | null) => void }) {
+  const [active, setActive] = useState(0);
+  const found = searchHistory(list, query);
+  const id = useId();
+  useEffect(() => setActive(0), [query]);
+  return (
+    <div className="popover command-menu history-search">
+      <label className="history-field">
+        <span className="small muted">Earlier prompts</span>
+        <input
+          autoFocus
+          className="mono"
+          value={query}
+          role="combobox"
+          aria-label="Search earlier prompts"
+          aria-expanded={found.length > 0}
+          aria-controls={id}
+          aria-activedescendant={found.length ? `${id}-${active}` : undefined}
+          onChange={(e) => onQuery(e.target.value)}
+          onBlur={() => onPick(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" || (e.key === "r" && e.ctrlKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+              onPick(null);
+            } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              if (found.length) setActive((active + (e.key === "ArrowDown" ? 1 : -1) + found.length) % found.length);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              onPick(found[active] ?? null);
+            }
+          }}
+        />
+      </label>
+      <div role="listbox" id={id} aria-label="Earlier prompts">
+        {found.length === 0 && <p className="small muted history-none">{list.length ? "No earlier prompt matches." : "No earlier prompts yet."}</p>}
+        {found.map((p, i) => (
+          <div
+            key={p}
+            id={`${id}-${i}`}
+            role="option"
+            aria-selected={i === active}
+            className={cls("command-opt", i === active && "is-active")}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onPick(p);
+            }}
+          >
+            <span className="history-text">{p}</span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
