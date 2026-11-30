@@ -4471,3 +4471,9 @@ html[data-highlight="off"] .md .tok {
 .rcard-head.static {
   cursor: default;
 }
+.outside-change p {
+  margin: 0 0 8px;
+}
+.outside-change .row {
+  margin-top: 8px;
+}

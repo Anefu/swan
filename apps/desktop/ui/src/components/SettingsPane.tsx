@@ -10,7 +10,7 @@ import { toYaml } from "../yaml";
 import { focusPaneHead, PaneHead } from "./Cards";
 import { IconChevronRight, IconMore, IconPlus, IconTrash, IconX } from "./icons";
 import { TriggersEditor } from "./TriggersEditor";
-import { PlaybooksSection, usePlaybookSummary } from "./Playbooks";
+import { OutsideChange, PlaybooksSection, usePlaybookSummary } from "./Playbooks";
 import { Empty, Fold, Spinner } from "./ui";
 
 /** Section titles, for the head of a section opened from the list. One noun per concept, as on the cards. */
@@ -754,6 +754,7 @@ function PersonaSettings({
             )}
             {!isNew && persona && action === "export" && <ExportPersona persona={persona} onClose={() => onAction(null)} />}
             {!isNew && persona && action === "delete" && <DeletePersona persona={persona} onClose={() => onAction(null)} />}
+            {!isNew && persona && <OutsideChange personaId={persona.id} />}
             <SettingsGroup>
               <SettingsCard
                 id="name"

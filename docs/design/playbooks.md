@@ -1,7 +1,7 @@
 # Design: playbooks
 
-Status: being built on the `playbooks` branch (stages below). What changed while building is under
-"Decisions while building" at the end.
+Status: built on the `playbooks` branch (all seven stages below). What changed while building is
+under "Decisions while building" at the end.
 
 Agents forget steps. Asked to "deploy the new snapshot and keep an eye on it", an agent may skip the CI
 check, deploy the wrong version or stop watching after a minute. Schedules and watchers don't help:
@@ -368,3 +368,18 @@ Recorded as each stage was built; these override the text above where they diffe
     page (the turn's transcript), not in the conversation list. Its status follows the turn, Stop
     interrupts it, and its end notifies like a run's. A turn that was going when Swan stopped is
     marked failed on the next start, as a conversation's would be.
+17. **The workspace-mode write gap (stage 7).** Closed as decided, by accepting changes only through
+    Swan: playbooks since stage 1 in every mode (approved hashes, a diff to approve, a hash check
+    before each run and resume, pinned versions checked against their hash); persona files in
+    workspace mode (`personas/.approved/` keeps the hash and a copy of what Swan wrote or the user
+    accepted; a file changed otherwise keeps its approved settings until Accept, with a diff, or
+    Discard). With Podman an edit on disk is the user's own and still applies at once. The first
+    start of this version trusts the persona files as they are. Swan reads its approval records
+    once at start, so editing them while it runs does nothing. What stays open, by the nature of
+    one user: a command can read the API token and call the API, or forge the records and restart
+    Swan. Running commands as a separate user is the full fix, if that threat matters.
+18. **Where persona playbooks live**: `PH_HOME/personas/<id>/playbooks/<name>.ts` (the persona's
+    folder; the persona watcher ignores subfolders). Repo playbooks are `.swan/playbooks/*.ts` in
+    any of the persona's folders; the persona's own wins a name clash. Files ending `.test.ts` or
+    `.d.ts` aren't playbooks. `examples/playbooks/playbook.d.ts` declares the globals for editors.
+19. **⌘K** lists every approved playbook as "Run <name>…" (the inputs form, then the run's page).

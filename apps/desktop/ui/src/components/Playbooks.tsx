@@ -237,6 +237,53 @@ export function PlaybooksSection({ personaId }: { personaId: string }) {
   );
 }
 
+/**
+ * Workspace mode: the persona's file changed outside Swan. Its last approved settings stay in use
+ * until you accept the change: an agent's command could have written it.
+ */
+export function OutsideChange({ personaId }: { personaId: string }) {
+  const { state, actions } = useStore();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const flagged = state.personas.find((p) => p.id === personaId)?.changedOutside;
+  const { data } = useLoad(() => (flagged ? api.personaOutsideChange(personaId) : Promise.resolve(null)), [personaId, flagged]);
+  if (!flagged) return null;
+  const settle = async (action: "accept" | "discard") => {
+    setBusy(true);
+    try {
+      await api.settlePersonaChange(personaId, action, data?.hash);
+      actions.toast("success", action === "accept" ? "Accepted: the persona uses the changed file now." : "Discarded: the file is back to the approved version.", "Persona file");
+    } catch (e) {
+      actions.reportError(e, "Could not settle the change");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="line-banner warn outside-change" role="status">
+      <div className="grow">
+        <p>This persona's file changed outside Swan. Its last approved settings stay in use until you review the change.</p>
+        {open && data && <DiffView oldText={data.approved} newText={data.changed} />}
+        <div className="row gap">
+          <button type="button" className="btn sm" onClick={() => setOpen(!open)} aria-expanded={open}>
+            {open ? "Hide the change" : "Review"}
+          </button>
+          {open && (
+            <>
+              <button type="button" className="btn sm primary" disabled={busy || !data} onClick={() => void settle("accept")}>
+                Accept
+              </button>
+              <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void settle("discard")}>
+                Discard
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** The Automation group's summary for Playbooks. */
 export function usePlaybookSummary(personaId: string): string {
   const { state } = useStore();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { promises as fs, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,7 +6,7 @@ import chokidar from "chokidar";
 import YAML from "yaml";
 import { z } from "zod";
 import { TRACK_STATUSES } from "./tracker.js";
-import type { Effort, FolderMount, McpServerSummary, PersonaConfigView, PersonaSummary, SaveResult } from "@ph/shared";
+import type { Effort, FolderMount, McpServerSummary, PersonaConfigView, PersonaOutsideChange, PersonaSummary, SaveResult } from "@ph/shared";
 import { PersonaConnectionsSchema, credentialRefs } from "./connections/config.js";
 import type { ConnectionManager } from "./connections/manager.js";
 import { patternError } from "./connections/rules.js";
@@ -163,6 +164,7 @@ export interface Persona {
   config: PersonaConfig | null; // null when YAML/schema invalid
   folders: FolderMount[];
   errors: string[];
+  outside?: string; // workspace mode: the file's text when it changed outside Swan (yaml is the approved one)
 }
 
 const FORBIDDEN_HOST_DIRS = ["/", "/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private", "/var", "/Applications", "/Volumes", "/Users"];
@@ -225,8 +227,57 @@ function resolveFolders(cfg: PersonaConfig, errors: string[]): FolderMount[] {
 
 type Events = { changed: [] };
 
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/**
+ * Persona files Swan wrote or the user approved, by hash, with a copy of each approved text. In
+ * workspace mode commands run as Swan's user and could edit a persona's file to widen its own
+ * rules, so a change that didn't come through Swan waits for the user (decision 6 in
+ * docs/design/playbooks.md). With Podman nothing in the sandbox can reach the files, and an edit
+ * on disk is the user's own, applied at once as before.
+ */
+class ApprovedPersonas {
+  private hashes: Record<string, string> | null = null;
+  private dir = () => path.join(paths.personas, ".approved");
+  private file = () => path.join(this.dir(), "hashes.json");
+
+  async load(): Promise<Record<string, string>> {
+    // Read once: a record changed on disk while Swan runs isn't taken.
+    if (this.hashes) return this.hashes;
+    try {
+      this.hashes = JSON.parse(await fs.readFile(this.file(), "utf8")) as Record<string, string>;
+    } catch {
+      this.hashes = {};
+    }
+    return this.hashes;
+  }
+
+  async approve(id: string, yaml: string) {
+    const h = await this.load();
+    h[id] = sha(yaml);
+    await fs.mkdir(this.dir(), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(path.join(this.dir(), `${id}.yaml`), yaml, 0o600);
+    await writeFileAtomic(this.file(), JSON.stringify(h, null, 1), 0o600);
+  }
+
+  async copy(id: string): Promise<string | null> {
+    const h = (await this.load())[id];
+    const text = await fs.readFile(path.join(this.dir(), `${id}.yaml`), "utf8").catch(() => null);
+    return text !== null && sha(text) === h ? text : null;
+  }
+
+  async forget(id: string) {
+    const h = await this.load();
+    delete h[id];
+    await fs.rm(path.join(this.dir(), `${id}.yaml`), { force: true });
+    await fs.mkdir(this.dir(), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(this.file(), JSON.stringify(h, null, 1), 0o600);
+  }
+}
+
 export class PersonaStore extends TypedEmitter<Events> {
   private personas = new Map<string, Persona>();
+  private approved = new ApprovedPersonas();
 
   constructor(
     private settings: Settings,
@@ -333,6 +384,7 @@ export class PersonaStore extends TypedEmitter<Events> {
 
   async load(): Promise<void> {
     const next = new Map<string, Persona>();
+    const hashes = await this.approved.load();
     for (const f of await fs.readdir(paths.personas)) {
       if (!f.endsWith(".yaml") && !f.endsWith(".yml")) continue;
       const id = f.replace(/\.ya?ml$/, "");
@@ -340,16 +392,59 @@ export class PersonaStore extends TypedEmitter<Events> {
         log.warn("personas", `skipping ${f}: file name must be a lowercase id`);
         continue;
       }
-      const yaml = await fs.readFile(path.join(paths.personas, f), "utf8");
-      next.set(id, { ...this.parse(id, yaml), file: path.join(paths.personas, f) });
+      const file = path.join(paths.personas, f);
+      const yaml = await fs.readFile(file, "utf8");
+      if (this.guarded()) {
+        if (!hashes[id]) await this.approved.approve(id, yaml); // first seen: as it is (the files when this version first starts)
+        else if (hashes[id] !== sha(yaml)) {
+          const kept = await this.approved.copy(id);
+          if (kept !== null) {
+            if (!this.personas.get(id)?.outside) log.warn("personas", `${id}: the file changed outside Swan; its approved settings stay until you accept the change`);
+            next.set(id, { ...this.parse(id, kept), file, outside: yaml });
+            continue;
+          }
+          log.warn("personas", `${id}: no approved copy to keep; using the file as it is`);
+          await this.approved.approve(id, yaml);
+        }
+      }
+      next.set(id, { ...this.parse(id, yaml), file });
     }
     this.personas = next;
     this.emit("changed");
   }
 
+  /** Changes to persona files are accepted only through Swan when commands run as Swan's user. */
+  private guarded() {
+    return this.settings.runtime?.type === "workspace";
+  }
+
+  /** The change waiting for review, for its diff. */
+  outsideChange(id: string): PersonaOutsideChange | null {
+    const p = this.personas.get(id);
+    return p?.outside === undefined ? null : { approved: p.yaml, changed: p.outside, hash: sha(p.outside) };
+  }
+
+  /** Accept the reviewed change (by its hash), or put the approved text back in the file. */
+  async settleOutsideChange(id: string, action: "accept" | "discard", hash?: string) {
+    const p = this.personas.get(id);
+    if (p?.outside === undefined) throw new Error("This persona has no change waiting.");
+    const now = await fs.readFile(p.file, "utf8");
+    if (action === "accept") {
+      if (sha(now) !== hash) throw new Error("The file changed again since you reviewed it: look at it once more.");
+      const parsed = this.parse(id, now);
+      if (!parsed.config) throw new Error(`It can't be used: ${parsed.errors.join("; ")}`);
+      await this.approved.approve(id, now);
+      this.personas.set(id, { ...parsed, file: p.file });
+    } else {
+      await writeFileAtomic(p.file, p.yaml, 0o600);
+      this.personas.set(id, { ...p, outside: undefined });
+    }
+    this.emit("changed");
+  }
+
   /** Re-validate without re-reading (e.g. after skills or secrets changed). */
   revalidate(): void {
-    for (const [id, p] of this.personas) this.personas.set(id, { ...this.parse(id, p.yaml), file: p.file });
+    for (const [id, p] of this.personas) this.personas.set(id, { ...this.parse(id, p.yaml), file: p.file, ...(p.outside !== undefined ? { outside: p.outside } : {}) });
     this.emit("changed");
   }
 
@@ -373,6 +468,9 @@ export class PersonaStore extends TypedEmitter<Events> {
     const p = this.parse(id, yaml);
     if (!p.config) throw new Error(p.errors.join("; "));
     const file = existing?.file ?? path.join(paths.personas, `${id}.yaml`);
+    if (existing?.outside !== undefined) throw new Error("This persona's file changed outside Swan: accept or discard that change first (Settings).");
+    // Written through Swan: approved. Recorded before the file changes, so the watcher sees an approved text.
+    if (this.guarded()) await this.approved.approve(id, yaml);
     await writeFileAtomic(file, yaml, 0o600);
     this.personas.set(id, { ...p, file });
     this.emit("changed");
@@ -522,6 +620,7 @@ export class PersonaStore extends TypedEmitter<Events> {
     const p = this.personas.get(id);
     if (!p) throw new Error("not found");
     await fs.rm(p.file);
+    await this.approved.forget(id);
     this.personas.delete(id);
     this.emit("changed");
   }
@@ -563,6 +662,7 @@ export class PersonaStore extends TypedEmitter<Events> {
       networkInternal: cfg?.network.internal ?? [],
       networkOtherCredentials: cfg?.network.otherCredentials ?? [],
       errors: p.errors,
+      ...(p.outside !== undefined ? { changedOutside: true } : {}),
     };
   }
 }

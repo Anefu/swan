@@ -36,6 +36,16 @@ export interface PersonaSummary {
   networkInternal: string[]; // also reachable, and may resolve to private (company) addresses
   networkOtherCredentials: string[]; // credential hosts that may also get credentials not from Swan
   errors: string[]; // validation problems; a persona with errors cannot start sessions
+  // Workspace mode: the file changed outside Swan; it keeps its last approved settings until the
+  // user accepts the change (GET/POST /api/personas/:id/outside-change).
+  changedOutside?: boolean;
+}
+
+/** A persona file changed outside Swan: the settings in use, and the file now. */
+export interface PersonaOutsideChange {
+  approved: string; // YAML
+  changed: string;
+  hash: string; // of `changed`, sent back to accept exactly what was reviewed
 }
 
 export interface PersonaSource {

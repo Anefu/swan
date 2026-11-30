@@ -141,6 +141,7 @@ to use one of the persona's skills.
   their status (in progress, waiting, done, dropped). Open it from the Overview; you can add items
   and change their status too.
 - **Schedules and watchers**: turns that start without you. See below.
+- **Playbooks**: procedures Swan runs step by step, the same way every time. See below.
 
 ### Schedules and watchers
 
@@ -150,7 +151,8 @@ starting points), or in its YAML. A watcher checks an API every so often from th
 so its requests use the persona's allowed hosts and credentials like the agent's own; it remembers
 what it has seen (the first check only records), and starts one turn for everything new.
 
-A run keeps its own conversation unless the agent passes the result on. Sending to another
+Each triggered turn is a run with a page of its own on the **Runs** pane (not in the conversation
+list); it keeps to itself unless the agent passes the result on. Sending to another
 conversation starts a turn there, once it is free. That agent is told the message came from the
 tool, not from you; the turn runs under the same unattended rules, can reply or pass it on (up to 3 sends in one chain), counts toward
 `maxTurnsPerDay`, and clears anything you had allowed there "for this conversation". To route results, say so in
@@ -195,6 +197,57 @@ by less than two hours.
 
 A complete persona, `config.yaml` and `secrets.yaml` using every setting:
 [examples/reference/](examples/reference/).
+
+### Playbooks
+
+Agents can skip steps. A playbook is a small TypeScript program Swan runs for a persona: the order of
+the work (sequence, conditions, loops) is code, and the parts that need judgement are agent steps
+with a fixed input and a typed answer. Runs can last minutes or weeks, survive restarts and stopped
+workspaces, and stop at their limits whatever the code says.
+
+```ts
+export const meta = {
+  name: "ticket-shepherd",
+  inputs: { ticket: "string" },
+  state: { seen: "string = ''", suggested: "string[] = []" },
+  limits: { time: "60d", usdPerWeek: 5 },
+};
+
+for (;;) {
+  const t = await run`jira issue view ${inputs.ticket} --raw`.json();  // every ${} is shell-quoted
+  if (t.fields.status.statusCategory.key === "done") break;
+  if (hash(t.fields.updated) !== state.seen) {
+    const a = await agent({ prompt: "What would move this ticket forward?", sees: { t }, output: { kind: "close|fix|nothing", key: "string", text: "string" } });
+    if (a.kind !== "nothing" && !state.suggested.includes(a.key)) {
+      await suggest({ title: a.text, kind: a.kind, key: a.key, actions: ["accept", "dismiss"] });
+      state.suggested.push(a.key);
+    }
+    state.seen = hash(t.fields.updated);
+  }
+  await checkpoint();
+  await sleep("4h");
+}
+```
+
+- **Where they live**: in a persona's Settings under **Automation › Playbooks** (saved in
+  `~/.swan/personas/<id>/playbooks/`), or in a project repo, `.swan/playbooks/*.ts` in any of the
+  persona's folders. A version only runs once it is saved or approved in Swan: a file changed
+  outside Swan, or a new version from a repo, shows its diff and waits for **Approve**.
+- **Starting one**: **Run…** in Settings or the Runs pane, "Run <name>…" in ⌘K (a form for its
+  inputs), an agent's `run_playbook` tool (rules match its name: `run_playbook(deploy-*)`), or
+  `meta.on`, which takes the schedule and watcher shapes above with `inputs` instead of a prompt.
+- **Same guardrails as an agent**: commands and agent steps run in the persona's sandbox with its
+  proxy, credentials and rules. `.approval("never")` pre-approves a command (deny rules still
+  hold), `"always"` waits for you, `"when-present"` asks if you're at Swan and otherwise follows
+  `meta.whenAway` (`deny` by default).
+- **What you see**: the Runs card and pane, a page per run (its steps, one row per check-in for long
+  runs, its state, which you can edit, Pause, Resume and Stop), a Suggestions card for what runs
+  suggest (answers go back to the run, which decides in code), and notifications.
+- **Testing**: `swan playbook test deploy-snapshot.ts` runs one against fakes for its commands and
+  agent steps, with virtual time (`pnpm swan playbook test …` in this repository). Two examples
+  with tests: [examples/playbooks/](examples/playbooks/).
+
+The language, the runtime and the decisions behind them: [docs/design/playbooks.md](docs/design/playbooks.md).
 
 ## Models
 
@@ -259,7 +312,9 @@ awayAfterSeconds: 60     # no Swan window for this long: you're away
   their real paths and each conversation's own files under `~/.swan/agents/<id>`. Read-only folders
   aren't enforced, and nothing stops a command from ignoring the proxy or reading Swan's files: the
   workspace's own network policy is the boundary, and Swan should hold no secrets there beyond the
-  model sign-in it needs.
+  model sign-in it needs. Because commands could also edit Swan's files, a persona file changed
+  outside Swan keeps its approved settings until you accept the change in Settings (with a diff),
+  and playbooks run only in versions you saved or approved.
 - **Commands get your login shell's environment.** Swan reads it once (`bash -l`) and again when
   one of your shell profiles changes, then runs each command with `bash -c`: variables and `PATH`
   from the profile are there, shell functions and aliases defined in it are not.
@@ -286,6 +341,8 @@ Everything is in `~/.swan`:
 | `config.yaml` | Model providers, credentials (`connections`), proxy and mirrors, ports. Restart Swan after editing, except `connections`, which apply at once |
 | `secrets.yaml`, `secrets.env` | Keys and credential values (readable only by you) |
 | `personas/<id>.yaml` | Personas (also editable in Settings) |
+| `personas/<id>/playbooks/` | A persona's playbooks |
+| `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash, the suggestion inbox |
 | `skills/` | Skills |
 | `sessions/` | Conversations |
 | `memory/` | Each persona's memory |

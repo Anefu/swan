@@ -45,7 +45,7 @@ import type {
   RuntimeStatus,
   SessionSummary,
   SkillSummary,
-  ToolSummary, PlaybookSource, PlaybookSummary, RunDetail, RunSummary, Suggestion } from "@ph/shared";
+  ToolSummary, PersonaOutsideChange, PlaybookSource, PlaybookSummary, RunDetail, RunSummary, Suggestion } from "@ph/shared";
 
 // Matches the un-substituted placeholder without spelling it out, so a server that
 // rewrites the placeholder in served files can never rewrite this check.
@@ -176,6 +176,8 @@ export const api = {
   secretsStatus: () => request<{ error: string | null }>("GET", "/api/secrets/status"),
   createPersona: (id: string, yaml: string) => request<PersonaSummary>("POST", "/api/personas", { id, yaml }),
   personaSource: (id: string) => request<PersonaSource>("GET", `/api/personas/${enc(id)}/source`),
+  personaOutsideChange: (id: string) => request<PersonaOutsideChange | null>("GET", `/api/personas/${enc(id)}/outside-change`),
+  settlePersonaChange: (id: string, action: "accept" | "discard", hash?: string) => request<PersonaSummary>("POST", `/api/personas/${enc(id)}/outside-change`, { action, ...(hash ? { hash } : {}) }),
   savePersonaSource: (id: string, yaml: string) =>
     request<PersonaSummary>("PUT", `/api/personas/${enc(id)}/source`, { yaml }),
   deletePersona: (id: string) => request<Ok>("DELETE", `/api/personas/${enc(id)}`),

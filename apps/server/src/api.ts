@@ -250,6 +250,22 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     await d.personas.remove(req.params.id);
     return { ok: true };
   });
+  // A persona file changed outside Swan (workspace mode): review, then accept or discard.
+  app.get("/api/personas/:id/outside-change", async (req: P) => {
+    persona(req.params.id);
+    return d.personas.outsideChange(req.params.id);
+  });
+  app.post("/api/personas/:id/outside-change", async (req: FastifyRequest<{ Params: { id: string }; Body: { action?: unknown; hash?: unknown } }>) => {
+    persona(req.params.id);
+    const action = req.body?.action;
+    if (action !== "accept" && action !== "discard") throw new HttpError(400, "action must be accept or discard");
+    try {
+      await d.personas.settleOutsideChange(req.params.id, action, typeof req.body?.hash === "string" ? req.body.hash : undefined);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+    return d.personas.summary(d.personas.get(req.params.id)!);
+  });
   app.get("/api/personas/:id/tracker", async (req: P) => {
     persona(req.params.id);
     return d.tracker.list(req.params.id);
