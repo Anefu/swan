@@ -63,7 +63,7 @@ export class SessionRunHosts implements RunHosts {
   constructor(
     private sessions: SessionManager,
     private inbox: SuggestionInbox,
-    private notifyUser: (run: RunSummary, text: string) => void,
+    private notifyUser: (run: RunSummary, text: string, failed?: boolean) => void,
   ) {}
 
   private session(id: string) {
@@ -172,8 +172,8 @@ export class SessionRunHosts implements RunHosts {
     this.sessions.get(sessionId)?.setRunPlan(plan);
   }
 
-  notify(run: RunSummary, text: string) {
-    this.notifyUser(run, text);
+  notify(run: RunSummary, text: string, failed?: boolean) {
+    this.notifyUser(run, text, failed);
   }
 
   idle(sessionId: string) {

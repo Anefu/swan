@@ -90,3 +90,24 @@ describe("events to notifications", () => {
     expect(st.sessionUpdated(session("stopped"))).toEqual([]);
   });
 });
+
+describe("playbook notifications", () => {
+  it("announce each new suggestion under Playbook suggestions, and open the run", () => {
+    const st = new NotifyState();
+    st.personasUpdated([{ id: "ops", name: "Payments ops" }]);
+    const notes = st.suggestionsAdded([{ id: "sg1", runId: "run_1", personaId: "ops", playbook: "ticket-shepherd", key: "k", kind: "close", title: "Close PROJ-1432?", actions: [], createdAt: "" }]);
+    expect(notes).toEqual([{ kind: "suggestion", title: "Payments ops suggests", body: "Close PROJ-1432?", sessionId: "run_1" }]);
+    expect(st.suggestionsAdded(undefined)).toEqual([]);
+    expect(shouldNotify({ ...DEFAULT_NOTIFY, suggestions: false }, notes[0]!.kind, false)).toBe(false);
+  });
+
+  it("tell a run's messages and its end as finished or failed, and not its session's status", () => {
+    const st = new NotifyState();
+    st.personasUpdated([{ id: "ops", name: "Deployer" }]);
+    expect(st.runNotified({ runId: "run_1", personaId: "ops", playbook: "deploy-snapshot", text: "1.4.2-SNAPSHOT is healthy" })[0]).toMatchObject({ kind: "finished", title: "Deployer · deploy-snapshot", body: "1.4.2-SNAPSHOT is healthy" });
+    expect(st.runNotified({ runId: "run_1", personaId: "ops", playbook: "deploy-snapshot", text: "failed: CI", failed: true })[0]!.kind).toBe("failed");
+    st.sessionUpdated(session("running", { runId: "run_1" }));
+    expect(st.sessionUpdated(session("idle", { runId: "run_1" }))).toEqual([]);
+  });
+});
+

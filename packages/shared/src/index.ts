@@ -464,7 +464,7 @@ export type ServerEvent =
   | { type: "playbooks.updated"; personaId: string }
   | { type: "run.updated"; run: RunSummary }
   | { type: "run.step"; runId: string } // the run's page should reload its detail
-  | { type: "run.notified"; runId: string; personaId: string; playbook: string; text: string } // notify() or the run ended
+  | { type: "run.notified"; runId: string; personaId: string; playbook: string; text: string; failed?: boolean } // notify(), or the run ended (failed: it didn't finish)
   | { type: "suggestions.updated"; suggestions: Suggestion[]; added?: Suggestion[] };
 
 // ---------- Attachments ----------

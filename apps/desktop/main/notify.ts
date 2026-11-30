@@ -1,4 +1,4 @@
-import type { PendingApproval, PersonaSummary, SessionStatus, SessionSummary } from "@ph/shared";
+import type { PendingApproval, PersonaSummary, SessionStatus, SessionSummary, Suggestion } from "@ph/shared";
 
 /** When Swan shows OS notifications. */
 export type NotifyWhen = "off" | "background" | "always";
@@ -7,7 +7,7 @@ export interface NotifySettings {
   when: NotifyWhen;
   needsYou: boolean;
   finished: boolean; // finished or failed
-  suggestions: boolean; // a playbook suggests something (nothing sends these yet)
+  suggestions: boolean; // a playbook's run suggests something (the suggestion inbox)
   sound: boolean; // when an agent is done
   badge: boolean; // count on the Dock icon of things waiting for you
 }
@@ -55,7 +55,7 @@ export interface Note {
   kind: NotifyKind;
   title: string;
   body: string;
-  sessionId: string;
+  sessionId: string; // or a playbook run's id: the app opens its page
   /** For needs-you: the call it asks about. */
   approval?: PendingApproval;
 }
@@ -109,6 +109,8 @@ export class NotifyState {
     const before = this.status.get(s.id);
     this.status.set(s.id, s.status);
     this.titles.set(s.id, s.title);
+    // A run's own session: the run says when it finishes (runNotified).
+    if (s.runId) return [];
     if (!before || !WORKING.includes(before) || WORKING.includes(s.status)) return [];
     const name = this.personaName(s.personaId);
     const what = s.title && s.title !== "New conversation" ? s.title : "";
@@ -116,6 +118,16 @@ export class NotifyState {
     // Idle after starting is the sandbox being ready, not a turn ending.
     if (s.status === "idle" && before !== "starting") return [{ kind: "finished", title: `${name} finished`, body: what || "Done.", sessionId: s.id }];
     return []; // stopped: you stopped it
+  }
+
+  /** New suggestions in the inbox, one notification each. */
+  suggestionsAdded(added: Suggestion[] | undefined): Note[] {
+    return (added ?? []).map((s) => ({ kind: "suggestion", title: `${this.personaName(s.personaId)} suggests`, body: s.title, sessionId: s.runId }));
+  }
+
+  /** A run's notify(), or its end. */
+  runNotified(ev: { runId: string; personaId: string; playbook: string; text: string; failed?: boolean }): Note[] {
+    return [{ kind: ev.failed ? "failed" : "finished", title: `${this.personaName(ev.personaId)} · ${ev.playbook}`, body: ev.text, sessionId: ev.runId }];
   }
 
   sessionDeleted(id: string) {

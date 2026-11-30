@@ -347,3 +347,10 @@ Recorded as each stage was built; these override the text above where they diffe
 13. **Concurrency keys** are strings with `${inputs.name}` (or `${name}`) filled in, shared by all
     personas: they name a resource ("deploy-Y"). `queue` starts the next run when the holder ends,
     `skip` refuses to start (the caller is told which run holds the key), `cancel` stops the holders.
+14. **Suggestions.** `suggest({ title, detail?, kind, key?, actions })`: `key` defaults to the title;
+    actions are ids (`"accept"`, `"dismiss"`, shown capitalised) or `{ id, label }` (`{ id: "close",
+    label: "Close ticket" }`), at most four. A run's open suggestions go when it ends (nothing could
+    act on them). `decisions()` returns each answer once. A new suggestion is an OS notification
+    under "Playbook suggestions" (Swan settings › Notifications); a run's `notify()` and its end are
+    notifications under "Finished or failed", and a click opens the run's page. A run's own session
+    never raises "finished" notifications of its own.

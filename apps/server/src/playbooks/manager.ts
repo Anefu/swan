@@ -21,7 +21,7 @@ export interface RunHosts {
   /** The conversation a run reports to, and the plan list there. */
   report(sessionId: string, title: string, detail: string, text: string, ok: boolean): void;
   setPlan(sessionId: string, plan: PlanState | undefined): void;
-  notify(run: RunSummary, text: string): void;
+  notify(run: RunSummary, text: string, failed?: boolean): void;
   /** The run sleeps for a while or ended: its sandbox can go. */
   idle(sessionId: string): void;
 }
@@ -111,7 +111,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       const ok = r.status === "done";
       this.hosts.report(r.origin.sessionId, ok ? `Playbook ${r.playbook} finished` : `Playbook ${r.playbook} ${r.status}`, r.statusDetail ?? "", `[Playbook run ${r.id} (${r.playbook}) ${r.status}]\n${r.statusDetail ?? ""}${r.result !== undefined && typeof r.result !== "string" ? `\nResult: ${JSON.stringify(r.result).slice(0, 4000)}` : ""}`, ok);
     }
-    if (r.origin.kind !== "playbook") this.hosts.notify(r, r.status === "done" ? `${r.playbook}: ${r.statusDetail ?? "finished"}` : `${r.playbook} ${r.status}: ${r.statusDetail ?? ""}`);
+    if (r.origin.kind !== "playbook" && r.status !== "stopped") this.hosts.notify(r, r.status === "done" ? (r.statusDetail ?? "Finished") : `${r.status}: ${r.statusDetail ?? ""}`, r.status !== "done");
     // The next run waiting for the same key.
     const key = this.keyOf(r);
     if (key) for (const q of this.runs.values()) if (q.summary.status === "queued" && this.keyOf(q.summary) === key) return this.startQueued(q);

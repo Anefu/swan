@@ -126,7 +126,7 @@ async function main() {
   const playbooks = new PlaybookLibrary(personas);
   const inbox = new SuggestionInbox();
   await inbox.load();
-  const runs = new RunManager(playbooks, new SessionRunHosts(sessions, inbox, (run, text) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text })), inbox);
+  const runs = new RunManager(playbooks, new SessionRunHosts(sessions, inbox, (run, text, failed) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text, ...(failed ? { failed } : {}) })), inbox);
   playbooks.on("changed", (personaId) => hub.broadcast({ type: "playbooks.updated", personaId }));
   runs.on("updated", (run) => hub.broadcast({ type: "run.updated", run }));
   runs.on("step", (runId) => hub.broadcast({ type: "run.step", runId }));
