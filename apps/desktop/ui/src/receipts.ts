@@ -300,3 +300,11 @@ function editCounts(oldText: string, newText: string): string | null {
   const removed = a.length - s - e;
   return [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ") || null;
 }
+
+/** The keys on every decision card: A allows once, ⇧A for this conversation, D denies. Nothing allows "always". */
+export function decisionForKey(key: string, shift: boolean): "allow" | "allow_session" | "deny" | null {
+  const k = key.toLowerCase();
+  if (k === "a") return shift ? "allow_session" : "allow";
+  if (k === "d" && !shift) return "deny";
+  return null;
+}

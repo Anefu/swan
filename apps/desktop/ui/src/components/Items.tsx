@@ -5,6 +5,7 @@ import {
   agentLive,
   agentState,
   consequence,
+  decisionForKey,
   describeTool,
   mountFor,
   str,
@@ -698,14 +699,11 @@ interface DecideHandle {
 function useDecisionKeys(handle: React.MutableRefObject<DecideHandle | null>) {
   return (e: React.KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
-    const k = e.key.toLowerCase();
-    if (k === "a") {
-      e.preventDefault();
-      handle.current?.decide(e.shiftKey ? "allow_session" : "allow");
-    } else if (k === "d" && !e.shiftKey) {
-      e.preventDefault();
-      handle.current?.startDeny();
-    }
+    const d = decisionForKey(e.key, e.shiftKey);
+    if (!d) return;
+    e.preventDefault();
+    if (d === "deny") handle.current?.startDeny();
+    else handle.current?.decide(d);
   };
 }
 
