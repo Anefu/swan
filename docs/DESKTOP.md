@@ -228,7 +228,8 @@ and quits (CI runs this).
 
 ## How it works
 
-- **Server.** The app runs `Contents/Resources/server/index.mjs` (the server as one bundle) on its
+- **Server.** The app runs `Contents/Resources/server/index.mjs` (turns on Node's compile cache, then
+  loads `swan.mjs`, the server as one minified bundle) on its
   own Node 22, not Electron's. The Copilot SDK starts its runtime with `process.execPath`, which must
   be Node; and with its own Node the app can turn off Electron's `RunAsNode` switch. The server
   gets your login shell's environment (as from a terminal), so Podman, connection wrappers and

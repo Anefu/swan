@@ -22,13 +22,16 @@ const cache = path.join(desktop, ".cache");
  */
 export async function buildServer(out, target) {
   // Server: one ESM file. Workspace packages are TypeScript sources, so they are bundled in.
+  // Minified (7 MB -> 3.4 MB); keepNames so errors still name the class or function.
   await esbuild.build({
     entryPoints: [path.join(repo, "apps", "server", "src", "index.ts")],
-    outfile: path.join(out, "server", "index.mjs"),
+    outfile: path.join(out, "server", "swan.mjs"),
     bundle: true,
     platform: "node",
     format: "esm",
     target: "node22",
+    minify: true,
+    keepNames: true,
     // The Copilot SDK finds its runtime next to its own files; ws loads these only if present.
     external: ["@github/copilot-sdk", "bufferutil", "utf-8-validate"],
     banner: { js: "import { createRequire as __swanRequire } from 'node:module'; const require = __swanRequire(import.meta.url);" },
@@ -38,6 +41,22 @@ export async function buildServer(out, target) {
   // Node looks for the nearest package.json to scope the bundle; without one here it walks up past
   // the app (into ~/Documents for a build inside a checkout, which makes macOS ask for access).
   fs.writeFileSync(path.join(out, "server", "package.json"), '{ "type": "module", "private": true }\n');
+  // The entry: Node's compile cache (in the user's cache folder, not a shared /tmp) before the bundle
+  // loads, so starts after the first skip compiling it (~100 ms).
+  fs.writeFileSync(
+    path.join(out, "server", "index.mjs"),
+    `import module from "node:module";
+import os from "node:os";
+import path from "node:path";
+const cache = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Caches", "Swan") : path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "swan");
+try {
+  module.enableCompileCache?.(path.join(cache, "node-compile-cache"));
+} catch {
+  // no cache: a slower start
+}
+await import("./swan.mjs");
+`,
+  );
   await copyPackage("@github/copilot-sdk", path.join(repo, "apps", "server"), path.join(out, "server", "node_modules"), target);
 
   fs.mkdirSync(path.join(out, "sandbox"), { recursive: true });

@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { CopilotClient, type CopilotSession, type ModelInfo, type PermissionHandler, type SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotSession, ModelInfo, PermissionHandler, SessionEvent } from "@github/copilot-sdk";
 import type { Effort, ProviderModel, Usage } from "@ph/shared";
 import { paths, type ProviderConfig } from "../settings.js";
 import { networkEnv } from "../network.js";
@@ -224,6 +224,8 @@ export class CopilotProvider {
     const home = path.join(paths.copilotRuntime, "home");
     await fs.mkdir(home, { recursive: true, mode: 0o700 });
     await fs.mkdir(path.join(paths.copilotRuntime, "tmp"), { recursive: true, mode: 0o700 });
+    // Loaded on first use: only Copilot providers need the SDK and its runtime.
+    const { CopilotClient } = await import("@github/copilot-sdk");
     const client = new CopilotClient({
       mode: "empty", // no ambient CLI tools, skills, instructions or host access
       gitHubToken: token,
