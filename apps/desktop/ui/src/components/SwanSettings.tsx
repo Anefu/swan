@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { ConnectionCredentialStatus, ConnectionStatus, ProviderStatus } from "@ph/shared";
 import { type ConnectionAction, remoteHost } from "../api";
 import { useStore } from "../store";
@@ -8,6 +8,8 @@ import { PaneHead } from "./Cards";
 import { DeviceCodePanel, minutesLeft } from "./DeviceCode";
 import { IconPlus, IconWarning } from "./icons";
 import { Fold, Spinner } from "./ui";
+import { desktop, type NotifySettings } from "../desktop";
+import type { EditorChoice, TextSize } from "../store";
 
 /** Swan's own settings, shared by every persona: model providers, connections and the sandbox. */
 export function SwanSettingsPane({ onClose }: { onClose: () => void }) {
@@ -24,6 +26,8 @@ export function SwanSettingsPane({ onClose }: { onClose: () => void }) {
         <Providers />
         <Connections />
         <Sandbox />
+        <Notifications />
+        <Appearance />
       </div>
     </div>
   );
@@ -679,6 +683,126 @@ function Sandbox() {
           Rebuild sandbox image
         </button>
       </div>
+    </section>
+  );
+}
+
+const WHEN: Array<{ value: NotifySettings["when"]; label: string }> = [
+  { value: "off", label: "Off" },
+  { value: "background", label: "When Swan is in the background" },
+  { value: "always", label: "Always" },
+];
+
+/** OS notifications and the Dock count; the app keeps them, so they work while the window is closed. */
+function Notifications() {
+  const bridge = desktop();
+  const [s, setS] = useState<NotifySettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void bridge?.getNotifySettings().then(setS, () => setError("Could not read the notification settings."));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const change = (patch: Partial<NotifySettings>) => {
+    if (!s || !bridge) return;
+    const next = { ...s, ...patch };
+    setS(next);
+    bridge.setNotifySettings(next).then(
+      (saved) => saved && setS(saved),
+      () => setError("Could not save the notification settings."),
+    );
+  };
+  return (
+    <section className="swan-section" aria-labelledby="swan-notify">
+      <h3 id="swan-notify">Notifications</h3>
+      {!bridge ? (
+        <p className="muted small">Notifications come from the Swan app, so they are not set here.</p>
+      ) : !s ? (
+        error ? <p className="field-error">{error}</p> : <Spinner />
+      ) : (
+        <>
+          <fieldset className="plain-fieldset">
+            <legend className="sr-only">When to notify</legend>
+            {WHEN.map((w) => (
+              <label key={w.value} className="check-row">
+                <input type="radio" name="notify-when" checked={s.when === w.value} onChange={() => change({ when: w.value })} />
+                <span>{w.label}</span>
+              </label>
+            ))}
+          </fieldset>
+          {s.when !== "off" && (
+            <div className="toggle-list">
+              <Toggle label="Needs you" checked={s.needsYou} onChange={(v) => change({ needsYou: v })} />
+              <Toggle label="Finished or failed" checked={s.finished} onChange={(v) => change({ finished: v })} />
+              <Toggle label="Sound when done" checked={s.sound} onChange={(v) => change({ sound: v })} />
+            </div>
+          )}
+          <div className="toggle-list">
+            <Toggle label="Count on the Dock icon" hint="Decisions waiting for you" checked={s.badge} onChange={(v) => change({ badge: v })} />
+          </div>
+          {error && <p className="field-error">{error}</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
+function Toggle({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="toggle-row">
+      <span className="grow">
+        {label}
+        {hint && <span className="muted small"> · {hint}</span>}
+      </span>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
+
+const SIZES: Array<{ value: TextSize; label: string }> = [
+  { value: "small", label: "Small" },
+  { value: "default", label: "Default" },
+  { value: "large", label: "Large" },
+];
+
+const EDITOR_LABEL: Record<EditorChoice, string> = { text: "Text editor", vscode: "VS Code", cursor: "Cursor", zed: "Zed" };
+
+function Appearance() {
+  const { state, actions } = useStore();
+  const ui = state.ui;
+  return (
+    <section className="swan-section" aria-labelledby="swan-appearance">
+      <h3 id="swan-appearance">Appearance</h3>
+      <div className="rule-default">
+        <span className="grow">Text size</span>
+        <div role="radiogroup" aria-label="Text size" className="mode-switch">
+          {SIZES.map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              role="radio"
+              aria-checked={ui.textSize === o.value}
+              className={cls("mode-btn", ui.textSize === o.value && "is-on")}
+              onClick={() => actions.setUiPrefs({ textSize: o.value })}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Toggle label="Highlight code" checked={ui.highlight} onChange={(v) => actions.setUiPrefs({ highlight: v })} />
+      {desktop() && !remoteHost() && (
+        <label className="toggle-row">
+          <span className="grow">Open changed files in</span>
+          <span className="mini-select">
+            <select value={ui.editor} onChange={(e) => actions.setUiPrefs({ editor: e.target.value as EditorChoice })}>
+              {(Object.keys(EDITOR_LABEL) as EditorChoice[]).map((k) => (
+                <option key={k} value={k}>
+                  {EDITOR_LABEL[k]}
+                </option>
+              ))}
+            </select>
+          </span>
+        </label>
+      )}
     </section>
   );
 }

@@ -1,6 +1,8 @@
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
-import { hostAllowed, originAllowed, requestGuard } from "./api.js";
+import { EventEmitter } from "node:events";
+import type { WebSocket } from "ws";
+import { Hub, hostAllowed, originAllowed, requestGuard } from "./api.js";
 
 describe("API guards", () => {
   it("accepts only loopback Host names (DNS rebinding)", () => {
@@ -54,5 +56,25 @@ describe("the API token", () => {
     expect((await a.inject({ url: "/", headers: host })).statusCode).toBe(200);
     expect((await a.inject({ url: "/", headers: { host: "evil.example" } })).statusCode).toBe(403);
     expect((await a.inject({ url: "/api/personas", headers: { ...host, "x-ph-token": TOKEN, origin: "https://evil.example" } })).statusCode).toBe(403);
+  });
+});
+
+describe("presence", () => {
+  const socket = () => Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1, send() {} }) as unknown as WebSocket & EventEmitter;
+
+  it("counts windows, never a client that only watches (the app's notifier)", () => {
+    const hub = new Hub();
+    const seen: number[] = [];
+    hub.onPresence = (n) => seen.push(n);
+    const watcher = socket();
+    hub.add(watcher, false);
+    expect(seen).toEqual([]);
+    const win = socket();
+    hub.add(win);
+    expect(seen).toEqual([1]);
+    win.emit("close");
+    expect(seen).toEqual([1, 0]);
+    watcher.emit("close");
+    expect(seen).toEqual([1, 0]);
   });
 });

@@ -7,8 +7,9 @@ const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 /** The main process as one CommonJS file (what Electron loads without extra setup). */
 export function buildMain() {
   return esbuild.build({
-    entryPoints: [path.join(desktop, "main", "main.ts")],
-    outfile: path.join(desktop, "dist", "main.cjs"),
+    entryPoints: { main: path.join(desktop, "main", "main.ts"), preload: path.join(desktop, "main", "preload.ts") },
+    outdir: path.join(desktop, "dist"),
+    outExtension: { ".js": ".cjs" },
     bundle: true,
     platform: "node",
     format: "cjs",

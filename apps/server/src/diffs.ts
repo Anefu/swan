@@ -25,7 +25,7 @@ const FileSchema = z.object({
   ),
 });
 const StoreSchema = z.array(
-  z.object({ id: z.string(), title: z.string(), command: z.string(), ts: z.string(), additions: z.number(), deletions: z.number(), files: z.array(FileSchema) }),
+  z.object({ id: z.string(), title: z.string(), command: z.string(), cwd: z.string().optional(), ts: z.string(), additions: z.number(), deletions: z.number(), files: z.array(FileSchema) }),
 );
 
 const lineCount = (d: DiffView) => d.files.reduce((n, f) => n + f.hunks.reduce((m, h) => m + h.lines.length, 0), 0);
@@ -75,7 +75,7 @@ export class DiffStore {
   }
 
   /** Adds a diff; one with the same title takes the place of the old one, as the newest. */
-  put(sessionId: string, input: { title: string; command: string; files: ChangedFile[] }): Promise<DiffView> {
+  put(sessionId: string, input: { title: string; command: string; cwd?: string; files: ChangedFile[] }): Promise<DiffView> {
     return this.change(sessionId, (diffs) => {
       let budget = DIFF_LINES;
       for (const f of input.files) budget = limit(f, budget);
@@ -83,6 +83,7 @@ export class DiffStore {
         id: randomId("df_", 6),
         title: input.title,
         command: input.command,
+        ...(input.cwd ? { cwd: input.cwd } : {}),
         ts: nowIso(),
         additions: input.files.reduce((n, f) => n + f.additions, 0),
         deletions: input.files.reduce((n, f) => n + f.deletions, 0),

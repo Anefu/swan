@@ -782,6 +782,7 @@ export interface DiffSummary {
   id: string;
   title: string;
   command: string; // what printed it, in the sandbox
+  cwd?: string; // where it ran, in the sandbox: file paths are relative to it or to a folder above it
   ts: string;
   fileCount: number;
   additions: number;

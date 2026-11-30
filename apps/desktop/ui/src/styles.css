@@ -3647,3 +3647,38 @@ a.btn {
 .rule-row:focus-within .rule-mode {
   display: none;
 }
+
+/* ---------- Notifications and appearance ---------- */
+
+.plain-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.toggle-list {
+  display: flex;
+  flex-direction: column;
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  font-size: 14px;
+}
+.toggle-row input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+
+/* Text size scales what you read and write: the conversation and the composer. */
+html[data-text-size="small"] .convo-scroll .column,
+html[data-text-size="small"] .composer-wrap {
+  zoom: 0.92;
+}
+html[data-text-size="large"] .convo-scroll .column,
+html[data-text-size="large"] .composer-wrap {
+  zoom: 1.12;
+}

@@ -93,16 +93,25 @@ export function requestGuard(token: string) {
 
 /** Fans server events out to WebSocket clients; item-level events only to subscribers. */
 export class Hub {
-  private clients = new Set<{ ws: WebSocket; subs: Set<string> }>();
+  private clients = new Set<{ ws: WebSocket; subs: Set<string>; window: boolean }>();
   /** Called with the number of connected windows whenever it changes. */
   onPresence?: (windows: number) => void;
-  add(ws: WebSocket) {
-    const c = { ws, subs: new Set<string>() };
+  private windows() {
+    let n = 0;
+    for (const c of this.clients) if (c.window) n++;
+    return n;
+  }
+  /**
+   * `window: false` is a client that only watches, such as the app's notifier, which stays connected
+   * while the window is closed: it never counts as the user being there.
+   */
+  add(ws: WebSocket, window = true) {
+    const c = { ws, subs: new Set<string>(), window };
     this.clients.add(c);
-    this.onPresence?.(this.clients.size);
+    if (window) this.onPresence?.(this.windows());
     ws.on("close", () => {
       this.clients.delete(c);
-      this.onPresence?.(this.clients.size);
+      if (window) this.onPresence?.(this.windows());
     });
     return c;
   }
@@ -582,8 +591,9 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   );
 
   // ----- live events -----
-  app.get("/api/ws", { websocket: true }, (ws) => {
-    const client = hub.add(ws);
+  app.get("/api/ws", { websocket: true }, (ws, req) => {
+    const watcher = new URLSearchParams(req.url.split("?")[1] ?? "").get("presence") === "none";
+    const client = hub.add(ws, !watcher);
     ws.send(JSON.stringify({ type: "hello", runtime: d.runtime.status } satisfies ServerEvent));
     ws.on("message", (raw) => {
       let msg: ClientMessage;

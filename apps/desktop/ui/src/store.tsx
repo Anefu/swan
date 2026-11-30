@@ -62,7 +62,15 @@ export interface UiPrefs {
   widths: Record<DockMode, number>;
   /** The conversation list beside the conversation (⌘\\). */
   listOpen: boolean;
+  textSize: TextSize;
+  /** Syntax colours in code blocks. */
+  highlight: boolean;
+  /** Where a file from the Changes pane opens. */
+  editor: EditorChoice;
 }
+
+export type TextSize = "small" | "default" | "large";
+export type EditorChoice = "text" | "vscode" | "cursor" | "zed";
 
 export interface MemoryPaneState {
   sub: "saved" | "current" | "history";
@@ -194,6 +202,9 @@ export const DOCK_DEFAULT = 380;
 export const CHANGES_DEFAULT = 680; // code needs the room
 const DEFAULT_UI: UiPrefs = {
   listOpen: false,
+  textSize: "default",
+  highlight: true,
+  editor: "text",
   dock: null,
   widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT },
 };
@@ -271,6 +282,7 @@ type Action =
   | { type: "migration"; note: MigrationNote | null }
   | { type: "ruleOrder"; note: RuleOrderNote | null }
   | { type: "list"; open: boolean }
+  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor">> }
   | { type: "seen"; sessionId: string; at: string }
   | { type: "rename.start"; sessionId: string }
   | { type: "secrets"; error: string | null }
@@ -393,6 +405,8 @@ function reducer(state: State, a: Action): State {
       return { ...state, ruleOrder: a.note };
     case "list":
       return { ...state, ui: { ...state.ui, listOpen: a.open } };
+    case "uiPrefs":
+      return { ...state, ui: { ...state.ui, ...a.patch } };
     case "seen":
       return state.seen[a.sessionId] === a.at ? state : { ...state, seen: { ...state.seen, [a.sessionId]: a.at } };
     case "rename.start":
@@ -632,6 +646,7 @@ export interface Actions {
   deleteConversation(personaId: string, sessionId: string): Promise<boolean>;
   archiveConversation(personaId: string, sessionId: string, archived: boolean): Promise<boolean>;
   toggleList(open?: boolean): void;
+  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor">>): void;
   /** Start renaming the conversation on screen in place. */
   startRename(sessionId: string): void;
   editQueued(sessionId: string, queuedId: string, text: string): Promise<boolean>;
@@ -1027,6 +1042,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       toggleList: (open) => dispatch({ type: "list", open: open ?? !stateRef.current.ui.listOpen }),
+      setUiPrefs: (patch) => dispatch({ type: "uiPrefs", patch }),
       startRename: (sessionId) => dispatch({ type: "rename.start", sessionId }),
       editQueued: async (sessionId, queuedId, text) => {
         try {
@@ -1326,6 +1342,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => savePref(SELECTION_KEY, { id: state.selectedPersonaId }), [state.selectedPersonaId]);
   useEffect(() => savePref(PREFS_KEY, state.ui), [state.ui]);
+  useEffect(() => {
+    document.documentElement.dataset.textSize = state.ui.textSize;
+  }, [state.ui.textSize]);
   useEffect(() => {
     const t = window.setTimeout(() => savePref(SEEN_KEY, state.seen), 1000);
     return () => window.clearTimeout(t);
