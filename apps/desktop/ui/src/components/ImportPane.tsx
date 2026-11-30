@@ -229,7 +229,7 @@ function Access({ preview }: { preview: PersonaImportPreview }) {
   const list = (xs: string[]) => (xs.length ? <span className="mono">{xs.join(", ")}</span> : <span className="muted">none</span>);
   return (
     <dl className="facts small">
-      <dt>Allowed hosts</dt>
+      <dt>Network</dt>
       <dd>{list(a.networkAllow)}</dd>
       <dt>Company network</dt>
       <dd>{list(a.networkInternal)}</dd>

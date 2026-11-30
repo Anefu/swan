@@ -34,8 +34,9 @@ export function diffTools(o: { diffs: DiffStore; sessionId: string; changed: () 
       preview: (i) => `${i.title} · ${i.command.replace(/\s+/g, " ").trim().slice(0, 100)}`,
       primaryArg: (i) => i.command,
       async run(i, ctx) {
+        const cwd = i.cwd ? path.posix.resolve(ctx.workdir, i.cwd) : ctx.workdir;
         const r = await ctx.runtime.execShell(ctx.container, i.command, {
-          cwd: i.cwd ? path.posix.resolve(ctx.workdir, i.cwd) : ctx.workdir,
+          cwd,
           timeoutMs: ctx.bashTimeoutMs,
           signal: ctx.signal,
           maxOutput: MAX_OUTPUT,
@@ -47,7 +48,7 @@ export function diffTools(o: { diffs: DiffStore; sessionId: string; changed: () 
           const why = r.stderr.trim() || (r.stdout.trim() ? "Its output isn't a unified diff." : `It exited with code ${r.code}.`);
           return { text: `Nothing was added to the Changes pane. ${why.slice(0, 1000)}`, isError: true };
         }
-        const view = await diffs.put(sessionId, { title: i.title, command: i.command, files });
+        const view = await diffs.put(sessionId, { title: i.title, command: i.command, cwd, files });
         changed();
         const cut = files.some((f) => f.truncated) ? " Some of it was too long to show in full." : "";
         const n = files.length;

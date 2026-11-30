@@ -20,12 +20,21 @@ const marked = new Marked({
   gfm: true,
   breaks: false,
   renderer: {
+    // The language goes in a data attribute (classes are stripped) for the highlighter.
+    code({ text, lang }) {
+      const l = (lang ?? "").match(/^[\w+#.-]{1,20}/)?.[0] ?? "";
+      return `<pre><code${l ? ` data-lang="${l}"` : ""}>${escapeHtml(text)}</code></pre>\n`;
+    },
     image({ href, text }) {
       const label = text || href;
       return `<a href="${encodeURI(href)}">${label.replace(/[<>&"]/g, (c) => `&#${c.charCodeAt(0)};`)}</a>`;
     },
   },
 });
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
 
 /** Markdown -> sanitized HTML. Model output is untrusted, so everything goes through DOMPurify. */
 export function renderMarkdown(src: string): string {

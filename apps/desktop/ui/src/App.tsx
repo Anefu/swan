@@ -1,10 +1,13 @@
 import { useEffect } from "react";
+import { api } from "./api";
+import { desktop } from "./desktop";
 import { ConnectionLine, RuleOrderLine, RuntimeLine, ServerGate, Toasts } from "./components/Banners";
 import { Conversation } from "./components/Conversation";
 import { ConversationList } from "./components/ConversationList";
 import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock";
 import { FirstRun } from "./components/FirstRun";
 import { Header } from "./components/Header";
+import { Palette } from "./components/Palette";
 import { conversationSession, useStore } from "./store";
 import { isWorking } from "./status";
 
@@ -19,7 +22,9 @@ function useGlobalShortcuts(overlay: boolean) {
       if (mod && !e.altKey && e.key.toLowerCase() === "k") {
         if (s.personas.length === 0) return;
         e.preventDefault();
-        actions.openPersonaMenu();
+        // ⌘K opens the palette (personas are in it); ⇧⌘K the persona menu as before.
+        if (e.shiftKey) actions.openPersonaMenu();
+        else actions.openPalette(!s.paletteOpen);
       } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "n") {
         if (!s.selectedPersonaId) return;
         e.preventDefault();
@@ -56,10 +61,30 @@ function useGlobalShortcuts(overlay: boolean) {
   }, [actions, overlay]);
 }
 
+/** A notification was clicked in the app: show that conversation (it may belong to another persona). */
+function useOpenFromNotifications() {
+  const { state, actions } = useStore();
+  const ready = state.loaded;
+  useEffect(() => {
+    const bridge = desktop();
+    if (!bridge || !ready) return;
+    const open = async (sessionId: string) => {
+      let personaId: string | undefined = actions.getState().sessions[sessionId]?.personaId;
+      if (!personaId) personaId = await api.session(sessionId).then((r) => r.session.personaId, () => undefined);
+      if (personaId) void actions.openConversation(personaId, sessionId);
+    };
+    void bridge.takeOpenRequest().then((id) => {
+      if (id) void open(id);
+    });
+    return bridge.onOpenConversation((id) => void open(id));
+  }, [ready, actions]);
+}
+
 export function App() {
   const { state } = useStore();
   const overlay = useMediaQuery("(max-width: 1000px)");
   useGlobalShortcuts(overlay);
+  useOpenFromNotifications();
 
   const gated = state.server === "no-token" || state.server === "unauthorized" || !state.loaded;
   if (gated) {
@@ -90,6 +115,7 @@ export function App() {
         </main>
         {dock && <Dock mode={dock} overlay={overlay} />}
       </div>
+      {state.paletteOpen && <Palette />}
       <Toasts />
     </div>
   );

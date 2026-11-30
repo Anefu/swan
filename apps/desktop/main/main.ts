@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BrowserWindow, Menu, type MenuItemConstructorOptions, type WebPreferences, app, dialog, powerMonitor, protocol, session, shell, utilityProcess } from "electron";
+import { execFile } from "node:child_process";
+import { BrowserWindow, Menu, type MenuItemConstructorOptions, type WebPreferences, app, dialog, ipcMain, powerMonitor, protocol, session, shell, utilityProcess } from "electron";
 import type { LauncherMessage } from "@ph/shared";
 import { appCsp, resolveUiFile, uiContentType } from "./app-protocol.js";
 import { connectPage, readConnectUrl } from "./remote-page.js";
@@ -10,6 +11,8 @@ import { type RemoteServer, type ServerChoice, SshTunnel, freePort, loadChoice, 
 import { type Launcher, ServerProcess, nodeLauncher } from "./server.js";
 import { loginShellEnv, serverEnv } from "./shell-env.js";
 import { loadWindowState, trackWindowState } from "./window-state.js";
+import { cleanPaths, editorCommand, isEditor } from "./editor.js";
+import { Notifier } from "./notifier.js";
 
 const BACKGROUND = "#1a1f28"; // --canvas in the UI's styles.css
 const REPO_URL = "https://github.com/Anefu/swan";
@@ -81,6 +84,8 @@ let tunnelPort: number | null = null;
 let remoteHost: string | null = null; // the host the window is on, null for this Mac
 let generation = 0; // bumped on every (re)launch and switch, so a stale attempt stops quietly
 let connectWin: BrowserWindow | null = null;
+let openRequest: string | null = null; // a conversation a notification asked to open, until the page takes it
+const notifier = new Notifier(path.join(app.getPath("userData"), "notifications.json"), openConversation);
 const choiceFile = () => path.join(app.getPath("userData"), "server.json");
 
 const tildify = (p: string) => (p.startsWith(os.homedir() + path.sep) ? `~${p.slice(os.homedir().length)}` : p);
@@ -160,6 +165,52 @@ app.on("web-contents-created", (_e, contents) => {
   contents.on("will-attach-webview", (e) => e.preventDefault());
 });
 
+/** A notification was clicked: bring the window back and show that conversation. */
+function openConversation(sessionId: string) {
+  openRequest = sessionId;
+  if (!win) {
+    win = createWindow();
+    if (DEV_URL) void win.loadURL(DEV_URL);
+    else if (api) void win.loadURL(APP_URL);
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (!win.webContents.isLoading() && isAppUrl(win.webContents.getURL())) {
+    win.webContents.send("swan:open", sessionId);
+    openRequest = null;
+  }
+}
+
+/** The page's calls through the preload; only Swan's own page may make them. */
+function handleIpc() {
+  const fromApp = (e: Electron.IpcMainInvokeEvent) => isAppUrl(e.senderFrame?.url ?? "");
+  ipcMain.handle("swan:notify-get", (e) => (fromApp(e) ? notifier.settings : null));
+  ipcMain.handle("swan:notify-set", (e, s: unknown) => (fromApp(e) ? notifier.save(s) : null));
+  ipcMain.handle("swan:take-open", (e) => {
+    if (!fromApp(e)) return null;
+    const id = openRequest;
+    openRequest = null;
+    return id;
+  });
+  // A changed file from the Changes pane: the first of the candidate paths that is a file, in an editor.
+  ipcMain.handle("swan:open-in-editor", async (e, rawPaths: unknown, rawLine: unknown, rawEditor: unknown) => {
+    if (!fromApp(e) || remoteHost) return false;
+    const editor = isEditor(rawEditor) ? rawEditor : "text";
+    const line = typeof rawLine === "number" ? rawLine : undefined;
+    for (const p of cleanPaths(rawPaths)) {
+      const st = await fs.stat(p).catch(() => null);
+      if (!st?.isFile()) continue;
+      const how = editorCommand(editor, p, line);
+      if ("url" in how) await shell.openExternal(how.url);
+      else await new Promise<void>((resolve, reject) => execFile("/usr/bin/open", how.args, (err) => (err ? reject(err) : resolve())));
+      return true;
+    }
+    return false;
+  });
+}
+
 function createWindow(): BrowserWindow {
   const stateFile = path.join(app.getPath("userData"), "window.json");
   const state = loadWindowState(stateFile);
@@ -173,7 +224,8 @@ function createWindow(): BrowserWindow {
     // No title bar: Swan's header takes its place, with the window buttons centred on it (50 px).
     titleBarStyle: "hidden",
     trafficLightPosition: { x: 18, y: 18 },
-    webPreferences: SAFE_PREFS,
+    // The preload gives the page a few calls (notifications, open in editor); it stays sandboxed.
+    webPreferences: { ...SAFE_PREFS, preload: path.join(__dirname, "preload.cjs") },
   });
   if (state.maximized) w.maximize();
   // The title (Window menu, Mission Control) says which machine the window is on.
@@ -216,6 +268,7 @@ async function connect(serverUrl: string, serverHome: string) {
 async function openUi(serverUrl: string, token: string) {
   const u = new URL(serverUrl);
   api = { origin: u.origin, port: u.port, token };
+  notifier.connect({ origin: u.origin, token });
   win ??= createWindow();
   await win.loadURL(APP_URL);
   if (SMOKE) await smokeCheck();
@@ -359,6 +412,7 @@ async function switchServer(choice: ServerChoice): Promise<void> {
   tunnel?.stop();
   tunnel = null;
   api = null;
+  notifier.disconnect();
   const s = server;
   server = null;
   if (s?.running) {
@@ -534,6 +588,8 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(async () => {
     buildMenu();
+    handleIpc();
+    await notifier.load();
     hardenSession();
     // After sleep the ssh connection is usually dead: reconnect now instead of after the keepalives fail.
     powerMonitor.on("resume", () => tunnel?.wake());

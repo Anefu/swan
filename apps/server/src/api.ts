@@ -5,7 +5,7 @@ import path from "node:path";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import type { AttachmentMeta, ApprovalBody, ClientMessage, CredentialUpsert, Effort, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
+import type { AttachmentMeta, ApprovalBody, ChangesScope, Mention, UndoResult, ClientMessage, CredentialUpsert, Effort, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
 import type { AttachmentStore } from "./attachments.js";
 import type { ConnectionManager } from "./connections/manager.js";
 import { dismissMigrationNote, readMigrationNote } from "./connections/migrate.js";
@@ -24,6 +24,9 @@ import type { SkillRegistry } from "./skills.js";
 import { builtinTools, skillTool } from "./agent/tools.js";
 import { AnswerSchema } from "./agent/ask-user.js";
 import type { DiffStore } from "./diffs.js";
+import { toHost, type SnapshotStore } from "./snapshots.js";
+import type { MentionIndex } from "./mentions.js";
+import { shadowedRules } from "./agent/permissions.js";
 import { TRACK_STATUSES, type TrackerStore } from "./tracker.js";
 import type { TriggerManager } from "./triggers.js";
 import { PermissionPolicy } from "./agent/permissions.js";
@@ -49,6 +52,21 @@ export interface ApiDeps {
   tracker: TrackerStore;
   triggers: TriggerManager;
   diffs: DiffStore;
+  snapshots: SnapshotStore;
+  mentions: MentionIndex;
+}
+
+/** Mentions sent with a message, checked: a few kinds, short labels. */
+function mentionsOf(v: unknown): Mention[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 20).flatMap((m): Mention[] => {
+    if (!m || typeof m !== "object") return [];
+    const { kind, path: p, id, label } = m as Record<string, unknown>;
+    if (kind !== "file" && kind !== "folder" && kind !== "conversation") return [];
+    const l = typeof label === "string" ? label.slice(0, 300) : "";
+    if (kind === "conversation") return typeof id === "string" ? [{ kind, id, label: l }] : [];
+    return typeof p === "string" && p.startsWith("/") ? [{ kind, path: p, label: l }] : [];
+  });
 }
 
 class HttpError extends Error {
@@ -93,16 +111,25 @@ export function requestGuard(token: string) {
 
 /** Fans server events out to WebSocket clients; item-level events only to subscribers. */
 export class Hub {
-  private clients = new Set<{ ws: WebSocket; subs: Set<string> }>();
+  private clients = new Set<{ ws: WebSocket; subs: Set<string>; window: boolean }>();
   /** Called with the number of connected windows whenever it changes. */
   onPresence?: (windows: number) => void;
-  add(ws: WebSocket) {
-    const c = { ws, subs: new Set<string>() };
+  private windows() {
+    let n = 0;
+    for (const c of this.clients) if (c.window) n++;
+    return n;
+  }
+  /**
+   * `window: false` is a client that only watches, such as the app's notifier, which stays connected
+   * while the window is closed: it never counts as the user being there.
+   */
+  add(ws: WebSocket, window = true) {
+    const c = { ws, subs: new Set<string>(), window };
     this.clients.add(c);
-    this.onPresence?.(this.clients.size);
+    if (window) this.onPresence?.(this.windows());
     ws.on("close", () => {
       this.clients.delete(c);
-      this.onPresence?.(this.clients.size);
+      if (window) this.onPresence?.(this.windows());
     });
     return c;
   }
@@ -422,7 +449,83 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       throw new HttpError(404, errMsg(e));
     }
   });
-  app.post("/api/sessions/:id/fork", async (req: P) => (await d.sessions.fork(session(req.params.id).id)).summary);
+  app.post("/api/sessions/:id/fork", async (req: FastifyRequest<{ Params: { id: string }; Body: { before?: unknown } | undefined }>) => {
+    const before = req.body?.before;
+    if (before !== undefined && typeof before !== "string") throw new HttpError(400, "before must be a message id");
+    const src = session(req.params.id);
+    const msg = before ? src.items.find((it) => it.id === before) : undefined;
+    const s = await d.sessions.fork(src.id, before);
+    return { ...s.summary, ...(msg?.kind === "user" ? { draft: { text: msg.text, mentions: msg.mentions ?? [] } } : {}) };
+  });
+  // ----- file history: Keep / Undo, rewind -----
+  const scopeOf = (v: unknown): ChangesScope => (v === "turn" ? "turn" : "conversation");
+  const folders = (s: { personaId: string }) => d.personas.get(s.personaId)?.folders ?? [];
+  const hostOf = (s: { personaId: string }, p: unknown) => {
+    if (typeof p !== "string" || !p) throw new HttpError(400, "path is required");
+    const host = toHost(p, folders(s));
+    if (!host) throw new HttpError(400, `${p} isn't in one of the persona's writable folders`);
+    return host;
+  };
+  app.get("/api/sessions/:id/changes", async (req: FastifyRequest<{ Params: { id: string }; Querystring: { scope?: string } }>) => {
+    const s = session(req.params.id);
+    return d.snapshots.changes(s.id, scopeOf(req.query.scope), folders(s));
+  });
+  app.post("/api/sessions/:id/changes/keep", async (req: FastifyRequest<{ Params: { id: string }; Body: { path?: unknown; paths?: unknown; hunk?: unknown; scope?: unknown } }>) => {
+    const s = session(req.params.id);
+    const b = req.body ?? {};
+    const list = Array.isArray(b.paths) ? b.paths : [b.path];
+    for (const p of list) await d.snapshots.keep(s.id, String(p), hostOf(s, p), typeof b.hunk === "number" ? b.hunk : undefined, scopeOf(b.scope));
+    hub.broadcast({ type: "changes.updated", sessionId: s.id });
+    return { ok: true };
+  });
+  app.post("/api/sessions/:id/changes/undo", async (req: FastifyRequest<{ Params: { id: string }; Body: { files?: unknown; hunk?: unknown; scope?: unknown } }>) => {
+    const s = session(req.params.id);
+    const b = req.body ?? {};
+    const files = Array.isArray(b.files) ? (b.files as { path?: unknown; hash?: unknown }[]) : [];
+    if (!files.length) throw new HttpError(400, "files is required: [{path, hash}]");
+    const out: UndoResult = { undone: [], refused: [] };
+    for (const f of files) {
+      const shown = String(f.path ?? "");
+      try {
+        await d.snapshots.undo(s.id, hostOf(s, shown), shown, String(f.hash ?? ""), scopeOf(b.scope), typeof b.hunk === "number" && files.length === 1 ? b.hunk : undefined);
+        out.undone.push(shown);
+      } catch (e) {
+        out.refused.push({ path: shown, reason: errMsg(e) });
+      }
+    }
+    hub.broadcast({ type: "changes.updated", sessionId: s.id });
+    if (!out.undone.length && files.length === 1) throw new HttpError(409, out.refused[0]!.reason);
+    return out;
+  });
+  app.get("/api/sessions/:id/rewind/:itemId", async (req: P<{ id: string; itemId: string }>) => {
+    try {
+      return await session(req.params.id).rewindInfo(req.params.itemId);
+    } catch (e) {
+      throw new HttpError(404, errMsg(e));
+    }
+  });
+  app.post("/api/sessions/:id/rewind", async (req: FastifyRequest<{ Params: { id: string }; Body: { itemId?: unknown; mode?: unknown } }>) => {
+    const s = session(req.params.id);
+    const { itemId, mode } = req.body ?? {};
+    if (typeof itemId !== "string") throw new HttpError(400, "itemId is required");
+    if (mode !== "both" && mode !== "conversation" && mode !== "files") throw new HttpError(400, "mode must be both, conversation or files");
+    try {
+      return await s.rewind(itemId, mode);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
+  app.get("/api/personas/:id/mentions", async (req: FastifyRequest<{ Params: { id: string }; Querystring: { q?: string; session?: string } }>) => {
+    const p = persona(req.params.id);
+    const convs = d.sessions.list(p.id).filter((c) => c.id !== req.query.session && !c.trigger && (c.messages ?? 1) > 0);
+    return d.mentions.candidates(p.id, p.folders, String(req.query.q ?? ""), convs);
+  });
+  app.post("/api/personas/:id/permissions/shadowed", async (req: FastifyRequest<{ Params: { id: string }; Body: { rules?: unknown } }>) => {
+    const p = persona(req.params.id);
+    if (!p.config) return [];
+    const rules = Array.isArray(req.body?.rules) ? req.body.rules.map(String) : [];
+    return shadowedRules(p.config.permissions, rules);
+  });
   app.get("/api/sessions/:id/diffs", async (req: P) => d.diffs.list(session(req.params.id).id));
   app.get("/api/sessions/:id/diffs/:diffId", async (req: P<{ id: string; diffId: string }>, reply) => {
     const view = await d.diffs.get(session(req.params.id).id, req.params.diffId);
@@ -458,10 +561,10 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       .header("cache-control", "private, max-age=3600")
       .send(data);
   });
-  app.post("/api/sessions/:id/messages", async (req: FastifyRequest<{ Params: { id: string }; Body: { text: string; attachments?: string[]; mode?: string } }>) => {
+  app.post("/api/sessions/:id/messages", async (req: FastifyRequest<{ Params: { id: string }; Body: { text: string; attachments?: string[]; mode?: string; mentions?: unknown } }>) => {
     const mode = req.body?.mode ?? "steer";
     if (mode !== "steer" && mode !== "next") throw new HttpError(400, "mode must be steer or next");
-    await session(req.params.id).sendMessage(String(req.body?.text ?? ""), Array.isArray(req.body?.attachments) ? req.body.attachments.map(String) : [], mode);
+    await session(req.params.id).sendMessage(String(req.body?.text ?? ""), Array.isArray(req.body?.attachments) ? req.body.attachments.map(String) : [], mode, mentionsOf(req.body?.mentions));
     return { ok: true };
   });
   app.patch("/api/sessions/:id/queue/:qid", async (req: FastifyRequest<{ Params: { id: string; qid: string }; Body: { text?: unknown } }>) => {
@@ -582,8 +685,9 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   );
 
   // ----- live events -----
-  app.get("/api/ws", { websocket: true }, (ws) => {
-    const client = hub.add(ws);
+  app.get("/api/ws", { websocket: true }, (ws, req) => {
+    const watcher = new URLSearchParams(req.url.split("?")[1] ?? "").get("presence") === "none";
+    const client = hub.add(ws, !watcher);
     ws.send(JSON.stringify({ type: "hello", runtime: d.runtime.status } satisfies ServerEvent));
     ws.on("message", (raw) => {
       let msg: ClientMessage;

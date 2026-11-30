@@ -17,12 +17,12 @@ const DOCK_LABEL: Record<DockMode, string> = {
   settings: "Settings",
   swan: "Swan settings",
   memory: "Memory",
-  usage: "Usage",
+  usage: "Context",
   network: "Network activity",
   attachments: "Attachments",
   import: "Import persona",
   tracker: "Tracker",
-  triggers: "Triggers",
+  triggers: "Schedules",
   changes: "Changes",
 };
 export const DOCK_MAX = 560;

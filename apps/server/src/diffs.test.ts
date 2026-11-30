@@ -63,7 +63,7 @@ describe("the diffs in the pane", () => {
     const s = new DiffStore();
     const id = sid();
     await s.put(id, { title: "One", command: "git diff", files: parsePatch(GIT) });
-    await s.put(id, { title: "Two", command: "git show", files: parsePatch(GIT) });
+    await s.put(id, { title: "Two", command: "git show", cwd: "/workspace/api", files: parsePatch(GIT) });
     await s.put(id, { title: "One", command: "git diff HEAD", files: parsePatch(GIT) });
     const list = await s.list(id);
     expect(list.map((d) => [d.title, d.command])).toEqual([
@@ -72,6 +72,7 @@ describe("the diffs in the pane", () => {
     ]);
     expect(list[0]).toMatchObject({ fileCount: 1, additions: 1, deletions: 1 });
     expect((await s.get(id, list[1]!.id))!.files[0]!.path).toBe("a.txt");
+    expect((await s.get(id, list[1]!.id))!.cwd).toBe("/workspace/api"); // to find the file on the Mac
     await s.removeSession(id);
     expect(await s.list(id)).toEqual([]);
   });

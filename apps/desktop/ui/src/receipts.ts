@@ -137,6 +137,8 @@ export function describeTool(item: ToolItem, agents?: ReadonlyMap<string, string
     }
     case "show_diff":
       return { verb: "Showed diff", target: str(item.input, ["title"]) ?? item.inputPreview, result: item.inputPreview.split(" · ")[1] ?? null, icon: "pencil" };
+    case "plan":
+      return { verb: "Updated the plan", target: item.inputPreview, result: null, icon: "sparkles" };
     case "load_skill":
       return { verb: "Loaded skill", target: str(item.input, ["name"]) ?? item.inputPreview, result: null, icon: "sparkles" };
     case "memory_search":

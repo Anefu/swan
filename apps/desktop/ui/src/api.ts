@@ -1,4 +1,13 @@
 import type {
+  ChangesScope,
+  Mention,
+  MentionCandidate,
+  RewindInfo,
+  RewindMode,
+  RewindResult,
+  ShadowedRule,
+  TrackedChanges,
+  UndoResult,
   ApprovalBody,
   AttachmentMeta,
   PersonaAttachment,
@@ -180,7 +189,8 @@ export const api = {
   restoreSession: (id: string) => request<SessionSummary>("POST", `/api/sessions/${enc(id)}/restore`),
   editQueued: (id: string, qid: string, text: string) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}/queue/${enc(qid)}`, { text }),
   removeQueued: (id: string, qid: string) => request<SessionSummary>("DELETE", `/api/sessions/${enc(id)}/queue/${enc(qid)}`),
-  forkSession: (id: string) => request<SessionSummary>("POST", `/api/sessions/${enc(id)}/fork`),
+  forkSession: (id: string, before?: string) =>
+    request<SessionSummary & { draft?: { text: string; mentions: Mention[] } }>("POST", `/api/sessions/${enc(id)}/fork`, before ? { before } : undefined),
   tracker: (personaId: string) => request<TrackerItem[]>("GET", `/api/personas/${enc(personaId)}/tracker`),
   track: (personaId: string, item: { url: string; title?: string; kind?: string; status?: TrackStatus; note?: string }) =>
     request<TrackerItem>("POST", `/api/personas/${enc(personaId)}/tracker`, item),
@@ -217,8 +227,17 @@ export const api = {
   session: (id: string) => request<{ session: SessionSummary; items: ChatItem[] }>("GET", `/api/sessions/${enc(id)}`),
   sessionTools: (id: string) => request<ToolSummary[]>("GET", `/api/sessions/${enc(id)}/tools`),
   /** mode "next" waits for the running turn to end; "steer" (the default) is read before the next step. */
-  sendMessage: (id: string, text: string, attachments?: string[], mode?: "steer" | "next") =>
-    request<Ok>("POST", `/api/sessions/${enc(id)}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(mode === "next" ? { mode } : {}) }),
+  sendMessage: (id: string, text: string, attachments?: string[], mode?: "steer" | "next", mentions?: Mention[]) =>
+    request<Ok>("POST", `/api/sessions/${enc(id)}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(mode === "next" ? { mode } : {}), ...(mentions?.length ? { mentions } : {}) }),
+  changes: (id: string, scope: ChangesScope) => request<TrackedChanges>("GET", `/api/sessions/${enc(id)}/changes?scope=${scope}`),
+  keepChanges: (id: string, paths: string[], scope: ChangesScope, hunk?: number) => request<Ok>("POST", `/api/sessions/${enc(id)}/changes/keep`, { paths, scope, ...(hunk !== undefined ? { hunk } : {}) }),
+  undoChanges: (id: string, files: { path: string; hash: string }[], scope: ChangesScope, hunk?: number) =>
+    request<UndoResult>("POST", `/api/sessions/${enc(id)}/changes/undo`, { files, scope, ...(hunk !== undefined ? { hunk } : {}) }),
+  rewindInfo: (id: string, itemId: string) => request<RewindInfo>("GET", `/api/sessions/${enc(id)}/rewind/${enc(itemId)}`),
+  rewind: (id: string, itemId: string, mode: RewindMode) => request<RewindResult>("POST", `/api/sessions/${enc(id)}/rewind`, { itemId, mode }),
+  mentions: (personaId: string, q: string, sessionId?: string) =>
+    request<MentionCandidate[]>("GET", `/api/personas/${enc(personaId)}/mentions?q=${encodeURIComponent(q)}${sessionId ? `&session=${enc(sessionId)}` : ""}`),
+  shadowedRules: (personaId: string, rules: string[]) => request<ShadowedRule[]>("POST", `/api/personas/${enc(personaId)}/permissions/shadowed`, { rules }),
   interrupt: (id: string) => request<Ok>("POST", `/api/sessions/${enc(id)}/interrupt`),
   approve: (id: string, toolUseId: string, body: ApprovalBody) =>
     request<Ok>("POST", `/api/sessions/${enc(id)}/approvals/${enc(toolUseId)}`, body),

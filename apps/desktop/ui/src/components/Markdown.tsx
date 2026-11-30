@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, type MouseEvent } from "react";
+import { tokenize } from "../highlight";
 import { renderMarkdown } from "../markdown";
 import { copyText } from "../util";
 
@@ -14,6 +15,7 @@ export const Markdown = memo(function Markdown({ text, streaming }: { text: stri
     const root = ref.current;
     if (!root) return;
     root.querySelectorAll("pre").forEach((pre) => {
+      highlightBlock(pre.querySelector(":scope > code"));
       if (pre.querySelector(":scope > .md-copy")) return;
       const btn = document.createElement("button");
       btn.type = "button";
@@ -43,3 +45,22 @@ export const Markdown = memo(function Markdown({ text, streaming }: { text: stri
     </div>
   );
 });
+
+/** Colour a code block's text in place (spans we create; the text stays the model's, as text). */
+function highlightBlock(code: HTMLElement | null) {
+  if (!code || code.dataset.hl) return;
+  code.dataset.hl = "1";
+  const tokens = tokenize(code.textContent ?? "", code.dataset.lang);
+  if (tokens.length < 2 && tokens[0]?.kind === "plain") return;
+  const frag = document.createDocumentFragment();
+  for (const t of tokens) {
+    if (t.kind === "plain") frag.appendChild(document.createTextNode(t.text));
+    else {
+      const span = document.createElement("span");
+      span.className = `tok tok-${t.kind}`;
+      span.textContent = t.text;
+      frag.appendChild(span);
+    }
+  }
+  code.replaceChildren(frag);
+}
