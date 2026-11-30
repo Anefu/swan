@@ -114,6 +114,15 @@ export interface PersonaConnection {
   rules: CredentialRule[];
 }
 
+/**
+ * One-time note after tool permissions changed from deny → allow → ask to deny → ask → allow:
+ * ask rules that now take calls an allow rule used to let through.
+ */
+export interface RuleOrderNote {
+  at: string;
+  personas: { personaId: string; name: string; rules: { ask: string; allow: string[] }[] }[];
+}
+
 /** One-time note after converting the earlier secrets format. */
 export interface MigrationNote {
   at: string;

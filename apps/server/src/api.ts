@@ -27,6 +27,7 @@ import type { DiffStore } from "./diffs.js";
 import { TRACK_STATUSES, type TrackerStore } from "./tracker.js";
 import type { TriggerManager } from "./triggers.js";
 import { PermissionPolicy } from "./agent/permissions.js";
+import { dismissRuleOrderNote, ruleOrderNote } from "./agent/rule-order.js";
 import { errMsg, log } from "./util.js";
 import { exportPersona, importPersona, previewImport } from "./persona-share.js";
 
@@ -336,6 +337,13 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   app.get("/api/connections/migration", async () => readMigrationNote());
   app.delete("/api/connections/migration", async () => {
     await dismissMigrationNote();
+    return { ok: true };
+  });
+  app.get("/api/rule-order-note", async () =>
+    ruleOrderNote(d.personas.list().flatMap((p) => (p.config ? [{ id: p.id, name: p.config.name ?? p.id, permissions: p.config.permissions }] : []))),
+  );
+  app.delete("/api/rule-order-note", async () => {
+    await dismissRuleOrderNote();
     return { ok: true };
   });
   app.put("/api/connections/:conn/credentials/:name", async (req: FastifyRequest<{ Params: { conn: string; name: string }; Body: CredentialUpsert }>) => {

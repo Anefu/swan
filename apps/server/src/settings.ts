@@ -37,6 +37,8 @@ export const paths = {
   memory: path.join(PH_HOME, "memory"),
   connections: path.join(PH_HOME, "connections"), // per-connection wrapper state and logs
   migrationNote: path.join(PH_HOME, "connections-migration.json"),
+  ruleOrderNote: path.join(PH_HOME, "rule-order-note.json"), // tool permissions became deny → ask → allow
+  trash: path.join(PH_HOME, "trash"), // deleted conversations, kept 30 days
   apiToken: path.join(PH_HOME, "api-token"),
   extraCa: path.join(PH_HOME, "ca", "extra-roots.pem"), // caFiles combined, for programs Swan starts
   serverLock: path.join(PH_HOME, "server.json"), // the server running for this home

@@ -118,7 +118,7 @@ to use one of the persona's skills.
 - **Conversations**: the menu beside the persona's name switches between its conversations and
   starts new ones (⌘N). **Fork this conversation** makes a copy to take in another direction: the
   same messages and files, and the agent picks up where the original was, with a sandbox of its own
-  and nothing you had allowed "until stopped". Each keeps working in the background with its own sandbox, and shows its
+  and nothing you had allowed "for this conversation". Each keeps working in the background with its own sandbox, and shows its
   status there. They share the persona's folders, so Swan warns when two are at work in them. Each
   run of a schedule or watcher gets its own conversation, and its sandbox stops when the run ends.
   Agents can manage them with the `conversations` tool: list, rename and delete them, and send a
@@ -145,7 +145,7 @@ what it has seen (the first check only records), and starts one turn for everyth
 A run keeps its own conversation unless the agent passes the result on. Sending to another
 conversation starts a turn there, once it is free. That agent is told the message came from the
 tool, not from you; the turn runs under the same unattended rules, can reply or pass it on (up to 3 sends in one chain), counts toward
-`maxTurnsPerDay`, and clears anything you had allowed there "until stopped". To route results, say so in
+`maxTurnsPerDay`, and clears anything you had allowed there "for this conversation". To route results, say so in
 the prompt ("if this affects the release, send it to the conversation called Release work").
 
 ```yaml

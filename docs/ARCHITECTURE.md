@@ -63,7 +63,7 @@ flowchart TD
   foreign -->|"yes"| refused["Refused, 403<br/>and a notice in the conversation"]
   foreign -->|"no"| rules{"The persona's rules<br/>for that credential"}
   rules -->|"deny or no rule"| kept["Placeholder kept<br/>upstream rejects it"]
-  rules -->|"ask"| credcard["Card: allow once, until stopped or always"]
+  rules -->|"ask"| credcard["Card: allow once, for this conversation or always"]
   rules -->|"allow"| inject["Real value injected<br/>AWS requests re-signed"]
   credcard -->|"allowed"| inject
   tunnel --> upstream["Upstream, directly or through your company proxy"]
@@ -154,7 +154,7 @@ An unattended turn's rules outlast it: a background agent it starts keeps them (
 refused what would ask, and while it works the sandbox's new hosts and asking credentials are
 refused too, since the proxy can't tell who asked), and its report runs as an unattended turn of
 its own rather than joining one the user is in. Unattended turns never use what the user allowed
-"until stopped".
+"for this conversation".
 
 Conversations can pass messages with the `conversations` tool, in one persona or to another. Sending
 to another persona asks the user first (an explicit allow rule for `conversations` skips that), since
@@ -291,15 +291,16 @@ sandbox: { cpus: 2, memory: 2g, pidsLimit: 512 }
 ```
 
 Path guards: folders must exist, must not contain `~/.swan`, and must not be `/`, `~`,
-or a system directory. Rule precedence: deny > allow > ask > default. A command pattern (`cd *`, also
+or a system directory. Rule precedence: deny > ask > allow > default, as for credential rules; what the user allowed
+for this conversation answers an ask rule (never a deny rule). A command pattern (`cd *`, also
 written `bash(cd *)`) is matched against each part of a command line split at unquoted `&&`, `||`,
 `;`, `|` and `&`: every part must be allowed, and any denied part denies the line. A line with
 substitution (`$`, backticks), grouping, redirection to files, escapes or line breaks never matches
 an allow rule. An approval card offers, for the parts no rule covers, the program (or program and
-subcommand, `git status`) with any arguments: "until stopped" adds those rules for the session,
+subcommand, `git status`) with any arguments: "for this conversation" adds those rules for the session,
 "Always allow" saves them to the persona. Programs whose arguments can run any command (shells,
 interpreters, `env`, `sudo`, `xargs`, `find` and similar), paths and lines Swan cannot split get
-no such offer; "until stopped" then allows the exact parts, or the exact line. The list is best
+no such offer; "for this conversation" then allows the exact parts, or the exact line. The list is best
 effort: command rules decide what asks, the sandbox and credential rules are the boundary.
 
 ## Agent loop
@@ -348,7 +349,7 @@ effort: command rules decide what asks, the sandbox and credential rules are the
   the credentials the rules name. When a persona edit changes one of those, the session removes the
   container once nothing uses it (no turn, approval, `/dream` or sub-agent), says so in the
   conversation, and the next message starts a new one. Permissions, hosts and rule patterns apply
-  to the running container at once. The conversation and "until stopped" rules are kept.
+  to the running container at once. The conversation and "for this conversation" rules are kept.
 
 ## Copilot provider
 
