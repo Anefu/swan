@@ -132,6 +132,12 @@ async function main() {
   runs.on("step", (runId) => hub.broadcast({ type: "run.step", runId }));
   inbox.on("changed", (open, added) => hub.broadcast({ type: "suggestions.updated", suggestions: open, ...(added.length ? { added } : {}) }));
   usage.on("recorded", (e) => runs.recordUsage(e.sessionId, e.costUsd, e.ts));
+  sessions.setPlaybooks({
+    list: (personaId) => playbooks.list(personaId),
+    start: (personaId, name, inputs, origin) => runs.start(personaId, name, inputs, origin),
+    waitFor: (id, asResult) => runs.waitFor(id, asResult),
+    unwait: (id) => runs.unwait(id),
+  });
 
   const personaSummaries = () => personas.list().map((p) => personas.summary(p));
   secrets.on("status", (error) => hub.broadcast({ type: "secrets.status", error }));

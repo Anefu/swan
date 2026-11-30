@@ -28,6 +28,7 @@ import type { DiffStore } from "../diffs.js";
 import { toHost, type SnapshotStore } from "../snapshots.js";
 import { resolveMentions, withMentions } from "../mentions.js";
 import { PLAN, planFromItems, planTool } from "./plan-tool.js";
+import { PLAYBOOK_LIST, playbookTools, type PlaybookAccess } from "./playbook-tools.js";
 import { CLEAR_DIFFS, diffTools, permissionView } from "./diff-tools.js";
 import { CONVERSATIONS, conversationAsks, conversationTools, type ConversationAccess } from "./conversation-tools.js";
 import { hasTools } from "../sandbox/image.js";
@@ -84,6 +85,7 @@ export interface SessionDeps {
   conversations?: ConversationAccess; // set by SessionManager
   findEvents?: (personaId: string, ids: string[]) => ChatItem[]; // in any of the persona's conversations; set by SessionManager
   itemsOf?: (personaId: string, conversationId: string) => ChatItem[] | null; // another conversation of the persona; set by SessionManager
+  playbooks?: PlaybookAccess; // set once the run manager exists
   usage: UsageLedger;
   attachments: AttachmentStore;
   catalog: ModelCatalog;
@@ -261,8 +263,9 @@ function allowedByDefault(name: string): string | null {
   if (CONNECTION_TOOLS.has(name)) return "connection tool";
   // Delegating: every call the sub-agent makes is still checked on its own.
   if (AGENT_TOOLS.has(name) || name === "ask_parent") return "sub-agent";
-  // A playbook's agent step hands back its answer; it touches nothing.
+  // A playbook's agent step hands back its answer; listing playbooks only reads.
   if (name === STEP_RESULT) return "playbook step";
+  if (name === PLAYBOOK_LIST) return "playbooks";
   return null;
 }
 
@@ -1917,6 +1920,7 @@ export class Session {
       ...this.conversationTools(),
       askUserTool(),
       planTool({ set: (plan) => this.setPlan(plan) }),
+      ...playbookTools({ access: () => this.deps.playbooks, personaId: this.personaId, sessionId: () => this.id, title: () => this.summary.title, isRun: () => !!this.summary.runId }),
       ...this.diffTools(),
       ...this.creds.tools(),
     ];
@@ -2831,6 +2835,11 @@ export class SessionManager {
     this.deps.presence.away = away;
     log.info("session", away ? "no Swan window connected: asks follow the unattended rules" : "a Swan window connected: asks wait for the user again");
     if (away) for (const s of this.sessions.values()) s.goneAway();
+  }
+
+  /** Playbooks for the agents' playbooks and run_playbook tools. */
+  setPlaybooks(access: PlaybookAccess) {
+    this.deps.playbooks = access;
   }
 
   constructor(private deps: SessionDeps) {

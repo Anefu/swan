@@ -106,7 +106,8 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     const waiters = this.waiters.get(r.id) ?? [];
     this.waiters.delete(r.id);
     void this.lib.store.files(r.id).flush().finally(() => waiters.forEach((w) => w(r)));
-    if (r.origin.sessionId && !r.origin.parentRunId && !this.waitedFor.has(r.id)) {
+    const waited = this.waitedFor.delete(r.id);
+    if (r.origin.sessionId && !r.origin.parentRunId && !waited) {
       const ok = r.status === "done";
       this.hosts.report(r.origin.sessionId, ok ? `Playbook ${r.playbook} finished` : `Playbook ${r.playbook} ${r.status}`, r.statusDetail ?? "", `[Playbook run ${r.id} (${r.playbook}) ${r.status}]\n${r.statusDetail ?? ""}${r.result !== undefined && typeof r.result !== "string" ? `\nResult: ${JSON.stringify(r.result).slice(0, 4000)}` : ""}`, ok);
     }

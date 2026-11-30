@@ -320,3 +320,16 @@ Recorded as each stage was built; these override the text above where they diffe
    away, spend, expect }] }`. A fake answers the first matching call (`run`/`agent`/`approve` are
    globs; `repeat` keeps it); `record` takes a real run's `record.jsonl` entries. Time is virtual. See
    `examples/playbooks/`.
+9. **Agent steps.** An `agent()` step is a sub-agent on the run's hidden session (so it is the usual
+   agent card on the run's page, and its tool calls go through the persona's rules, or its
+   unattended rules in a triggered run). Its brief holds the prompt and `sees` as JSON, marked as
+   data; it answers with a `result` tool whose schema is `output` (compact form, nested objects
+   allowed). It can't ask the user, manage conversations, start agents or set the plan. Ending
+   without a valid answer gets one retry in the same context, then `OutputError`. `tools` limits it
+   to those tool names; `model` is `"provider/model"`; `limits.turns` (default 60) and
+   `limits.time` apply, and the run's spend limits are checked before each of its model turns.
+10. **Agents and playbooks.** Two tools: `playbooks` (lists them; allowed by default, it only
+    reads) and `run_playbook({ name, inputs, wait })`, whose permission rules match the playbook's
+    name (`run_playbook(deploy-*)`). A run started from a conversation shows its steps in that
+    conversation's plan list (`source: "playbook"`) and reports back there when it ends, unless the
+    agent waited for it; a step of a playbook can't call `run_playbook` (use `playbook()` in code).
