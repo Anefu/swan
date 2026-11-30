@@ -179,6 +179,31 @@ export interface SessionSummary {
   // The latest request's context, split by source: instructions and memory, tool definitions, the conversation.
   context?: { usedTokens: number; limitTokens: number; estimated: boolean; parts: { system: number; tools: number; messages: number } };
   intent?: string; // what the model says it is doing now ("Checking the configmap"), while it works
+  plan?: PlanState; // the steps of the task at hand, from the agent's plan tool (later also a playbook run)
+}
+
+// ---------- Plan ----------
+// The agent's checklist for the task at hand, set with its `plan` tool. The app shows it above the
+// message box when it has PLAN_MIN_STEPS or more steps. A playbook run fills the same list.
+
+export type PlanStepStatus = "pending" | "in_progress" | "done";
+export interface PlanStep {
+  text: string;
+  status: PlanStepStatus;
+}
+export interface PlanState {
+  source: "agent" | "playbook";
+  title?: string; // a playbook's name; the agent's plan has none
+  steps: PlanStep[];
+  updatedAt: string;
+  itemId?: string; // the plan tool call that set it
+}
+export const PLAN_MIN_STEPS = 3;
+
+/** Whether the app shows the plan: enough steps, and something left to do or the agent still at work. */
+export function planVisible(plan: PlanState | undefined, working: boolean): boolean {
+  if (!plan || plan.steps.length < PLAN_MIN_STEPS) return false;
+  return working || plan.steps.some((s) => s.status !== "done");
 }
 
 /** A message the user sent while the agent worked. Until it is read it can be edited or removed. */
@@ -198,7 +223,7 @@ export type ToolCallStatus =
   | "interrupted";
 
 export type ChatItem =
-  | { kind: "user"; id: string; ts: string; text: string; attachments?: AttachmentMeta[]; trigger?: string } // trigger: the watcher or schedule that sent it
+  | { kind: "user"; id: string; ts: string; text: string; attachments?: AttachmentMeta[]; mentions?: Mention[]; trigger?: string } // trigger: the watcher or schedule that sent it
   | { kind: "assistant_text"; id: string; ts: string; text: string; streaming?: boolean }
   | { kind: "thinking"; id: string; ts: string; text: string; streaming?: boolean }
   | {
@@ -792,3 +817,92 @@ export interface DiffSummary {
 export interface DiffView extends Omit<DiffSummary, "fileCount"> {
   files: ChangedFile[];
 }
+
+// ---------- File history (snapshots), Keep / Undo, rewind ----------
+// Before the agent's first change to a file after a user message, Swan keeps a copy of the file
+// (only files in the persona's writable folders, only the ones touched). The Changes pane diffs the
+// files against those copies; Undo writes a copy back, refused when the file changed since it was shown.
+//
+// GET  /api/sessions/:id/changes?scope=turn|conversation -> TrackedChanges
+// POST /api/sessions/:id/changes/keep {path, hunk?: number, all?: boolean}
+// POST /api/sessions/:id/changes/undo {path?: string, hash?: string, hunk?: number, files?: {path, hash}[]} -> UndoResult
+//   (409 with a message when the file changed since `hash`)
+// GET  /api/sessions/:id/rewind/:itemId -> RewindInfo
+// POST /api/sessions/:id/rewind {itemId, mode} -> RewindResult
+// POST /api/sessions/:id/fork {before?: itemId} -> SessionSummary (& RewindResult.text as `draft`)
+
+export type ChangesScope = "turn" | "conversation";
+
+export interface TrackedHunk {
+  header: string;
+  lines: ChangeLine[];
+  kept: boolean;
+}
+export interface TrackedFile {
+  path: string; // as the agent sees it, e.g. /workspace/api/config/pool.ts
+  status: "modified" | "added" | "deleted";
+  additions: number;
+  deletions: number;
+  binary: boolean; // or too large to diff: only the whole file can be undone
+  hunks: TrackedHunk[];
+  hash: string; // of the file as shown; Undo refuses when the file no longer matches
+  kept: boolean; // the whole file was kept as it is now
+  restorable: boolean; // false when a command changed it and Swan had no copy to go back to
+}
+export interface TrackedChanges {
+  scope: ChangesScope;
+  since?: string; // ts of the user message the scope starts at
+  files: TrackedFile[];
+  commands: number; // commands the agent ran in that span (their effects outside these files can't be undone)
+  partial: boolean; // a folder was too large to watch in full for changes made by commands
+}
+export interface UndoResult {
+  undone: string[];
+  refused: { path: string; reason: string }[];
+}
+
+export type RewindMode = "both" | "conversation" | "files";
+export interface RewindInfo {
+  itemId: string;
+  files: number; // files changed after the message
+  commands: number; // commands run after it
+  lost: number; // files a command changed that can't be restored
+  canRewindConversation: boolean; // false for messages from before Swan kept the context's place
+}
+export interface RewindResult {
+  text: string; // the rewound message, to edit in the box
+  attachments?: AttachmentMeta[];
+  mentions?: Mention[];
+  restored: string[];
+  lost: string[];
+}
+
+// ---------- @-mentions ----------
+// GET /api/personas/:id/mentions?q= -> MentionCandidate[] (files and folders of the persona's folders, fuzzy)
+// Sent with a message as `mentions`: a file goes as its path, with its contents when it is a text
+// file of at most MENTION_INLINE_BYTES; a folder as its path; a conversation as a reference the agent
+// opens with history_read.
+
+export const MENTION_INLINE_BYTES = 32_000;
+export interface Mention {
+  kind: "file" | "folder" | "conversation";
+  path?: string; // sandbox path for a file or folder
+  id?: string; // conversation id
+  label: string;
+}
+export interface MentionCandidate extends Mention {
+  score: number;
+  detail?: string; // a conversation's persona and date
+}
+
+// ---------- Narrowing an ask rule (Keep) ----------
+// POST /api/personas/:id/permissions/shadowed {rules: string[]} -> ShadowedRule[]
+// A kept allow rule still asks when a broader ask rule matches it (ask beats allow).
+export interface ShadowedRule {
+  rule: string; // the kept allow rule
+  ask: string; // the ask rule that still asks first
+  // Removing `ask` and moving these allow rules (which it also overrode) to ask changes nothing else.
+  // Null when narrowing would allow more than the kept rule (the default for anything not listed is allow).
+  narrow: { removeAsk: string; moveToAsk: string[]; defaultMode: PermissionMode } | null;
+}
+export * from "./fuzzy.js";

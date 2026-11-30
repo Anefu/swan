@@ -266,3 +266,43 @@ export class PermissionPolicy {
     return [...new Set(parts.map((p) => `bash(${p.replace(/\*/g, "")})`))];
   }
 }
+
+/** A call an allow rule was written for: its tool name and argument without wildcards. */
+function sampleCall(raw: string): { tool: ToolDef; input: Record<string, unknown> } | null {
+  const r = parseRule(raw);
+  const name = r.name.replace(/\*/g, "x");
+  const arg = r.arg === undefined ? undefined : r.exact ? r.arg : r.arg.replace(/\s*\*\s*$/, "").replace(/\*/g, "x").trim();
+  if (r.arg !== undefined && !arg) return null;
+  const tool = { name, primaryArg: () => arg } as unknown as ToolDef;
+  return { tool, input: {} };
+}
+
+/**
+ * Kept allow rules that still ask, because an ask rule matches them too (ask beats allow). For each,
+ * how to narrow that ask rule without allowing anything else: remove it, and move the allow rules it
+ * also overrode to ask so they keep asking. When anything not listed is allowed, removing it would
+ * allow more, so no narrowing is offered.
+ */
+export function shadowedRules(cfg: PersonaConfig["permissions"], kept: string[]): import("@ph/shared").ShadowedRule[] {
+  const out: import("@ph/shared").ShadowedRule[] = [];
+  const policy = new PermissionPolicy(cfg, []);
+  for (const rule of kept) {
+    if (rule.startsWith("net:") || rule.startsWith("cred:")) continue;
+    const call = sampleCall(rule);
+    if (!call) continue;
+    const ev = policy.evaluate(call.tool, call.input);
+    if (ev.mode !== "ask" || !ev.rule.startsWith("ask: ")) continue;
+    const ask = ev.rule.slice(5);
+    if (cfg.default === "allow") {
+      out.push({ rule, ask, narrow: null });
+      continue;
+    }
+    const only = new PermissionPolicy({ ...cfg, deny: [], allow: [], ask: [ask] }, []);
+    const moveToAsk = cfg.allow.filter((a) => a !== rule && !kept.includes(a)).filter((a) => {
+      const c = sampleCall(a);
+      return !c || only.evaluate(c.tool, c.input).mode === "ask";
+    });
+    out.push({ rule, ask, narrow: { removeAsk: ask, moveToAsk, defaultMode: cfg.default } });
+  }
+  return out;
+}

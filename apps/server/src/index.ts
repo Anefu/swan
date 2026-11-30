@@ -10,6 +10,8 @@ import { applyNetwork, loadExtraCas } from "./network.js";
 import { migrateConnections } from "./connections/migrate.js";
 import { ModelCatalog } from "./catalog.js";
 import { DiffStore } from "./diffs.js";
+import { SnapshotStore } from "./snapshots.js";
+import { MentionIndex } from "./mentions.js";
 import { TrackerStore } from "./tracker.js";
 import { TriggerManager } from "./triggers.js";
 import { MemoryStore } from "./memory.js";
@@ -95,6 +97,8 @@ async function main() {
   const memory = new MemoryStore();
   const tracker = new TrackerStore();
   const diffs = new DiffStore();
+  const snapshots = new SnapshotStore();
+  const mentions = new MentionIndex();
   const usage = new UsageLedger();
   await usage.load();
   const catalog = new ModelCatalog(settings, secrets, providers);
@@ -103,7 +107,7 @@ async function main() {
   let sessions: SessionManager;
   const presence: Presence = { away: false };
   sessions = new SessionManager({
-    settings, runtime, presence, proxy, connections, personas, skills, providers, memory, tracker, diffs, usage, attachments, catalog,
+    settings, runtime, presence, proxy, connections, personas, skills, providers, memory, tracker, diffs, snapshots, usage, attachments, catalog,
     broadcast: hub.broadcast,
     onApprovalsChanged: () => hub.broadcast({ type: "approvals.updated", approvals: sessions.pendingApprovals() }),
   });
@@ -147,7 +151,7 @@ async function main() {
   proxy.on("event", (e) => hub.broadcast({ type: "egress", event: e }));
 
   settings.port = await choosePort(settings.port, portFallback);
-  const { port } = await startApi({ settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, tracker, triggers, diffs }, hub);
+  const { port } = await startApi({ settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, tracker, triggers, diffs, snapshots, mentions }, hub);
   await lock.update({ port, proxyPort: settings.proxyPort });
   log.info("main", `harness home: ${paths.home}`);
   void tellLauncher({ type: "ready", url: `http://127.0.0.1:${port}/`, port, proxyPort: settings.proxyPort, home: paths.home, version: VERSION });
