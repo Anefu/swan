@@ -30,11 +30,15 @@ function parseDefault(raw: string, f: Omit<Field, "default" | "hasDefault" | "te
   if (/^".*"$/s.test(t)) return JSON.parse(t) as unknown;
   if (f.base === "string" && !f.array) return t;
   if (f.base === "enum" && !f.array) return t;
-  try {
-    return JSON.parse(t) as unknown;
-  } catch {
-    throw new SpecError(`default ${JSON.stringify(t)} isn't a ${f.base}${f.array ? "[]" : ""}: write it as JSON`);
+  for (const text of [t, t.includes('"') ? null : t.replace(/'/g, '"')]) {
+    if (text === null) continue;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      // next
+    }
   }
+  throw new SpecError(`default ${JSON.stringify(t)} isn't a ${f.base}${f.array ? "[]" : ""}: write it as JSON`);
 }
 
 export function parseField(spec: Spec, at = "value"): Field {

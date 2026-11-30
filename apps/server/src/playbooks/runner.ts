@@ -190,6 +190,7 @@ export class PlaybookRun {
   private turnsUsed = 0;
   /** True while the record is being fed back: nothing is shown or executed again. */
   replaying = false;
+  private detached = false;
 
   constructor(
     summary: RunSummary,
@@ -215,6 +216,7 @@ export class PlaybookRun {
   }
 
   private set(patch: Partial<RunSummary>) {
+    if (this.detached) return;
     this.summary = { ...this.summary, ...patch, updatedAt: nowIso() };
     void this.files.saveSummary(this.summary);
     this.hooks.changed(this.summary);
@@ -331,6 +333,14 @@ export class PlaybookRun {
     if (this.summary.status === "queued" || !this.done) this.finish("stopped", "Stopped by you");
   }
 
+  /** Swan exits: leave the run as it is on disk (it resumes on the next start). */
+  detach() {
+    this.detached = true;
+    this.files.freeze();
+    this.abort.abort();
+    this.engine?.kill(new FatalError("Swan stopped"));
+  }
+
   /** The user edited the state on the run's page: saved, recorded, used from the next iteration. */
   async editState(next: Record<string, unknown>) {
     const r = zodRecord(this.stateFields).safeParse(next);
@@ -339,6 +349,9 @@ export class PlaybookRun {
     Object.assign(this.state, r.data);
     this.saved = { n: this.saved?.n ?? 0, state: r.data, at: nowIso(), hash: this.summary.hash, edits: [...(this.saved?.edits ?? []), { at: nowIso(), by: "user" }] };
     await this.files.saveState(this.saved);
+    // The body sees it at once; after a restart it starts from this state.
+    this.engine?.replaceState(r.data);
+    this.addStep("log", "You edited the state", JSON.stringify(r.data), "done");
     this.hooks.stepsChanged();
   }
 

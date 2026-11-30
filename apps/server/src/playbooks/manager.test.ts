@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ChatItem, PendingApproval, PlanState, RunSummary } from "@ph/shared";
 import { describe, expect, it } from "vitest";
+import { waitUntil } from "./host.js";
 import { PlaybookLibrary, personaPlaybookDir } from "./library.js";
 import { RunManager, RunRefused, type RunHosts } from "./manager.js";
 import type { CommandRequest, RunEnv } from "./runner.js";
@@ -33,7 +34,7 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
       playbook: extras.playbook,
       spend: extras.spend,
       now: () => Date.now(),
-      wait: (t, signal) => new Promise((res, rej) => (t <= Date.now() ? res() : signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true }))),
+      wait: waitUntil,
       timer: (_t, signal) => new Promise((_r, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
       plan: extras.plan,
     }),
@@ -181,5 +182,40 @@ describe("runs", () => {
     expect((await ended(m, r.id)).result).toBe(42);
     const d = await m.start("p", "deep", {}, { kind: "hand", label: "you" });
     expect((await ended(m, d.id)).statusDetail).toMatch(/one level deep/);
+  });
+});
+
+describe("durable runs", () => {
+  it("survive a restart in a sleep, wake once when overdue, and keep their state", async () => {
+    const ran: string[] = [];
+    const cmds = async (r: CommandRequest) => (ran.push(r.line), { code: 0, stdout: "", stderr: "" });
+    const lib = new PlaybookLibrary(personas());
+    await lib.save("p", "loop", `export const meta = { name: "loop", state: { n: "number = 0" } };\nfor (;;) { await run\`tick \${state.n}\`; state.n++; await checkpoint(); if (state.n === 3) return state.n; await sleep(400); }`);
+    const a = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    const r = await a.start("p", "loop", {}, { kind: "hand", label: "you" });
+    for (let i = 0; i < 100 && a.get(r.id)?.summary.status !== "sleeping"; i++) await new Promise((res) => setTimeout(res, 10));
+    a.detachAll(); // Swan stops while it sleeps
+    await new Promise((res) => setTimeout(res, 600)); // and stays stopped past the wake-up
+    const b = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    await b.load();
+    const end = await b.waitFor(r.id);
+    expect(end).toMatchObject({ status: "done", result: 3, iterations: 3 });
+    expect(ran).toEqual(["tick 0", "tick 1", "tick 2"]);
+  });
+
+  it("take your edit of the state at once", async () => {
+    const ran: string[] = [];
+    const { lib, m } = await setup(async (r) => (ran.push(r.line), { code: 0, stdout: "", stderr: "" }));
+    await lib.save("p", "seen", `export const meta = { name: "seen", state: { suggested: "string[] = ['a']" } };\nfor (;;) { await run\`have \${state.suggested.length}\`; await checkpoint(); await sleep("1h"); }`);
+    const r = await m.start("p", "seen", {}, { kind: "hand", label: "you" });
+    for (let i = 0; i < 100 && m.get(r.id)?.summary.status !== "sleeping"; i++) await new Promise((res) => setTimeout(res, 10));
+    await expect(m.editState(r.id, { suggested: ["a"], extra: 1 })).rejects.toThrow(/state/);
+    const d = await m.editState(r.id, { suggested: [] });
+    expect(d.state).toEqual({ suggested: [] });
+    expect(d.stateEdits).toHaveLength(1);
+    m.control(r.id, "wake");
+    for (let i = 0; i < 100 && ran.length < 2; i++) await new Promise((res) => setTimeout(res, 10));
+    expect(ran).toEqual(["have 1", "have 0"]);
+    m.control(r.id, "stop");
   });
 });

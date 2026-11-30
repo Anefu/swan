@@ -65,8 +65,20 @@ export class RunFiles {
     this.spendQ = q.spend;
   }
 
+  private frozen = false;
+
   private f(name: string) {
     return path.join(this.dir, name);
+  }
+
+  /** Queue a write, unless the run was detached. */
+  private w(q: Serial, fn: () => Promise<void>) {
+    return this.frozen ? Promise.resolve() : q.run(fn);
+  }
+
+  /** Writes from now on are dropped: the run was detached (Swan stopping, or a test of a restart). */
+  freeze() {
+    this.frozen = true;
   }
 
   async ensure() {
@@ -75,7 +87,7 @@ export class RunFiles {
 
   saveSummary(s: RunSummary) {
     const text = JSON.stringify(s, null, 1);
-    return this.summaryQ.run(() => writeFileAtomic(this.f("run.json"), text, 0o600));
+    return this.w(this.summaryQ, () => writeFileAtomic(this.f("run.json"), text, 0o600));
   }
 
   async loadSummary(): Promise<RunSummary> {
@@ -84,11 +96,11 @@ export class RunFiles {
 
   appendRecord(e: RecordEntry) {
     const line = JSON.stringify(e) + "\n";
-    return this.recordQ.run(() => fs.appendFile(this.f("record.jsonl"), line, { mode: 0o600 }));
+    return this.w(this.recordQ, () => fs.appendFile(this.f("record.jsonl"), line, { mode: 0o600 }));
   }
 
   resetRecord() {
-    return this.recordQ.run(() => writeFileAtomic(this.f("record.jsonl"), "", 0o600));
+    return this.w(this.recordQ, () => writeFileAtomic(this.f("record.jsonl"), "", 0o600));
   }
 
   /** The record folded by seq: later lines for a seq replace earlier ones. */
@@ -117,7 +129,7 @@ export class RunFiles {
 
   saveState(s: SavedState) {
     const text = JSON.stringify(s, null, 1);
-    return this.stateQ.run(() => writeFileAtomic(this.f("state.json"), text, 0o600));
+    return this.w(this.stateQ, () => writeFileAtomic(this.f("state.json"), text, 0o600));
   }
 
   async loadState(): Promise<SavedState | null> {
@@ -130,7 +142,7 @@ export class RunFiles {
 
   saveIterations(it: RunIteration[]) {
     const text = JSON.stringify(it);
-    return this.stepsQ.run(() => writeFileAtomic(this.f("steps.json"), text, 0o600));
+    return this.w(this.stepsQ, () => writeFileAtomic(this.f("steps.json"), text, 0o600));
   }
 
   async loadIterations(): Promise<RunIteration[]> {
@@ -150,7 +162,7 @@ export class RunFiles {
       s.byDay["0000-00-00"] = (s.byDay["0000-00-00"] ?? 0) + old.reduce((n, [, v]) => n + v, 0);
     }
     const text = JSON.stringify(s);
-    return this.spendQ.run(() => writeFileAtomic(this.f("spend.json"), text, 0o600));
+    return this.w(this.spendQ, () => writeFileAtomic(this.f("spend.json"), text, 0o600));
   }
 
   async loadSpend(): Promise<{ byDay: Record<string, number>; unpriced: boolean }> {

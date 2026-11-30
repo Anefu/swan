@@ -306,6 +306,12 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     return this.detail(id);
   }
 
+  /** Swan exits: runs stay as they are on disk and resume on the next start. */
+  detachAll() {
+    for (const r of this.runs.values()) r.detach();
+    this.runs.clear();
+  }
+
   stopAll(personaId?: string) {
     for (const r of this.runs.values()) if (!personaId || r.summary.personaId === personaId) r.stop();
   }

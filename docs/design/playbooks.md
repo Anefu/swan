@@ -254,7 +254,7 @@ format as real runs, so a real run can be saved as a test fixture.
 4. **Runs and conversations**: a run started from a conversation reports back into it. Runs started
    by a schedule, a watcher or another trigger get their own run page and no conversation. The same
    default applies to today's schedules and watchers: their turns get a run page, not a conversation.
-5. **State schema syntax**: still open (compact form or zod / JSON Schema), decided when building.
+5. **State schema syntax**: the compact form (decided while building, see below).
 6. **Workspace-mode write gap**: closed before playbooks can pre-approve anything, by accepting
    persona and playbook changes only through Swan's UI and API and checking each playbook's hash
    before a run.
@@ -333,3 +333,17 @@ Recorded as each stage was built; these override the text above where they diffe
     name (`run_playbook(deploy-*)`). A run started from a conversation shows its steps in that
     conversation's plan list (`source: "playbook"`) and reports back there when it ends, unless the
     agent waited for it; a step of a playbook can't call `run_playbook` (use `playbook()` in code).
+11. **State schema: the compact form.** `meta.inputs`, `meta.state` and an `agent()` step's
+    `output` use one syntax: `"string"`, `"number = 3"`, `"integer"`, `"boolean?"`, `"string[] = []"`,
+    `"object"`, `"any"`, `"close|fix|nothing"` (one of these words), or a nested object of such specs.
+    A default after `=` is bare text for strings (`"string = master"`), otherwise JSON (single quotes
+    are accepted: `"string[] = ['a']"`). Chosen over zod or JSON Schema because meta is a plain
+    literal read before any code runs, every field fits on one line, and the same specs give the
+    agent step's tool its JSON Schema. Every state field needs a default (or `?`). State outside the
+    declared shape is refused at `checkpoint()`; `checkpoint(summary)` names the iteration on the run's
+    page (otherwise its last suggestion or notification, or "Nothing new").
+12. **Editing state** on the run's page is checked against `meta.state`, saved, recorded, and
+    reaches the running body at once (its `state` object changes in place).
+13. **Concurrency keys** are strings with `${inputs.name}` (or `${name}`) filled in, shared by all
+    personas: they name a resource ("deploy-Y"). `queue` starts the next run when the holder ends,
+    `skip` refuses to start (the caller is told which run holds the key), `cancel` stops the holders.

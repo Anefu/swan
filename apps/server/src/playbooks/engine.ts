@@ -312,6 +312,13 @@ export class Engine {
     }
   }
 
+  /** The user edited the run's state: the body's `state` object takes the new values in place. */
+  replaceState(next: Record<string, unknown>) {
+    if (this.disposed || this.killed) return;
+    const h = this.eval(`(() => { const s = globalThis.state; for (const k of Object.keys(s)) delete s[k]; Object.assign(s, ${JSON.stringify(next)}); })()`, "state.js");
+    h.dispose();
+  }
+
   dispose() {
     if (this.disposed) return;
     this.killed ??= new Error("disposed");
