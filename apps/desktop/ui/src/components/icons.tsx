@@ -126,3 +126,11 @@ export const IconImage = make(
   </>,
 );
 export const IconReply = make(<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />);
+export const IconMore = make(
+  <>
+    <circle cx="5" cy="12" r="1.7" />
+    <circle cx="12" cy="12" r="1.7" />
+    <circle cx="19" cy="12" r="1.7" />
+  </>,
+  true,
+);

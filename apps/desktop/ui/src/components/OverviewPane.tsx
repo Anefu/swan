@@ -249,7 +249,7 @@ function TriggersCard({ persona }: { persona: PersonaSummary }) {
     <Card line>
       <CardHead
         id="ov-triggers"
-        title="Triggers"
+        title="Schedules"
         onOpen={() => open("triggers")}
         summary={
           <span>

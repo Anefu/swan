@@ -79,7 +79,7 @@ function Text({ label, value, onChange, mono, placeholder, rows }: { label: stri
 }
 
 /** Schedules, watchers and what triggered turns may do, inside the persona's settings. */
-export function TriggersEditor({ d, update }: { d: PersonaConfigView; update: (fn: (x: PersonaConfigView) => void) => void }) {
+export function TriggersEditor({ d, update, part }: { d: PersonaConfigView; update: (fn: (x: PersonaConfigView) => void) => void; part: "schedules" | "away" }) {
   const schedules = d.schedules ?? [];
   const watchers = d.watchers ?? [];
   const un: UnattendedView = d.unattended ?? { allow: [], credentials: {}, maxTurnsPerDay: 30 };
@@ -88,6 +88,43 @@ export function TriggersEditor({ d, update }: { d: PersonaConfigView; update: (f
   const setS = (i: number, fn: (s: ScheduleView) => void) => update((x) => fn(x.schedules![i]!));
   const setW = (i: number, fn: (w: WatcherView) => void) => update((x) => fn(x.watchers![i]!));
   const setU = (fn: (u: UnattendedView) => void) => update((x) => fn((x.unattended ??= { allow: [], credentials: {}, maxTurnsPerDay: 30 })));
+
+  if (part === "away")
+    return (
+      <>
+        <p className="hint">What a turn started by a schedule or watcher may do. Anything else that would ask you is refused, and new hosts always are.</p>
+        <Text
+          label="Allowed without asking (one rule per line, as in Permissions)"
+          mono
+          rows={3}
+          value={un.allow.join("\n")}
+          placeholder={"read_file\nbash(git *)"}
+          onChange={(v) => setU((u) => void (u.allow = v.split("\n")))}
+        />
+        <Text
+          label="Credential rules that ask, allowed anyway (connection/CREDENTIAL rule, one per line)"
+          mono
+          rows={2}
+          value={creds}
+          placeholder="gitlab/GITLAB_TOKEN POST /api/v4/projects/*/merge_requests/*/notes"
+          onChange={(v) => {
+            setCreds(v);
+            setU((u) => void (u.credentials = parseCreds(v)));
+          }}
+        />
+        <label className="field">
+          <span className="field-label">Triggered turns a day</span>
+          <input
+            className="input short"
+            type="number"
+            min={0}
+            max={1000}
+            value={un.maxTurnsPerDay}
+            onChange={(e) => setU((u) => void (u.maxTurnsPerDay = Number(e.target.value || 0)))}
+          />
+        </label>
+      </>
+    );
 
   return (
     <>
@@ -221,38 +258,6 @@ export function TriggersEditor({ d, update }: { d: PersonaConfigView; update: (f
         ))}
       </div>
 
-      <h4>Unattended runs</h4>
-      <p className="hint">What a turn started by a schedule or watcher may do. Anything else that would ask you is refused, and new hosts always are.</p>
-      <Text
-        label="Allowed without asking (one rule per line, as in Permissions)"
-        mono
-        rows={3}
-        value={un.allow.join("\n")}
-        placeholder={"read_file\nbash(git *)"}
-        onChange={(v) => setU((u) => void (u.allow = v.split("\n")))}
-      />
-      <Text
-        label="Credential rules that ask, allowed anyway (connection/CREDENTIAL rule, one per line)"
-        mono
-        rows={2}
-        value={creds}
-        placeholder="gitlab/GITLAB_TOKEN POST /api/v4/projects/*/merge_requests/*/notes"
-        onChange={(v) => {
-          setCreds(v);
-          setU((u) => void (u.credentials = parseCreds(v)));
-        }}
-      />
-      <label className="field">
-        <span className="field-label">Triggered turns a day</span>
-        <input
-          className="input short"
-          type="number"
-          min={0}
-          max={1000}
-          value={un.maxTurnsPerDay}
-          onChange={(e) => setU((u) => void (u.maxTurnsPerDay = Number(e.target.value || 0)))}
-        />
-      </label>
     </>
   );
 }

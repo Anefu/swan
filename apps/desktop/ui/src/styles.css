@@ -3354,3 +3354,296 @@ a.btn {
   white-space: nowrap;
 }
 
+
+/* ---------- Persona settings, grouped ---------- */
+
+.set-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.set-group-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.set-group-label {
+  padding: 4px 4px 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.set-group {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  background: none;
+  border: none;
+  border-radius: 13px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.set-row:hover {
+  background: var(--surface);
+}
+.set-row > svg {
+  flex: none;
+  color: var(--ink-2);
+}
+.set-row-title {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.set-row-sum {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.set-row-sum.tone-error {
+  color: var(--error);
+}
+.unsaved-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.set-foot .row {
+  align-items: center;
+}
+
+.more-menu {
+  position: relative;
+}
+.more-menu-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  width: 190px;
+  padding: 5px;
+}
+
+/* "Allowed for this conversation": the one card that appears only while something is allowed. */
+.allowed-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: 14px;
+}
+.allowed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.allowed-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+.allowed-kind {
+  flex: none;
+  width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.allowed-text {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-hover {
+  opacity: 0;
+}
+.allowed-row:hover .row-hover,
+.row-hover:focus-visible {
+  opacity: 1;
+}
+.muted-link {
+  color: var(--ink-2);
+}
+
+/* ---------- Rule rows ---------- */
+
+.rule-default {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mode-switch {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  background: var(--surface);
+  border-radius: var(--r);
+}
+.mode-btn {
+  padding: 5px 10px;
+  background: none;
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.mode-btn.is-on {
+  background: var(--raised);
+  color: var(--ink);
+}
+.mode-switch.sm {
+  background: var(--raised);
+  border-radius: 7px;
+}
+.mode-switch.sm .mode-btn {
+  padding: 3px 8px;
+  font-size: 12.5px;
+}
+.mode-switch.sm .mode-btn.is-on {
+  background: var(--hover);
+}
+.rule-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rule-add {
+  position: relative;
+}
+.rule-add-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border-radius: var(--r);
+  color: var(--ink-2);
+}
+.rule-add-field:focus-within {
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.rule-add-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.rule-suggest {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+}
+.rule-option {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  cursor: pointer;
+}
+.rule-option .grow {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rule-option.is-active {
+  background: var(--hover);
+}
+.rule-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px 4px 4px 6px;
+  border-radius: var(--r);
+}
+.rule-row:hover,
+.rule-row:focus-within {
+  background: var(--surface);
+}
+.rule-pattern {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rule-mode {
+  flex: none;
+  width: 44px;
+  text-align: right;
+}
+.mode-allow {
+  color: var(--ok);
+}
+.mode-ask {
+  color: var(--attention);
+}
+.mode-deny {
+  color: var(--error);
+}
+/* The control stays in the tab order (width 0) and opens up on hover or focus, replacing the word. */
+.rule-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+.rule-row:hover .rule-controls,
+.rule-row:focus-within .rule-controls {
+  width: auto;
+  overflow: visible;
+  opacity: 1;
+}
+.rule-row:hover .rule-mode,
+.rule-row:focus-within .rule-mode {
+  display: none;
+}

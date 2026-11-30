@@ -185,14 +185,19 @@ export function TriggersPane({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="pane">
-      <PaneHead title="Triggers" sub={persona?.name} onBack={onBack} backLabel="Back to overview" />
+      <PaneHead title="Schedules" sub={persona?.name} onBack={onBack} backLabel="Back to overview" />
       <div className="pane-body">
         {error && <p className="foot-error">{error}</p>}
         {!data && !error && <Spinner />}
         {data && data.triggers.length === 0 && (
-          <Empty title="No schedules or watchers">
-            <p className="small muted">Add schedules and watchers to the persona's YAML. See “Schedules and watchers” in the README.</p>
-          </Empty>
+          <Empty
+            title="No schedules or watchers"
+            action={
+              <button type="button" className="btn" onClick={() => actions.openSettings({ section: "triggers" })}>
+                Add one in Settings
+              </button>
+            }
+          />
         )}
         {data && data.triggers.length > 0 && (
           <>

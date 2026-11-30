@@ -17,7 +17,7 @@ export function MemoryUsagePane({ mode, onBack }: { mode: "memory" | "usage"; on
   const bodyRef = useRef<HTMLDivElement>(null);
   const ps: MemoryPaneState = (persona && state.memoryPane[persona.id]) || DEFAULT_MEMORY_PANE;
   const scrollKey = persona ? `${persona.id}:${mode}:${mode === "memory" ? ps.sub : ""}` : "";
-  const title = mode === "memory" ? "Memory" : "Usage";
+  const title = mode === "memory" ? "Memory" : "Context";
 
   useEffect(() => {
     const el = bodyRef.current;
@@ -666,7 +666,7 @@ function UsageView({ persona, ps, set }: { persona: PersonaSummary; ps: MemoryPa
             <Spinner size={12} /> Loading…
           </div>
         ) : !u ? (
-          <Unavailable what="Usage" error={usage.error ?? ""} missing={usage.missing} onRetry={usage.reload} />
+          <Unavailable what="Context" error={usage.error ?? ""} missing={usage.missing} onRetry={usage.reload} />
         ) : (
           <>
             <Totals t={u.total} />
