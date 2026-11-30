@@ -895,7 +895,7 @@ function PersonaSettings({
 
         <Section id="connections">
           <p className="hint">
-            Rules say what each credential may be used for. Checked deny, then ask, then allow; a request nothing allows goes out
+            Rules say what each credential may be used for. Deny wins, then Ask, then Allow; a request nothing allows goes out
             without the credential. Values are managed in{" "}
             <button type="button" className="link-btn inline" onClick={actions.openSwanSettings}>
               Swan settings
@@ -1647,11 +1647,10 @@ function RuleEditor({
   }, [custom]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="rule-edit" id={id}>
-      <div className="row gap wrap">
-        <label>
+      <div className="rule-head">
+        <label className="mini-select">
           <span className="sr-only">Credential for rule {label}</span>
           <select
-            className="input"
             value={showInput ? CUSTOM : rule.credential}
             onChange={(e) => {
               const v = e.target.value;
@@ -1671,9 +1670,9 @@ function RuleEditor({
             <option value={CUSTOM}>Name or pattern…</option>
           </select>
         </label>
-        <label>
+        <label className="mini-select">
           <span className="sr-only">API for rule {label}</span>
-          <select className="input" value={rule.api} onChange={(e) => onChange((r) => void (r.api = e.target.value as RuleApi))}>
+          <select value={rule.api} onChange={(e) => onChange((r) => void (r.api = e.target.value as RuleApi))}>
             {RULE_APIS.map((a) => (
               <option key={a} value={a}>
                 {RULE_API_LABEL[a]}
@@ -1681,6 +1680,22 @@ function RuleEditor({
             ))}
           </select>
         </label>
+        <PresetSwitch
+          label={`Preset for rule ${label}`}
+          presets={[...Object.keys(presets), CUSTOM_PRESET]}
+          value={customPatterns ? CUSTOM_PRESET : inEffect}
+          onChange={(name) => {
+            const p = presets[name];
+            if (p) {
+              setCustomOpen(false);
+              onChange((r) => Object.assign(r, clone(p)));
+            } else setCustomOpen(true);
+          }}
+        />
+        <span className="grow" />
+        <button type="button" className="icon-btn sm" aria-label={`Remove rule ${label}`} onClick={onRemove}>
+          <IconX size={13} />
+        </button>
       </div>
       {showInput && (
         <label>
@@ -1697,21 +1712,6 @@ function RuleEditor({
         </label>
       )}
       {error && <span className="field-error">{error}</span>}
-      <div className="rule-default">
-        <span className="grow small muted">Rules</span>
-        <PresetSwitch
-          label={`Preset for rule ${label}`}
-          presets={[...Object.keys(presets), CUSTOM_PRESET]}
-          value={customPatterns ? CUSTOM_PRESET : inEffect}
-          onChange={(name) => {
-            const p = presets[name];
-            if (p) {
-              setCustomOpen(false);
-              onChange((r) => Object.assign(r, clone(p)));
-            } else setCustomOpen(true);
-          }}
-        />
-      </div>
       {customPatterns && (
         <RuleRows
           label={`Patterns for ${label}`}
@@ -1721,12 +1721,6 @@ function RuleEditor({
           placeholder={`Add a pattern, e.g. ${PATTERN_HINT[rule.api].split("e.g. ")[1] ?? ""}`}
         />
       )}
-      <div className="row gap">
-        <span className="grow" />
-        <button type="button" className="link-btn line-action" aria-label={`Remove rule ${label}`} onClick={onRemove}>
-          Remove rule
-        </button>
-      </div>
     </div>
   );
 }

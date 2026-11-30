@@ -77,6 +77,10 @@ describe("events to notifications", () => {
     const st = new NotifyState();
     st.reset([]);
     expect(st.sessionUpdated(session("idle"))).toEqual([]); // first sight: nothing changed
+    st.sessionUpdated(session("starting"));
+    expect(st.sessionUpdated(session("idle"))).toEqual([]); // the sandbox is ready: no turn ended
+    st.sessionUpdated(session("starting"));
+    expect(st.sessionUpdated(session("error"))[0]).toMatchObject({ kind: "failed" }); // the sandbox could not start
     st.sessionUpdated(session("running"));
     expect(st.sessionUpdated(session("awaiting_approval"))).toEqual([]);
     expect(st.sessionUpdated(session("idle"))).toEqual([{ kind: "finished", title: "Swan finished", body: "Raise the pool size", sessionId: "s1" }]);

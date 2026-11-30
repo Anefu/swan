@@ -113,7 +113,8 @@ export class NotifyState {
     const name = this.personaName(s.personaId);
     const what = s.title && s.title !== "New conversation" ? s.title : "";
     if (s.status === "error") return [{ kind: "failed", title: `${name} stopped with an error`, body: s.statusDetail || what || "Open the conversation to see why.", sessionId: s.id }];
-    if (s.status === "idle") return [{ kind: "finished", title: `${name} finished`, body: what || "Done.", sessionId: s.id }];
+    // Idle after starting is the sandbox being ready, not a turn ending.
+    if (s.status === "idle" && before !== "starting") return [{ kind: "finished", title: `${name} finished`, body: what || "Done.", sessionId: s.id }];
     return []; // stopped: you stopped it
   }
 

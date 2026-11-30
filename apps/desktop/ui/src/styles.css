@@ -3862,3 +3862,19 @@ html[data-highlight="off"] .md .tok {
   flex: none;
   margin-right: 4px;
 }
+.rule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.rule-head .mini-select select {
+  padding-left: 8px;
+  padding-right: 24px;
+  background-position: right 7px center;
+  font-size: 13px;
+}
+.rule-head .grow {
+  flex: 1 1 0;
+  min-width: 0;
+}
