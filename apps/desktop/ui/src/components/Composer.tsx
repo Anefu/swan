@@ -73,6 +73,8 @@ export function Composer({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const commands = useCommands(persona);
   const working = isWorking(session);
+  const items = sessionId ? state.transcripts[sessionId]?.items : undefined;
+  const asked = useMemo(() => !!items?.some((it) => it.kind === "tool_call" && it.name === "ask_user" && it.status === "pending_approval"), [items]);
   const menuId = useId();
 
   const slashQuery = /^\/(\S*)$/.exec(text)?.[1] ?? null;
@@ -298,7 +300,7 @@ export function Composer({
             ref={taRef}
             rows={1}
             value={text}
-            placeholder={quotes.length ? `Anything else for ${persona.name}? (optional)` : `Message ${persona.name}`}
+            placeholder={quotes.length ? `Anything else for ${persona.name}? (optional)` : asked ? `Answer ${persona.name}'s question…` : `Message ${persona.name}`}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}

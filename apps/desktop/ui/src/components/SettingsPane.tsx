@@ -459,7 +459,7 @@ function PersonaSettings({ draftKey, persona }: { draftKey: string; persona: Per
   const credAllowances = (session?.allowances ?? []).filter(isCredentialAllowance);
   const toolAllowances = (session?.allowances ?? []).filter((r) => !r.startsWith("net:") && !isCredentialAllowance(r));
 
-  /** Keep a host approved "until stopped": save it to the persona now, then drop the temporary allowance. */
+  /** Keep a host approved "for this conversation": save it to the persona now, then drop the temporary allowance. */
   const keepHost = async (sessionId: string, rule: string) => {
     if (!persona) return;
     const host = rule.slice(4);
@@ -663,7 +663,7 @@ function PersonaSettings({ draftKey, persona }: { draftKey: string; persona: Per
                   d.networkAllow.length && listSummary(d.networkAllow, "host"),
                   d.networkInternal.length && `${d.networkInternal.length} internal`,
                   d.networkOtherCredentials?.length && `${d.networkOtherCredentials.length} other credentials`,
-                  netAllowances.length && `${netAllowances.length} until stopped`,
+                  netAllowances.length && `${netAllowances.length} for this conversation`,
                 ]
                   .filter(Boolean)
                   .join(" · ")
@@ -716,7 +716,7 @@ function PersonaSettings({ draftKey, persona }: { draftKey: string; persona: Per
           {netAllowances.length > 0 && session && (
             <div className="approved-hosts">
               <Fold summary={`Approved in the conversation · ${netAllowances.length}`}>
-              <p className="hint">Allowed until the agent is stopped. Keep saves the host to this persona now.</p>
+              <p className="hint">Allowed for this conversation, until it is stopped. Keep saves the host to this persona now.</p>
               <ul className="plain-list">
                 {netAllowances.map((rule) => {
                   const host = rule.slice(4);
@@ -724,7 +724,7 @@ function PersonaSettings({ draftKey, persona }: { draftKey: string; persona: Per
                   return (
                     <li key={rule} className="row gap">
                       <span className="grow">
-                        <span className="mono">{host}</span> <span className="muted small">· until stopped</span>
+                        <span className="mono">{host}</span> <span className="muted small">· for this conversation</span>
                       </span>
                       {busy && <Spinner size={10} />}
                       <button type="button" className="btn sm" disabled={!!hostBusy} onClick={() => void keepHost(session.id, rule)}>
@@ -758,7 +758,7 @@ function PersonaSettings({ draftKey, persona }: { draftKey: string; persona: Per
             Object.keys(d.connections).length + credAllowances.length
               ? [
                   Object.keys(d.connections).length && listSummary(Object.keys(d.connections), "connection"),
-                  credAllowances.length && `${credAllowances.length} until stopped`,
+                  credAllowances.length && `${credAllowances.length} for this conversation`,
                 ]
                   .filter(Boolean)
                   .join(" · ")
@@ -793,7 +793,7 @@ function PersonaSettings({ draftKey, persona }: { draftKey: string; persona: Per
           {credAllowances.length > 0 && session && (
             <div className="approved-hosts">
               <h4>Allowed in the conversation</h4>
-              <p className="hint">From “Allow until stopped”. They end when the agent stops and never edit the persona.</p>
+              <p className="hint">From “Allow for this conversation”. They end when the conversation is stopped and never edit the persona.</p>
               <ul className="plain-list">
                 {credAllowances.map((rule) => (
                   <li key={rule} className="row gap">
@@ -859,7 +859,7 @@ function PersonaSettings({ draftKey, persona }: { draftKey: string; persona: Per
             <div className="allowances">
               <h4>Temporary allowances</h4>
               <p className="hint">
-                From “Allow … until stopped”. They end when the agent stops or Swan restarts; they never edit the persona. Hosts and
+                From “Allow … for this conversation”. They end when the conversation is stopped or Swan restarts; they never edit the persona. Hosts and
                 credential uses approved this way are listed under Allowed hosts and Connections.
               </p>
               {!session || toolAllowances.length === 0 ? (

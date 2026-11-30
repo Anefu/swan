@@ -312,7 +312,7 @@ export class SessionCredentials {
             this.host.notice("error", `Could not save the rule: ${errMsg(e)}`);
           }
         }
-        return done(true, "done", `Allowed requests matching "${v.rule}" until the agent is stopped.`);
+        return done(true, "done", `Allowed requests matching "${v.rule}" for this conversation.`);
       });
     this.asking.set(key, p);
     return p;

@@ -1166,29 +1166,123 @@ button.line:focus-visible .chev,
 .prompt {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   margin: 6px 0 6px 6px;
-  padding: 10px 14px;
-  background: var(--attention-soft);
-  border-radius: var(--r-lg);
+  padding: 16px 18px;
+  background: var(--surface);
+  border-radius: 12px;
   scroll-margin: 96px;
 }
-.prompt:focus-visible {
-  outline: 2px solid var(--attention);
-  outline-offset: 4px;
+.prompt:focus-visible,
+.prompt:focus-within {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.decision-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+}
+.decision-head strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.decision-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--attention);
+  transform: translateY(-1px);
+}
+.decision-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.prompt > p.muted {
+  margin: 0;
+}
+.decision-details {
+  padding-top: 2px;
+}
+.prompt-actions {
+  align-items: center;
+}
+.btn.ghost {
+  background: none;
+}
+.btn.ghost:hover:not(:disabled) {
+  background: var(--raised);
+}
+.split-btn {
+  position: relative;
+  display: flex;
+}
+.split-btn > .btn:first-child:not(:last-child) {
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+.split-more {
+  padding: 0 8px;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  border-left: 1px solid var(--line-soft);
+  color: var(--ink-2);
+}
+.decision-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: 280px;
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+}
+.menu-item.stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.question-option {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: var(--r);
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.question-option:hover:not(:disabled) {
+  background: var(--hover);
+}
+.question-option.is-on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.question-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
 }
 .prompt-q {
   margin: 0;
   font-size: 15px;
-}
-.question {
-  margin: 2px 0 2px 2px;
-  border-radius: var(--r-sm);
-  scroll-margin: 96px;
-}
-.question:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 4px;
 }
 .question-q {
   margin: 0 0 8px;

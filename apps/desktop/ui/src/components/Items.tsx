@@ -4,7 +4,6 @@ import {
   AGENT_CONTROL_TOOLS,
   agentLive,
   agentState,
-  allowScopeLabel,
   consequence,
   describeTool,
   mountFor,
@@ -17,7 +16,7 @@ import { attachmentFileUrl } from "../api";
 import { attachmentPreviews, modelLabel, useStore } from "../store";
 import { basename, cls, EFFORT_LABEL, exitCode, fmtBytes, fmtDuration, isEditableTarget, isRecord, prettyJson, toolDisplayName, useNow } from "../util";
 import { DeviceCodePanel } from "./DeviceCode";
-import { IconChevronRight, IconFile, IconRepeat } from "./icons";
+import { IconChevronDown, IconChevronRight, IconFile, IconRepeat } from "./icons";
 import { splitQuotes } from "../quote";
 import { Markdown } from "./Markdown";
 import { CopyButton, Fold, Kbd, Spinner } from "./ui";
@@ -686,22 +685,24 @@ function ToolInput({ item }: { item: ToolItem }) {
   );
 }
 
-// ---------- Approval prompts ----------
+// ---------- Decision cards ----------
+// One shape for every decision: the command or host as the headline; Allow · Allow for this
+// conversation ▾ · Deny; one Details fold. The same keys on every card while it has focus:
+// A allows once, ⇧A for this conversation, D denies. "Always" has no key.
 
 interface DecideHandle {
-  decide(d: ApprovalDecision): void;
+  decide(d: ApprovalDecision, pattern?: string): void;
   startDeny(): void;
 }
 
-/** A / ⇧A / D while focus is inside the prompt. ⇧A is always "until stopped". */
-function useDecisionKeys(handle: React.MutableRefObject<DecideHandle | null>, untilStopped: ApprovalDecision = "allow_always") {
+function useDecisionKeys(handle: React.MutableRefObject<DecideHandle | null>) {
   return (e: React.KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
     const k = e.key.toLowerCase();
     if (k === "a") {
       e.preventDefault();
-      handle.current?.decide(e.shiftKey ? untilStopped : "allow");
-    } else if (k === "d") {
+      handle.current?.decide(e.shiftKey ? "allow_session" : "allow");
+    } else if (k === "d" && !e.shiftKey) {
       e.preventDefault();
       handle.current?.startDeny();
     }
@@ -715,15 +716,88 @@ function useAutoFocus(ref: React.RefObject<HTMLElement | null>) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-/** The agent's question, inline: one click answers, or toggle several and Send. The message box takes any other answer. */
+/** True while focus is inside the element: key hints show only then. */
+function useFocusWithin() {
+  const [inside, setInside] = useState(false);
+  return {
+    inside,
+    props: {
+      onFocus: () => setInside(true),
+      onBlur: (e: React.FocusEvent) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setInside(false);
+      },
+    },
+  };
+}
+
+interface MenuChoice {
+  label: ReactNode;
+  hint?: string;
+  decision: ApprovalDecision;
+  pattern?: string;
+}
+
+/** The frame every decision card shares. */
+function DecisionCard({
+  item,
+  sessionId,
+  headline,
+  children,
+  details,
+  more,
+  sessionTitle,
+}: {
+  item: ToolItem;
+  sessionId: string;
+  headline: ReactNode;
+  children?: ReactNode;
+  details?: ReactNode;
+  more: MenuChoice[];
+  /** Tooltip for "Allow for this conversation": what it covers. */
+  sessionTitle: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const handle = useRef<DecideHandle | null>(null);
+  const onKeyDown = useDecisionKeys(handle);
+  const focus = useFocusWithin();
+  const [showDetails, setShowDetails] = useState(false);
+  useAutoFocus(ref);
+  const label = typeof headline === "string" ? headline : "Decision needed";
+  return (
+    <div ref={ref} id={`approval-${item.id}`} className="prompt decision" tabIndex={0} role="group" aria-label={label} onKeyDown={onKeyDown} {...focus.props}>
+      <p className="decision-head">
+        <span className="decision-dot" aria-hidden="true" />
+        <strong>{headline}</strong>
+      </p>
+      {children}
+      {item.reason && <p className="muted decision-why">{item.reason}</p>}
+      <DecisionButtons
+        item={item}
+        sessionId={sessionId}
+        handleRef={handle}
+        more={more}
+        sessionTitle={sessionTitle}
+        details={details ? { open: showDetails, toggle: () => setShowDetails(!showDetails) } : undefined}
+      />
+      {details && showDetails && <div className="decision-details small">{details}</div>}
+      {focus.inside && (
+        <p className="prompt-keys">
+          <Kbd>A</Kbd> allow · <Kbd>⇧A</Kbd> for this conversation · <Kbd>D</Kbd> deny
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The agent's question, inline: a number or a click answers; "Type an answer" goes to the message box. */
 function QuestionPrompt({ item, sessionId }: { item: ToolItem; sessionId: string }) {
   const { actions } = useStore();
   const input = item.input as { question?: string; options?: { label: string; description?: string }[]; multiple?: boolean };
   const options = input.options ?? [];
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [described, setDescribed] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const persona = useContext(PersonaName);
   useAutoFocus(ref);
 
   const send = async (chosen: string[]) => {
@@ -744,29 +818,35 @@ function QuestionPrompt({ item, sessionId }: { item: ToolItem; sessionId: string
   };
 
   return (
-    <div ref={ref} id={`approval-${item.id}`} className="question" tabIndex={0} role="group" aria-label={`Question: ${input.question ?? ""}`} onKeyDown={onKeyDown}>
-      <p className="question-q">{input.question}</p>
-      <div className="row gap wrap">
-        {options.map((o) => {
-          const on = selected.includes(o.label);
-          return (
-            <button
-              key={o.label}
-              type="button"
-              className={cls("btn sm", on && "is-on")}
-              aria-pressed={input.multiple ? on : undefined}
-              aria-description={o.description}
-              disabled={busy}
-              onClick={() => choose(o.label)}
-              onMouseEnter={() => setDescribed(o.description ?? null)}
-              onMouseLeave={() => setDescribed(null)}
-              onFocus={() => setDescribed(o.description ?? null)}
-              onBlur={() => setDescribed(null)}
-            >
-              {o.label}
-            </button>
-          );
-        })}
+    <div ref={ref} id={`approval-${item.id}`} className="prompt decision question" tabIndex={0} role="group" aria-label={`Question: ${input.question ?? ""}`} onKeyDown={onKeyDown}>
+      <p className="decision-head">
+        <span className="decision-dot" aria-hidden="true" />
+        <strong>{input.question}</strong>
+      </p>
+      {options.length > 0 && (
+        <div className="question-options">
+          {options.map((o, i) => {
+            const on = selected.includes(o.label);
+            return (
+              <button
+                key={o.label}
+                type="button"
+                className={cls("question-option", on && "is-on")}
+                aria-pressed={input.multiple ? on : undefined}
+                disabled={busy}
+                onClick={() => choose(o.label)}
+              >
+                {i < 9 && <Kbd>{i + 1}</Kbd>}
+                <span className="grow">
+                  {o.label}
+                  {o.description && <span className="muted"> · {o.description}</span>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="question-actions">
         {input.multiple && selected.length > 0 && (
           <button type="button" className="btn sm primary" disabled={busy} onClick={() => void send(selected)}>
             {busy && <Spinner size={10} />}
@@ -774,17 +854,18 @@ function QuestionPrompt({ item, sessionId }: { item: ToolItem; sessionId: string
           </button>
         )}
         <button type="button" className="link-btn" disabled={busy} onClick={() => document.getElementById("composer-input")?.focus()}>
-          Other
+          Type an answer
         </button>
-        <button type="button" className="link-btn" disabled={busy} onClick={() => void send([])}>
-          Skip
+        <button type="button" className="link-btn muted" disabled={busy} onClick={() => void send([])}>
+          Let {persona || "the agent"} decide
         </button>
       </div>
-      {/* Room is kept for it only when there is one to show, so the options don't jump. */}
-      {options.some((o) => o.description) && <p className="question-desc small muted">{described ?? "\u00a0"}</p>}
     </div>
   );
 }
+
+/** The persona's name, for "Let X decide" and "Always allow for X". */
+export const PersonaName = createContext("");
 
 function ApprovalPrompt({
   item,
@@ -797,158 +878,109 @@ function ApprovalPrompt({
   persona: PersonaSummary | null;
   showInput: boolean;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const handle = useRef<DecideHandle | null>(null);
-  const onKeyDown = useDecisionKeys(handle, "allow_session");
-  useAutoFocus(ref);
   const path = str(item.input, ["path", "file_path"]);
   const folder = path ? mountFor(path, persona) : null;
   const tool = toolDisplayName(item.name).tool;
-  const what = tool === "edit_file" || tool === "write_file" ? `${tool === "edit_file" ? "Edit" : "Write"} ${path ? basename(path) : "file"}` : null;
+  const command = tool === "bash" ? str(item.input, ["command", "cmd"]) : null;
+  const headline = command !== null ? "Run this command?" : tool === "edit_file" || tool === "write_file" ? `${tool === "edit_file" ? "Edit" : "Write"} ${path ? basename(path) : "a file"}?` : `Use ${item.name}?`;
   // "npm test *": the commands this line needs, with any arguments (none for shells and interpreters).
   const patterns = item.allowPatterns ?? [];
   const listed = patterns.map((p) => `“${p}”`).join(", ");
-  const quoted = patterns.length > 2 ? `these ${patterns.length} commands` : patterns.map((p) => `“${p}”`).join(" and ");
+  // An ask rule beats an allow rule, so "always" would not stop the asking: not offered then.
+  const fromAskRule = item.approvalReason?.startsWith("ask:") ?? false;
+  const name = persona?.name ?? "this persona";
+  const more: MenuChoice[] =
+    patterns.length && !fromAskRule ? [{ label: `Always allow for ${name}`, hint: `Adds ${listed} to its allow rules`, decision: "allow_always" }] : [];
   return (
-    <div
-      ref={ref}
-      id={`approval-${item.id}`}
-      className="prompt"
-      tabIndex={0}
-      role="group"
-      aria-label={`${what ?? item.name}: decision needed`}
-      onKeyDown={onKeyDown}
-    >
-      <p className="prompt-q">
-        <strong>{what ?? `Allow ${item.name}?`}</strong> <span className="muted">· {consequence(item, persona)}</span>
-      </p>
-      {item.uncoveredCommands && (
-        <p className="small muted">
-          No allow rule covers{" "}
-          {item.uncoveredCommands.map((c, i) => (
-            <span key={i}>
-              {i > 0 && ", "}
-              <span className="mono">{c}</span>
-            </span>
-          ))}
-          ; every part of the line needs one.
-        </p>
-      )}
-      {item.reason && <p className="small">Why: {item.reason}</p>}
-      {showInput && <ToolInput item={item} />}
-      <Fold summary="Why approval is required">
+    <DecisionCard
+      item={item}
+      sessionId={sessionId}
+      headline={headline}
+      more={more}
+      sessionTitle={`Allows ${patterns.length ? `${listed}, with any arguments,` : command !== null ? "this exact command" : item.name} until the conversation is stopped. It never edits the persona.`}
+      details={
         <dl className="facts small">
-          <dt>Matched rule</dt>
+          <dt>Rule</dt>
           <dd className="mono">{item.approvalReason || `${item.name} resolves to “ask” for this persona`}</dd>
+          {item.uncoveredCommands && (
+            <>
+              <dt>Not covered</dt>
+              <dd className="mono">{item.uncoveredCommands.join(", ")}</dd>
+            </>
+          )}
           {folder && (
             <>
-              <dt>Path mapping</dt>
+              <dt>Folder</dt>
               <dd className="mono">
                 {folder.mountPath} → {folder.hostPath} ({folder.mode === "rw" ? "read-write" : "read-only"})
               </dd>
             </>
           )}
-          <dt>Allow until stopped</dt>
-          <dd>
-            Adds a temporary rule for{" "}
-            {patterns.length ? `${listed}, with any arguments` : item.name === "bash" ? "this exact command" : <span className="mono">{item.name}</span>}.
-            It ends when the agent is stopped or interrupted, or Swan restarts, and never edits the persona.
-          </dd>
-          {patterns.length > 0 && (
-            <>
-              <dt>Always allow</dt>
-              <dd>Adds {listed} to this persona's allow rules.</dd>
-            </>
-          )}
+          <dt>Effect</dt>
+          <dd>{consequence(item, persona)}</dd>
         </dl>
-      </Fold>
-      <DecisionButtons
-        item={item}
-        sessionId={sessionId}
-        handleRef={handle}
-        labels={{
-          allow: "Allow once",
-          session: patterns.length ? `Allow ${quoted} until stopped` : allowScopeLabel(item),
-          ...(patterns.length ? { always: `Always allow ${quoted}` } : {}),
-        }}
-      />
-      <p className="prompt-keys">
-        <Kbd>A</Kbd> allow once · <Kbd>⇧A</Kbd> until stopped · <Kbd>D</Kbd> deny
-      </p>
-    </div>
+      }
+    >
+      {command !== null ? <pre className="decision-code mono">{command}</pre> : showInput && <ToolInput item={item} />}
+    </DecisionCard>
   );
 }
 
 /** The sandbox asked for a host that is not on the allowlist; the request waits. */
 function NetworkPrompt({ item, sessionId }: { item: ToolItem; sessionId: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const handle = useRef<DecideHandle | null>(null);
-  const onKeyDown = useDecisionKeys(handle);
-  useAutoFocus(ref);
   const host = str(item.input, ["host"]) ?? item.inputPreview;
+  const target = item.inputPreview || host;
+  const name = useContext(PersonaName) || "this persona";
+  const wildcard = item.allowPatterns?.[0];
+  const more: MenuChoice[] = [
+    { label: `Always allow for ${name}`, hint: "Adds it to the persona's hosts", decision: "allow_always" },
+    ...(wildcard ? [{ label: <>Allow <span className="mono">{wildcard}</span> for this conversation</>, decision: "allow_session" as const, pattern: wildcard }] : []),
+  ];
   return (
-    <div
-      ref={ref}
-      id={`approval-${item.id}`}
-      className="prompt"
-      tabIndex={0}
-      role="group"
-      aria-label={`Network access to ${host}: decision needed`}
-      onKeyDown={onKeyDown}
+    <DecisionCard
+      item={item}
+      sessionId={sessionId}
+      headline={
+        <>
+          Connect to <span className="mono">{target}</span>?
+        </>
+      }
+      more={more}
+      sessionTitle={`Allows ${host} until the conversation is stopped. Allow alone lasts until this turn ends.`}
     >
-      <p className="prompt-q">
-        Allow network access to <strong className="mono">{item.inputPreview || host}</strong>?{" "}
-        <span className="muted">The request is paused; it is {item.approvalReason ?? "not on the allowlist"}.</span>
-      </p>
-      {item.reason && <p className="small">{item.reason}</p>}
-      <DecisionButtons
-        item={item}
-        sessionId={sessionId}
-        handleRef={handle}
-        labels={{ allow: "Allow until stopped", always: `Always allow ${host}` }}
-      />
-      <p className="prompt-keys">
-        “Always allow” adds {host} to this persona's allowed hosts. Deny blocks it until the agent is stopped. <Kbd>A</Kbd> ·{" "}
-        <Kbd>⇧A</Kbd> · <Kbd>D</Kbd>
-      </p>
-    </div>
+      <p className="muted">Not on this persona's hosts; the request waits. Deny blocks it until the agent is stopped.</p>
+    </DecisionCard>
   );
 }
 
 /** A credential ask: an `ask` rule matched and the request waits. */
 function CredentialPrompt({ item, sessionId }: { item: ToolItem; sessionId: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const handle = useRef<DecideHandle | null>(null);
-  const onKeyDown = useDecisionKeys(handle, "allow_session");
-  useAutoFocus(ref);
   const credential = str(item.input, ["credential"]) ?? "";
   const operation = str(item.input, ["operation"]) ?? item.inputPreview;
   const rule = str(item.input, ["rule"]);
+  const name = useContext(PersonaName) || "this persona";
   return (
-    <div
-      ref={ref}
-      id={`approval-${item.id}`}
-      className="prompt"
-      tabIndex={0}
-      role="group"
-      aria-label={`Use of ${credential}: decision needed`}
-      onKeyDown={onKeyDown}
+    <DecisionCard
+      item={item}
+      sessionId={sessionId}
+      headline={
+        <>
+          Use <span className="mono">{credential}</span>?
+        </>
+      }
+      more={[{ label: `Always allow for ${name}`, hint: rule ? `Makes “${rule}” an allow rule` : "Makes the rule an allow rule", decision: "allow_always" }]}
+      sessionTitle="Allows requests that match this rule until the conversation is stopped. It never edits the persona."
+      details={
+        rule ? (
+          <dl className="facts small">
+            <dt>Rule</dt>
+            <dd className="mono">ask: {rule}</dd>
+          </dl>
+        ) : undefined
+      }
     >
-      <p className="prompt-q">
-        Allow <strong className="mono">{operation}</strong> with <span className="mono">{credential}</span>?{" "}
-        <span className="muted">The request is paused{rule ? `; it matches the ask rule “${rule}”` : ""}.</span>
-      </p>
-      <DecisionButtons
-        item={item}
-        sessionId={sessionId}
-        handleRef={handle}
-        labels={{ allow: "Allow once", session: "Allow until stopped", always: "Always allow" }}
-      />
-      <p className="prompt-keys">
-        “Always allow” makes {rule ? `“${rule}”` : "the rule"} an allow rule for this persona. <Kbd>A</Kbd> once · <Kbd>⇧A</Kbd> until
-        stopped · <Kbd>D</Kbd> deny
-      </p>
-    </div>
+      <pre className="decision-code mono">{operation}</pre>
+    </DecisionCard>
   );
 }
 
@@ -956,32 +988,47 @@ function DecisionButtons({
   item,
   sessionId,
   handleRef,
-  labels,
+  more,
+  sessionTitle,
+  details,
 }: {
   item: ToolItem;
   sessionId: string;
   handleRef: React.MutableRefObject<DecideHandle | null>;
-  /** `session` adds an "allow_session" button between allow and always; without `always`, no "allow_always" button. */
-  labels: { allow: string; session?: string; always?: string };
+  more: MenuChoice[];
+  sessionTitle: string;
+  details?: { open: boolean; toggle: () => void };
 }) {
   const { actions } = useStore();
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
   const [denying, setDenying] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [reason, setReason] = useState("");
   const reasonRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
-  const decide = async (decision: ApprovalDecision) => {
+  const decide = async (decision: ApprovalDecision, pattern?: string) => {
     if (busy) return;
     setBusy(decision);
-    const body = decision === "deny" && reason.trim() ? { decision, reason: reason.trim() } : { decision };
+    setMenuOpen(false);
+    const body = decision === "deny" && reason.trim() ? { decision, reason: reason.trim() } : { decision, ...(pattern ? { pattern } : {}) };
     const ok = await actions.approve(sessionId, item.id, body);
     if (!ok) setBusy(null);
   };
-  handleRef.current = { decide: (d) => void decide(d), startDeny: () => setDenying(true) };
+  handleRef.current = { decide: (d, p) => void decide(d, p), startDeny: () => setDenying(true) };
 
   useEffect(() => {
     if (denying) reasonRef.current?.focus();
   }, [denying]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    menuRef.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    const onDown = (e: PointerEvent) => {
+      if (!menuRef.current?.parentElement?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [menuOpen]);
 
   if (denying) {
     return (
@@ -1025,23 +1072,65 @@ function DecisionButtons({
     <div className="prompt-actions">
       <button type="button" className="btn sm primary" disabled={busy !== null} onClick={() => void decide("allow")}>
         {busy === "allow" && <Spinner size={10} />}
-        {labels.allow}
+        Allow
       </button>
-      {labels.session && (
-        <button type="button" className="btn sm" disabled={busy !== null} onClick={() => void decide("allow_session")}>
+      <div className="split-btn">
+        <button type="button" className="btn sm" disabled={busy !== null} title={sessionTitle} onClick={() => void decide("allow_session")}>
           {busy === "allow_session" && <Spinner size={10} />}
-          {labels.session}
+          Allow for this conversation
         </button>
-      )}
-      {labels.always && (
-        <button type="button" className="btn sm" disabled={busy !== null} onClick={() => void decide("allow_always")}>
-          {busy === "allow_always" && <Spinner size={10} />}
-          {labels.always}
-        </button>
-      )}
-      <button type="button" className="btn sm" disabled={busy !== null} onClick={() => setDenying(true)}>
+        {more.length > 0 && (
+          <button
+            type="button"
+            className="btn sm split-more"
+            aria-label="More ways to allow"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            disabled={busy !== null}
+            onClick={() => setMenuOpen(!menuOpen)}
+          >
+            <IconChevronDown size={14} />
+          </button>
+        )}
+        {menuOpen && (
+          <div
+            ref={menuRef}
+            role="menu"
+            className="popover decision-menu"
+            onKeyDown={(e) => {
+              const items = [...(menuRef.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+              const i = items.indexOf(document.activeElement as HTMLElement);
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setMenuOpen(false);
+              } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+              }
+              e.stopPropagation(); // not the card's A / D keys
+            }}
+          >
+            {more.map((m, i) => (
+              <button key={i} type="button" role="menuitem" className="menu-item stacked" onClick={() => void decide(m.decision, m.pattern)}>
+                <span>{m.label}</span>
+                {m.hint && <span className="small muted">{m.hint}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <button type="button" className="btn sm ghost" disabled={busy !== null} onClick={() => setDenying(true)}>
         Deny
       </button>
+      {details && (
+        <>
+          <span className="grow" />
+          <button type="button" className="link-btn small muted" aria-expanded={details.open} onClick={details.toggle}>
+            Details
+          </button>
+        </>
+      )}
     </div>
   );
 }

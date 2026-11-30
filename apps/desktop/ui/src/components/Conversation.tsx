@@ -15,6 +15,7 @@ import {
   Dots,
   HarnessReceipt,
   NoticeLine,
+  PersonaName,
   SignInCard,
   Thinking,
   ToolGroup,
@@ -266,11 +267,13 @@ export function Conversation() {
             </div>
           )}
           <div className={cls("items", transcript?.source === "stale" && "is-stale")}>
+            <PersonaName.Provider value={persona.name}>
             <AgentNames.Provider value={agentNames}>
               {body}
               <WorkingLine session={session} items={items} />
               {sid && session?.pending?.map((q) => <QueuedMessage key={q.id} q={q} sessionId={sid} />)}
             </AgentNames.Provider>
+            </PersonaName.Provider>
           </div>
         </div>
       </div>
