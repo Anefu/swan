@@ -72,10 +72,7 @@ export const ConnectionsSchema = z.record(
 );
 
 export type ConnectionsConfig = z.infer<typeof ConnectionsSchema>;
-export type ConnectionConfig = ConnectionsConfig[string];
-export type StaticConnectionConfig = z.infer<typeof StaticConnection>;
 export type CommandConnectionConfig = z.infer<typeof CommandConnection>;
-export type StaticCredentialConfig = z.infer<typeof StaticCredential>;
 
 export const RULE_APIS = ["kubernetes", "aws", "http"] as const;
 

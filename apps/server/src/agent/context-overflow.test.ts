@@ -5,7 +5,7 @@ import { MemoryStore } from "../memory.js";
 import { nowIso } from "../util.js";
 import { isContextOverflow, messageChars, overflowLimit, promptBudget } from "./context-size.js";
 import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type SystemPrompt } from "./providers.js";
-import { Session, SessionManager, type SessionDeps } from "./session.js";
+import { SessionManager, type SessionDeps } from "./session.js";
 
 let personas = 0;
 const OVERFLOW = "Anthropic rejected the request: 400 prompt is too long: 205000 tokens > 200000 maximum";
