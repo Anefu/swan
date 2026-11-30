@@ -8,7 +8,7 @@ import { browse, isLongPaste, pasteLabel, remember, searchHistory, withPastes } 
 import { composeMessage, type DraftQuote } from "../quote";
 import { IconArrowRight, IconArrowUp, IconFile, IconMessage, IconPaperclip, IconReply, IconStop, IconX } from "./icons";
 import { MOD, Spinner } from "./ui";
-import { addMention, insertMention, MentionChip, MentionMenu, mentionQuery, useMentionCandidates } from "./Mentions";
+import { addMention, insertMention, MentionChip, MentionMenu, mentionQuery, shortName, useMentionCandidates } from "./Mentions";
 
 const SWAN_COMMANDS: SlashCommand[] = [
   { name: "dream", description: "Consolidate memory now", source: "swan" },
@@ -132,7 +132,9 @@ export function Composer({
   const [mentionDismissed, setMentionDismissed] = useState<number | null>(null); // the @ the user closed the menu on
   const mentions = state.mentions[persona.id] ?? [];
   const setMentions = (m: typeof mentions) => actions.setMentions(persona.id, m);
-  const mq = text.startsWith("/") ? null : mentionQuery(text, caret);
+  const typedAt = text.startsWith("/") ? null : mentionQuery(text, caret);
+  // A mention already made (a rewound message comes back with its chips) doesn't open the menu again.
+  const mq = typedAt && !mentions.some((m) => shortName(m) === typedAt.query) ? typedAt : null;
   const candidates = useMentionCandidates(persona.id, sessionId, mq && mentionDismissed !== mq.start ? mq.query : null);
   const mentionOpen = !!mq && mentionDismissed !== mq.start && candidates.length > 0;
   const mentionId = useId();

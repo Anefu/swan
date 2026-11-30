@@ -142,8 +142,9 @@ describe("rewind", () => {
     expect(r.text).toBe("second");
     expect(await fs.readFile(path.join(work, "a.txt"), "utf8")).toBe("v1\n");
     await expect(fs.access(path.join(work, "b.txt"))).rejects.toThrow();
-    // With copy-on-write (APFS), what a command deleted comes back too.
-    if (!r.lost.length) expect(await fs.readFile(path.join(work, "keep.txt"), "utf8")).toBe("kept\n");
+    // What a command deleted comes back too.
+    expect(r.lost).toEqual([]);
+    expect(await fs.readFile(path.join(work, "keep.txt"), "utf8")).toBe("kept\n");
     expect(users(s).map((u) => u.text)).toEqual(["first"]);
     expect(epoch(s).messages.length).toBe(contextAfterFirst);
     expect(s.summary.messages).toBe(1);

@@ -216,6 +216,14 @@ function FileChanges({ file, c, onOpen }: { file: ChangedFile; c: Commenting; on
 }
 
 type Choice = "turn" | "conversation" | { diff: string };
+
+/** "payments-api/config/pool.ts": the path from the persona folder that holds it, named as the folder is. */
+export function shortPath(p: string, folders: { mountPath: string }[]): string {
+  const f = [...folders].sort((a, b) => b.mountPath.length - a.mountPath.length).find((x) => p === x.mountPath || p.startsWith(`${x.mountPath.replace(/\/$/, "")}/`));
+  if (!f) return p;
+  const name = f.mountPath.replace(/\/$/, "").split("/").pop() ?? "";
+  return `${name}${p.slice(f.mountPath.replace(/\/$/, "").length)}`;
+}
 const TRACKED = (c: Choice): c is ChangesScope => typeof c === "string";
 
 /** One changed file against its copy, with Keep and Undo for the file and each hunk. */
@@ -236,6 +244,7 @@ function TrackedFileView({
   onUndo: (hunk?: number) => void;
   onOpen?: () => void;
 }) {
+  const folders = useSelectedPersona()?.folders ?? [];
   const [open, setOpen] = useState(!file.kept && file.additions + file.deletions <= FOLD_OVER);
   useEffect(() => {
     if (focused !== null) setOpen(true);
@@ -248,7 +257,7 @@ function TrackedFileView({
           {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
           {allKept && <IconCheck size={13} className="kept-mark" aria-label="Kept" />}
           <span className="change-path" title={file.path}>
-            {file.path.replace(/^\/workspace\//, "")}
+            {shortPath(file.path, folders)}
           </span>
           {file.status === "added" && <span className="muted small">new</span>}
           {file.status === "deleted" && <span className="muted small">deleted</span>}
@@ -327,6 +336,7 @@ function TrackedView({
 }) {
   const { state, actions } = useStore();
   const rev = state.changesRev[sessionId] ?? 0;
+  const folders = useSelectedPersona()?.folders ?? [];
   const [tick, setTick] = useState(0);
   const loaded = useLoad(() => api.changes(sessionId, scope), [sessionId, scope, rev, tick]);
   const data = loaded.data?.scope === scope ? loaded.data : undefined;
@@ -343,7 +353,7 @@ function TrackedView({
     try {
       await fn();
     } catch (e) {
-      actions.toast("warn", errorMessage(e), what);
+      actions.toast("warn", files.reduce((msg, f) => msg.split(f.path).join(shortPath(f.path, folders)), errorMessage(e)), what);
     } finally {
       setBusy(false);
       setTick((t) => t + 1);

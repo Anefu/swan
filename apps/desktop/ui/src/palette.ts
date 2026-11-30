@@ -43,7 +43,14 @@ export function searchPalette(query: string, items: PaletteItem[], recent: strin
   }
   const recentBoost = (id: string) => (recent.includes(id) ? 8 - Math.min(recent.indexOf(id), 7) : 0);
   const sections = ORDER.map((g) => {
-    const found = fuzzyFilter(q, items.filter((i) => i.group === g), (i) => `${i.label}${i.keywords ? ` ${i.keywords}` : ""}`)
+    const found = items
+      .filter((i) => i.group === g)
+      .flatMap((item) => {
+        // The label matches fuzzily; the extra keywords only as written, so stray letters don't match.
+        const m = fuzzyFilter(q, [item], (i) => i.label)[0];
+        if (m) return [m];
+        return item.keywords?.toLowerCase().includes(q.toLowerCase()) ? [{ item, score: 40, at: [] as number[] }] : [];
+      })
       .map((m) => ({ ...m, score: m.score + recentBoost(m.item.id) }))
       .sort((a, b) => b.score - a.score)
       .slice(0, LIMIT[g]);

@@ -18,6 +18,14 @@ const MAX_EDITS = 1500; // past this the middle shows as one replacement
  */
 export const splitLines = (text: string) => text.split("\n");
 
+/** Lines without the empty one after a final newline, and whether there was one. */
+export function textLines(text: string): { lines: string[]; nl: boolean } {
+  if (!text) return { lines: [], nl: false };
+  const nl = text.endsWith("\n");
+  return { lines: (nl ? text.slice(0, -1) : text).split("\n"), nl };
+}
+export const joinLines = (lines: string[], nl: boolean) => (lines.length ? lines.join("\n") + (nl ? "\n" : "") : "");
+
 type Op = { kind: "ctx" | "del" | "add"; a: number; b: number };
 
 /** Myers' O(ND) diff over the middle that differs, as edit operations. */

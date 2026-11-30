@@ -142,18 +142,17 @@ describe("file history", () => {
       ["edited.txt", expect.any(String)],
       ["removed.txt", "deleted"],
     ]);
-    // Without copy-on-write (another file system), the edit is known but can't go back.
-    const editedRow = c.files.find((f) => f.path.endsWith("edited.txt"))!;
+    // Cloned (copy-on-write) where the disk can, copied (small files) where it can't: either way it can go back.
+    expect(c.files.every((f) => f.restorable)).toBe(true);
 
     const info = await store.after(sid, "m1", []);
     expect(info).toMatchObject({ files: 3, commands: 1 });
 
     const r = await store.restore(sid, "m1");
     await expect(fs.access(path.join(work, "created.txt"))).rejects.toThrow();
-    if (editedRow.restorable) {
-      expect(await fs.readFile(edited, "utf8")).toBe("before\n");
-      expect(await fs.readFile(removed, "utf8")).toBe("bye\n");
-    } else expect(r.lost.length).toBeGreaterThan(0);
+    expect(r.lost).toEqual([]);
+    expect(await fs.readFile(edited, "utf8")).toBe("before\n");
+    expect(await fs.readFile(removed, "utf8")).toBe("bye\n");
     expect(await fs.readFile(kept, "utf8")).toBe("same\n");
   });
 

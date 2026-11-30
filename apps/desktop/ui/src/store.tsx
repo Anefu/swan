@@ -205,6 +205,7 @@ const PREFS_KEY = "swan.ui.v1";
 const SELECTION_KEY = "swan.persona.v1";
 const COMPOSER_KEY = "swan.composer.v1";
 const QUOTES_KEY = "swan.quotes.v1";
+const MENTIONS_KEY = "swan.mentions.v1";
 const SEEN_KEY = "swan.seen.v1";
 const MAX_EGRESS = 2000;
 
@@ -264,7 +265,7 @@ function initState(): State {
     focusApproval: null,
     focusItem: null,
     personaMenuSeq: 0,
-    mentions: {},
+    mentions: loadPref<Record<string, Mention[]>>(MENTIONS_KEY, {}),
     paletteOpen: false,
     rewindAsk: null,
     importFile: null,
@@ -1430,6 +1431,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const t = window.setTimeout(() => savePref(QUOTES_KEY, state.quotes), 400);
     return () => window.clearTimeout(t);
   }, [state.quotes]);
+  useEffect(() => {
+    const t = window.setTimeout(() => savePref(MENTIONS_KEY, state.mentions), 400);
+    return () => window.clearTimeout(t);
+  }, [state.mentions]);
 
   const value = useMemo(() => ({ state, actions }), [state, actions]);
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

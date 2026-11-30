@@ -6,7 +6,7 @@ import { cls, loadPref, savePref } from "../util";
 import { IconDiff, IconMessage, IconPlay, IconPlus, IconRewind, IconSearch, IconSettings, IconUser } from "./icons";
 import { MOD } from "./ui";
 
-const RECENT_KEY = "swan.palette.recent.v1";
+const RECENT_KEY = "swan.palette.v1"; // { recent: ids, newest first }
 
 const PERSONA_SECTIONS: [string, string, string?][] = [
   ["name", "Name and instructions"],
@@ -88,7 +88,10 @@ export function Palette() {
   const { state, actions } = useStore();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [recent, setRecent] = useState<string[]>(() => loadPref<string[]>(RECENT_KEY, []));
+  const [recent, setRecent] = useState<string[]>(() => {
+    const r = loadPref<{ recent: string[] }>(RECENT_KEY, { recent: [] }).recent;
+    return Array.isArray(r) ? r.filter((x) => typeof x === "string") : [];
+  });
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
   const before = useRef<HTMLElement | null>(null);
@@ -178,7 +181,7 @@ export function Palette() {
     const run = all.find((x) => x.id === item.id)?.run;
     const next = remember(recent, item.id);
     setRecent(next);
-    savePref(RECENT_KEY, next);
+    savePref(RECENT_KEY, { recent: next });
     close(false);
     run?.();
   };

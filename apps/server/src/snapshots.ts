@@ -3,7 +3,7 @@ import { constants as fsc, promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import type { ChangesScope, FolderMount, TrackedChanges, TrackedFile, UndoResult } from "@ph/shared";
-import { diffLines, revertHunk, splitLines, type LineHunk } from "./linediff.js";
+import { diffLines, joinLines, revertHunk, textLines, type LineHunk } from "./linediff.js";
 import { paths } from "./settings.js";
 import { errMsg, exists, log, nowIso, randomId, writeFileAtomic } from "./util.js";
 
@@ -12,6 +12,8 @@ export const IGNORED_DIRS = new Set([".git", "node_modules", ".hg", ".svn", ".ve
 const WATCH_FILES = 10_000; // files a command watch looks at per folder set; past this it is partial
 const COPY_MAX = 50 * 1024 * 1024; // a file tool's write keeps a copy of files up to this size
 const DIFF_MAX = 2 * 1024 * 1024; // larger files show as binary: only Undo file
+const COPY_SMALL = 5 * 1024 * 1024; // without copy-on-write, a command watch copies files up to this size…
+const COPY_BUDGET = 200 * 1024 * 1024; // …and this much in all, per message
 
 const RecordSchema = z.object({
   path: z.string(), // on this machine
@@ -227,17 +229,35 @@ export class SnapshotStore {
       const staging = path.join(this.dir(sessionId), "staging");
       await fs.rm(staging, { recursive: true, force: true });
       const watch: Watch = { checkpoint: checkpointId, roots, before: files, staging, cloned: new Set(), partial };
-      let clones = true;
-      for (const file of files.keys()) {
-        if (!clones) break;
+      // Copy-on-write clones cost no space (APFS, Btrfs, XFS). Node can't force a clone on macOS
+      // (ENOSYS), where the plain flag clones on APFS and copies elsewhere; where clones fail for
+      // sure, plain copies of small files only, within a budget.
+      let force: boolean | "budget" = true;
+      let budget = COPY_BUDGET;
+      for (const [file, st] of files) {
         const dest = path.join(staging, hashOf(Buffer.from(file)));
         try {
           await fs.mkdir(staging, { recursive: true, mode: 0o700 });
-          await fs.copyFile(file, dest, fsc.COPYFILE_FICLONE_FORCE);
+          if (force === true) await fs.copyFile(file, dest, fsc.COPYFILE_FICLONE_FORCE);
+          else if ((force === false && st.size <= COPY_MAX) || (st.size <= COPY_SMALL && st.size <= budget)) {
+            await fs.copyFile(file, dest, fsc.COPYFILE_FICLONE);
+            if (force === "budget") budget -= st.size;
+          } else continue;
           watch.cloned.add(file);
         } catch (e) {
-          // No copy-on-write here (another disk, or a file system without it): changes stay visible, not undoable.
-          if (["ENOTSUP", "EXDEV", "ENOSYS", "EOPNOTSUPP", "EINVAL"].includes((e as NodeJS.ErrnoException).code ?? "")) clones = false;
+          const code = (e as NodeJS.ErrnoException).code ?? "";
+          if (force !== true) continue;
+          if (code === "ENOSYS") force = false; // macOS: clone (APFS) or copy, as the disk allows
+          else if (["ENOTSUP", "EXDEV", "EOPNOTSUPP", "EINVAL", "EPERM"].includes(code)) force = "budget";
+          else continue;
+          try {
+            if (force === "budget" && (st.size > COPY_SMALL || st.size > budget)) continue;
+            await fs.copyFile(file, dest, fsc.COPYFILE_FICLONE);
+            if (force === "budget") budget -= st.size;
+            watch.cloned.add(file);
+          } catch {
+            /* gone meanwhile, or unreadable: changes to it stay visible, not undoable */
+          }
         }
       }
       if (partial) SnapshotStore.checkpoint(s, checkpointId).partial = true;
@@ -348,8 +368,8 @@ export class SnapshotStore {
     if (base && now && base.equals(now)) return null;
     const status = base === null ? "added" : now === null ? "deleted" : "modified";
     if ((base && isBinary(base)) || (now && isBinary(now))) return { path: shown, status, additions: 0, deletions: 0, binary: true, hunks: [], hash, kept: keep?.file === hash, restorable: true };
-    const a = base === null ? [] : splitLines(base.toString("utf8"));
-    const b = now === null ? [] : splitLines(now.toString("utf8"));
+    const a = base === null ? [] : textLines(base.toString("utf8")).lines;
+    const b = now === null ? [] : textLines(now.toString("utf8")).lines;
     const hunks = diffLines(a, b);
     let additions = 0;
     let deletions = 0;
@@ -387,10 +407,10 @@ export class SnapshotStore {
     if (!r) return null;
     const base = await this.baseData(sessionId, r);
     const now = await readOrNull(hostPath);
-    if (base === undefined) return { r, base, now, a: [], b: [], hunks: [] as LineHunk[] };
-    const a = base === null ? [] : splitLines(base.toString("utf8"));
-    const b = now === null ? [] : splitLines(now.toString("utf8"));
-    return { r, base, now, a, b, hunks: diffLines(a, b) };
+    if (base === undefined) return { r, base, now, a: [], b: [], nl: true, hunks: [] as LineHunk[] };
+    const a = base === null ? [] : textLines(base.toString("utf8")).lines;
+    const bt = now === null ? { lines: [], nl: base !== null && base.toString("utf8").endsWith("\n") } : textLines(now.toString("utf8"));
+    return { r, base, now, a, b: bt.lines, nl: bt.nl, hunks: diffLines(a, bt.lines) };
   }
 
   /**
@@ -408,7 +428,7 @@ export class SnapshotStore {
         const h = d.hunks[hunk];
         if (!h) throw new ChangedSinceError(`That change in ${shown} is no longer there.`);
         const next = revertHunk(d.a, d.b, h);
-        await this.writeBack(hostPath, next.length === 0 && d.base === null ? null : Buffer.from(next.join("\n"), "utf8"), d.r.mode);
+        await this.writeBack(hostPath, next.length === 0 && d.base === null ? null : Buffer.from(joinLines(next, d.nl), "utf8"), d.r.mode);
       }
       delete s.kept[shown];
     });

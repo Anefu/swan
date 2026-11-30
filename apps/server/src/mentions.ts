@@ -7,7 +7,7 @@ const INDEX_ENTRIES = 50_000; // files and folders per persona
 const INDEX_TTL_MS = 15_000;
 const MESSAGE_INLINE_BYTES = 100_000; // all mentioned files' contents in one message
 
-type Entry = { path: string; dir: boolean }; // sandbox path
+type Entry = { path: string; dir: boolean; label: string }; // sandbox path; the label starts at the persona folder ("api/src/x.ts")
 
 /** Files and folders of a persona's folders, walked on demand and kept briefly, for @-mentions. */
 export class MentionIndex {
@@ -24,10 +24,9 @@ export class MentionIndex {
 
   async candidates(personaId: string, folders: FolderMount[], query: string, conversations: SessionSummary[], limit = 12): Promise<MentionCandidate[]> {
     const entries = await this.entries(personaId, folders);
-    // Folders show as "api/src/"; files by their path inside the persona's folders.
-    const rel = (p: string) => p.replace(/^\/workspace\//, "") + "";
-    const files = fuzzyFilter(query, entries, (e) => rel(e.path) + (e.dir ? "/" : ""), limit * 3);
-    const out: MentionCandidate[] = files.map((m) => ({ kind: m.item.dir ? "folder" : "file", path: m.item.path, label: rel(m.item.path) + (m.item.dir ? "/" : ""), score: m.score }));
+    // Folders show as "api/src/"; files by their path from the persona folder that holds them.
+    const files = fuzzyFilter(query, entries, (e) => e.label, limit * 3);
+    const out: MentionCandidate[] = files.map((m) => ({ kind: m.item.dir ? "folder" : "file", path: m.item.path, label: m.item.label, score: m.score }));
     const convs = fuzzyFilter(query, conversations, (c) => c.title, 5);
     out.push(...convs.map((m) => ({ kind: "conversation" as const, id: m.item.id, label: m.item.title, detail: m.item.updatedAt, score: m.score })));
     // A few of each kind, in their own sections in the app.
@@ -39,7 +38,9 @@ export class MentionIndex {
 async function walk(folders: FolderMount[]): Promise<Entry[]> {
   const out: Entry[] = [];
   for (const f of folders) {
-    out.push({ path: f.mountPath, dir: true });
+    const name = path.posix.basename(f.mountPath);
+    const label = (full: string, dir: boolean) => `${name}/${path.relative(f.hostPath, full).split(path.sep).join("/")}${dir ? "/" : ""}`;
+    out.push({ path: f.mountPath, dir: true, label: `${name}/` });
     const stack: string[] = [f.hostPath];
     while (stack.length && out.length < INDEX_ENTRIES) {
       const dir = stack.shift()!; // breadth first: shallow paths before deep ones when the cap is hit
@@ -53,9 +54,9 @@ async function walk(folders: FolderMount[]): Promise<Entry[]> {
         if (IGNORED_DIRS.has(e.name) || out.length >= INDEX_ENTRIES) continue;
         const full = path.join(dir, e.name);
         if (e.isDirectory()) {
-          out.push({ path: toSandbox(full, [f]), dir: true });
+          out.push({ path: toSandbox(full, [f]), dir: true, label: label(full, true) });
           stack.push(full);
-        } else if (e.isFile()) out.push({ path: toSandbox(full, [f]), dir: false });
+        } else if (e.isFile()) out.push({ path: toSandbox(full, [f]), dir: false, label: label(full, false) });
       }
     }
   }

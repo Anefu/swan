@@ -165,6 +165,14 @@ const SCRIPTS: Record<string, Step[]> = {
   codeblock: [{ text: "The worker starts 8 processes but the pool size is 5.\n\n```ts\nconst pool = 10; // was 5\nexport function size(): number {\n  return pool * 2;\n}\n```\n\nThe pool size is now 10." }],
   slow: [{ tool: "bash", args: { command: "for i in 1 2 3 4 5 6 7 8 9 10; do echo tick $i; sleep 1; done" } }, { text: "finished counting" }],
   // Two lines of the same commands with other arguments: allowing "cd *" and "ls *" on the first card lets the second run.
+  // The plan list, file history and Keep / Undo: a plan, an edit, a command that writes a file, an update.
+  planedit: [
+    { text: "Planning this.", tool: "plan", args: { steps: [{ text: "Find why workers time out", status: "done" }, { text: "Find where the pool size is set", status: "in_progress" }, { text: "Raise the pool size to 10", status: "pending" }, { text: "Watch the rollout", status: "pending" }] } },
+    { tool: "write_file", args: { path: "pool.ts", content: "export const pool = {\n  size: Number(process.env.DATABASE_POOL_SIZE ?? 10),\n  idleTimeoutMs: 30_000,\n};\n\nexport async function acquire() {\n  const timeoutMs = Number(process.env.POOL_ACQUIRE_MS ?? 5_000);\n  return pool.connect({ timeoutMs });\n}\n" } },
+    { tool: "bash", args: { command: "printf 'pool: 10\\nreplicas: 2\\n' > values.yaml && echo wrote values.yaml" } },
+    { tool: "plan", args: { steps: [{ text: "Find why workers time out", status: "done" }, { text: "Find where the pool size is set", status: "done" }, { text: "Raise the pool size to 10", status: "done" }, { text: "Watch the rollout", status: "in_progress" }] } },
+    { text: "Raised the pool size to 10 in pool.ts and values.yaml. Watching the rollout next." },
+  ],
   chain: [
     { tool: "bash", args: { command: "cd /workspace && ls -la" } },
     { tool: "bash", args: { command: "cd /tmp && ls" } },
