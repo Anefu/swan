@@ -32,6 +32,9 @@ const CheckpointSchema = z.object({
 const StoreSchema = z.object({
   checkpoints: z.array(CheckpointSchema),
   kept: z.record(z.string(), z.object({ file: z.string().optional(), hunks: z.array(z.string()) })),
+  // Each file's hash as the agent left it when its last turn ended: anything else means someone else
+  // changed it since, and a rewind must not overwrite that without asking.
+  left: z.record(z.string(), z.string()).default({}),
 });
 type FileRecord = z.infer<typeof RecordSchema>;
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
@@ -158,10 +161,10 @@ export class SnapshotStore {
           try {
             return StoreSchema.parse(JSON.parse(raw));
           } catch {
-            return { checkpoints: [], kept: {} };
+            return { checkpoints: [], kept: {}, left: {} };
           }
         },
-        () => ({ checkpoints: [], kept: {} }),
+        () => ({ checkpoints: [], kept: {}, left: {} }),
       );
       this.cache.set(sessionId, s);
     }
@@ -293,10 +296,35 @@ export class SnapshotStore {
     return { path: file, before: "saved", blob: id, mode: (await fs.lstat(this.blob(sessionId, id))).mode & 0o7777, by: "command" };
   }
 
-  /** The turn ended: clones of files no command changed go. */
+  /** The turn ended: clones of files no command changed go, and the files it changed are noted as it left them. */
   async endTurn(sessionId: string) {
     await this.chains.get(sessionId);
     await this.endWatch(sessionId);
+    await this.change(sessionId, async (s) => {
+      const cp = s.checkpoints.at(-1);
+      for (const f of cp?.files ?? []) s.left[f.path] = hashOf(await readOrNull(f.path).catch(() => null));
+    });
+  }
+
+  /**
+   * Files a rewind to before `checkpointId` would change that were edited after the agent's last
+   * turn left them (by the user, an editor or another program). Files with no note (history from
+   * before notes were kept) are not reported.
+   */
+  async editedSince(sessionId: string, checkpointId: string): Promise<string[]> {
+    const s = await this.read(sessionId);
+    if (!s.checkpoints.some((c) => c.id === checkpointId)) return [];
+    const out: string[] = [];
+    for (const r of SnapshotStore.bases(s, checkpointId).values()) {
+      const left = s.left[r.path];
+      if (left === undefined) continue;
+      const data = await this.baseData(sessionId, r);
+      if (data === undefined) continue; // can't be put back anyway
+      const now = await readOrNull(r.path).catch(() => null);
+      if (data === null ? now === null : now?.equals(data)) continue; // already as it was
+      if (hashOf(now) !== left) out.push(r.path);
+    }
+    return out;
   }
 
   private async endWatch(sessionId: string) {
@@ -444,13 +472,21 @@ export class SnapshotStore {
     if (mode) await fs.chmod(hostPath, mode).catch(() => {});
   }
 
-  /** Every file as it was before `checkpointId`'s message. Lost files are named, not touched. */
-  restore(sessionId: string, checkpointId: string): Promise<{ restored: string[]; lost: string[] }> {
+  /**
+   * Every file as it was before `checkpointId`'s message. Lost files are named, not touched; files in
+   * `skip` (edited since the agent left them, and the user chose to keep their edits) are left alone.
+   */
+  restore(sessionId: string, checkpointId: string, skip: ReadonlySet<string> = new Set()): Promise<{ restored: string[]; lost: string[]; skipped: string[] }> {
     return this.change(sessionId, async (s) => {
       const restored: string[] = [];
       const lost: string[] = [];
-      if (!s.checkpoints.some((c) => c.id === checkpointId)) return { restored, lost };
+      const skipped: string[] = [];
+      if (!s.checkpoints.some((c) => c.id === checkpointId)) return { restored, lost, skipped };
       for (const r of SnapshotStore.bases(s, checkpointId).values()) {
+        if (skip.has(r.path)) {
+          skipped.push(r.path);
+          continue;
+        }
         const data = await this.baseData(sessionId, r);
         if (data === undefined) {
           lost.push(r.path);
@@ -460,13 +496,14 @@ export class SnapshotStore {
           const now = await readOrNull(r.path);
           if (data === null ? now === null : now?.equals(data)) continue;
           await this.writeBack(r.path, data, r.mode);
+          s.left[r.path] = hashOf(data);
           restored.push(r.path);
         } catch (e) {
           log.warn("snapshots", `restore ${r.path}: ${errMsg(e)}`);
           lost.push(r.path);
         }
       }
-      return { restored, lost };
+      return { restored, lost, skipped };
     });
   }
 
@@ -501,6 +538,7 @@ export class SnapshotStore {
           );
         }
         t.checkpoints.push({ ...cp, files });
+        for (const f of cp.files) if (s.left[f.path] !== undefined) t.left[f.path] = s.left[f.path]!;
       }
     });
   }

@@ -677,7 +677,7 @@ export interface Actions {
   /** Open the rewind menu on a message (Esc Esc, or the palette). */
   askRewind(sessionId: string, itemId: string): void;
   /** Back to before a message; its text (and mentions) go back in the box. False when it failed. */
-  rewind(sessionId: string, itemId: string, mode: RewindMode, opts?: { quiet?: boolean; toBox?: boolean }): Promise<RewindResult | null>;
+  rewind(sessionId: string, itemId: string, mode: RewindMode, opts?: { quiet?: boolean; toBox?: boolean; overwriteEdits?: boolean }): Promise<RewindResult | null>;
   /** A new conversation with the transcript up to (not including) that message, whose text goes in its box. */
   forkFrom(personaId: string, sessionId: string, itemId: string): Promise<boolean>;
   /** Start renaming the conversation on screen in place. */
@@ -1082,7 +1082,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       rewind: async (sessionId, itemId, mode, opts) => {
         const personaId = stateRef.current.sessions[sessionId]?.personaId;
         try {
-          const r = await api.rewind(sessionId, itemId, mode);
+          const r = await api.rewind(sessionId, itemId, mode, opts?.overwriteEdits);
           if (personaId && mode !== "files" && opts?.toBox !== false) {
             dispatch({ type: "composer", personaId, text: r.text });
             dispatch({ type: "mentions", personaId, mentions: r.mentions ?? [] });
@@ -1093,6 +1093,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const what = mode === "files" ? "Files rewound" : mode === "conversation" ? "Conversation rewound" : "Rewound";
             toast(r.lost.length ? "warn" : "success", [`${what}.`, [files, lost].filter(Boolean).join("; ")].filter(Boolean).join(" "));
           }
+          // Said even for a quiet rewind (edit and resend): files you changed were left as they are.
+          if (r.kept?.length) toast("info", `Kept your edits to ${r.kept.length === 1 ? r.kept[0] : `${r.kept.length} files`}; ${r.kept.length === 1 ? "it was" : "they were"} not rewound.`);
           return r;
         } catch (e) {
           toast("error", errorMessage(e), "Rewind");

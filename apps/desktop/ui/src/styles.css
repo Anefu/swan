@@ -3932,6 +3932,19 @@ html[data-highlight="off"] .md .tok {
 .rewind-note {
   margin: 6px 10px;
 }
+/* Files changed after the agent's last edit: kept unless the user ticks the box. */
+.rewind-edited {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 4px 2px;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: var(--attention-soft);
+}
+.rewind-edited p {
+  margin: 0;
+}
 .edit-message {
   width: min(680px, 100%);
   min-width: 320px;

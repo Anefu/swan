@@ -29,6 +29,7 @@ export function RewindMenu({ sessionId, itemId, onClose }: { sessionId: string; 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<RewindMode | null>(null);
   const [active, setActive] = useState(0);
+  const [overwrite, setOverwrite] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let alive = true;
@@ -55,7 +56,7 @@ export function RewindMenu({ sessionId, itemId, onClose }: { sessionId: string; 
   const run = async (mode: RewindMode) => {
     if (busy || !usable(mode)) return;
     setBusy(mode);
-    const r = await actions.rewind(sessionId, itemId, mode);
+    const r = await actions.rewind(sessionId, itemId, mode, { overwriteEdits: overwrite });
     setBusy(null);
     onClose(false);
     if (r && mode !== "files") document.getElementById("composer-input")?.focus();
@@ -99,6 +100,27 @@ export function RewindMenu({ sessionId, itemId, onClose }: { sessionId: string; 
           <span className="small muted">{usable(o.mode) ? o.hint : "Not for messages sent before Swan 0.6"}</span>
         </button>
       ))}
+      {!!info?.edited.length && (
+        <div className="rewind-edited">
+          <p className="small">
+            {info.edited.length === 1 ? (
+              <>
+                <span className="mono">{info.edited[0]}</span> changed after the agent's last edit, so it's kept as it is.
+              </>
+            ) : (
+              <>
+                {info.edited.length} files changed after the agent's last edit, so they're kept as they are:{" "}
+                <span className="mono">{info.edited.slice(0, 3).join(", ")}</span>
+                {info.edited.length > 3 ? ` and ${info.edited.length - 3} more` : ""}.
+              </>
+            )}
+          </p>
+          <label className="check-row small">
+            <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+            <span>Overwrite {info.edited.length === 1 ? "my edits to it" : "my edits to them"} too</span>
+          </label>
+        </div>
+      )}
       <p className="small muted rewind-note">
         Commands can't be undone{info?.lost ? `, and ${n(info.lost, "file a command changed", "files commands changed")} can't be put back` : ""}. Rewound messages go back in the box to edit.
       </p>
