@@ -237,7 +237,7 @@ export function HarnessReceipt({ item }: { item: Extract<ChatItem, { kind: "rece
         : agent
           ? /question/i.test(item.title)
             ? "tone-attention"
-            : "tone-ok"
+            : "tone-muted"
           : "tone-muted";
   return (
     <div className="line-item" id={`item-${item.id}`}>
@@ -275,7 +275,7 @@ export function SignInCard({ item }: { item: Extract<ChatItem, { kind: "sign_in"
     return (
       <div className="line-item" id={`item-${item.id}`}>
         <div className="line static">
-          <span className={cls("glyph", failed ? "tone-error" : item.state === "done" ? "tone-ok" : "tone-muted")} aria-hidden="true">
+          <span className={cls("glyph", failed ? "tone-error" : "tone-muted")} aria-hidden="true">
             {failed ? "!" : item.state === "done" ? "●" : "◌"}
           </span>
           <span className="line-target plain">{text}</span>
@@ -391,7 +391,8 @@ function ToolGlyph({ item }: { item: ToolItem }) {
     case "interrupted":
       return <span className="glyph tone-muted" aria-hidden="true">◌</span>;
     default:
-      return <span className={cls("glyph", item.isError ? "tone-error" : "tone-ok")} aria-hidden="true">●</span>;
+      // Success is the normal case: neutral. Colour is for failures and waiting.
+      return <span className={cls("glyph", item.isError ? "tone-error" : "tone-muted")} aria-hidden="true">●</span>;
   }
 }
 
@@ -513,7 +514,11 @@ function Facts({ item }: { item: ToolItem }) {
   );
 }
 
-/** Consecutive finished tool calls fold into one summary line. */
+/**
+ * Consecutive tool calls fold into one summary line as they finish ("Read 4 files, ran 3
+ * commands"); while one runs the line is live ("Reading 4 files, ran 3 commands…") and only the
+ * running calls show under it.
+ */
 export function ToolGroup({
   items,
   sessionId,
@@ -526,22 +531,38 @@ export function ToolGroup({
   childrenOf: Map<string, ToolItem[]>;
 }) {
   const [open, setOpen] = useState(false);
-  const failed = items.filter((i) => i.status === "error" || i.isError || i.status === "denied").length;
+  const running = items.filter((i) => i.status === "running");
+  const failed = items.filter((i) => i.status === "error" || (i.isError && i.status !== "denied")).length;
+  const denied = items.filter((i) => i.status === "denied").length;
   const ms = items.reduce((a, i) => a + (i.durationMs ?? 0), 0);
   // ms sums sequential and parallel calls alike; it is busy time, not wall time.
   return (
     <div className="line-item group" id={`item-${items[0].id}`}>
       <button type="button" className="line" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className={cls("glyph", failed ? "tone-error" : "tone-ok")} aria-hidden="true">
-          ●
+        {running.length ? (
+          <Spinner size={11} />
+        ) : (
+          <span className={cls("glyph", failed ? "tone-error" : "tone-muted")} aria-hidden="true">
+            ●
+          </span>
+        )}
+        <span className="line-verb">
+          {summarizeTools(items, true)}
+          {running.length > 0 && "…"}
         </span>
-        <span className="line-verb">{summarizeTools(items)}</span>
         <span className="line-meta">
           {failed > 0 && `· ${failed} failed `}
+          {denied > 0 && `· ${denied} denied `}
           {ms > 0 && `· ${fmtDuration(ms)}`}
         </span>
         <IconChevronRight className="chev" size={14} />
       </button>
+      {!open &&
+        running.map((it) => (
+          <div key={it.id} className="group-running line-meta mono">
+            {it.inputPreview || describeTool(it).target}
+          </div>
+        ))}
       {open && (
         <div className="group-body">
           {items.map((it) =>
@@ -1079,12 +1100,8 @@ export function AgentLine({
     ? Date.parse(run.endedAt) - started
     : (item.durationMs ?? (live || item.status === "pending_approval" ? Math.max(0, now - started) : undefined));
   const uses = subItems.filter((c) => c.name !== "ask_parent").length;
-  const meta: string[] = [];
-  if (run?.background) meta.push("background");
-  if (run && run.name !== "auto") meta.push(run.name);
-  if (run) meta.push(modelLabel(state, run.model));
-  if (run?.context === "fork") meta.push("forked");
-  meta.push(`${uses} tool ${uses === 1 ? "use" : "uses"}`);
+  // The model, sub-agent and context are in the details; the line says what and how far.
+  const meta: string[] = [`${uses} ${uses === 1 ? "step" : "steps"}`];
   // A paused agent's clock says nothing useful; the status says it is waiting.
   if (!asking && ms !== undefined && Number.isFinite(ms) && ms >= 0) meta.push(fmtDuration(ms));
   const status =
@@ -1184,6 +1201,8 @@ function AgentFacts({ item, run, persona }: { item: ToolItem; run: AgentRun; per
       </dd>
       <dt>Context</dt>
       <dd>{run.context === "fork" ? "Forked from this conversation" : "Brief only"}</dd>
+      <dt>Runs</dt>
+      <dd>{run.background ? "In the background" : "While this conversation waits"}</dd>
       <dt>Turns</dt>
       <dd>
         {run.turns} of {run.maxTurns}

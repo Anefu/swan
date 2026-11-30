@@ -3242,3 +3242,12 @@ a.btn {
   margin: 6px 0 0;
   padding-left: 18px;
 }
+
+/* The call running now, under its group's live line. */
+.group-running {
+  padding: 2px 0 0 22px;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

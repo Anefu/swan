@@ -333,25 +333,26 @@ function renderItems(all: ChatItem[], sid: string, persona: Parameters<typeof To
       // A sub-agent that asked or runs in the background keeps its line, even once its call has returned.
       const settled = (t: ToolItem) =>
         FINISHED.has(t.status) && !(t.name === "agent" && agentLive(t)) && !(childrenOf.get(t.id) ?? []).some((c) => !FINISHED.has(c.status));
-      if (run.length >= 2 && run.every(settled)) {
-        out.push(<ToolGroup key={`g-${run[0].id}`} items={run} sessionId={sid} persona={persona} childrenOf={childrenOf} />);
-      } else {
-        for (const t of run)
-          out.push(
-            t.name === "agent" ? (
-              <AgentLine
-                key={t.id}
-                item={t}
-                sessionId={sid}
-                persona={persona}
-                subItems={childrenOf.get(t.id) ?? []}
-                oldestPendingId={oldestPendingId}
-              />
-            ) : (
-              <ToolLine key={t.id} item={t} sessionId={sid} persona={persona} promptOpen={t.id === oldestPendingId} />
-            ),
-          );
-      }
+      // Calls fold into one live line as they run and finish; decisions and agents at work keep their own lines.
+      const groupable = (t: ToolItem) => settled(t) || (t.status === "running" && t.name !== "agent");
+      const grouped = run.filter(groupable);
+      const rest = grouped.length >= 2 ? run.filter((t) => !groupable(t)) : run;
+      if (grouped.length >= 2) out.push(<ToolGroup key={`g-${grouped[0].id}`} items={grouped} sessionId={sid} persona={persona} childrenOf={childrenOf} />);
+      for (const t of rest)
+        out.push(
+          t.name === "agent" ? (
+            <AgentLine
+              key={t.id}
+              item={t}
+              sessionId={sid}
+              persona={persona}
+              subItems={childrenOf.get(t.id) ?? []}
+              oldestPendingId={oldestPendingId}
+            />
+          ) : (
+            <ToolLine key={t.id} item={t} sessionId={sid} persona={persona} promptOpen={t.id === oldestPendingId} />
+          ),
+        );
       continue;
     }
     const next = items[i + 1];
