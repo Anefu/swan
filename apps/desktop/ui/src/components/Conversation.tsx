@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ChatItem, SessionSummary } from "@ph/shared";
+import type { ChatItem, QueuedMessage as QueuedMessageT, SessionSummary } from "@ph/shared";
 import { agentLive, describeTool, type ToolItem } from "../receipts";
 import { conversationSession, useSelectedPersona, useStore } from "../store";
 import { sessionStatusLine, unreadyCredentials } from "../status";
@@ -155,7 +155,6 @@ export function Conversation() {
   // Working, streaming and approvals are shown in the transcript; the line above the composer is for other states.
   const statusRaw = items.length === 0 && session?.status === "stopped" ? null : sessionStatusLine(session);
   const status = session?.status === "running" || session?.status === "starting" ? null : statusRaw;
-  const queued = session?.queued ?? 0;
   const backgroundText =
     background.length === 0
       ? null
@@ -185,10 +184,7 @@ export function Conversation() {
   } else if (items.length === 0) {
     body = (
       <div className="convo-state">
-        <p>Nothing here yet. Tell {persona.name} what to work on.</p>
-        <p className="muted">
-          Type <span className="mono">/</span> for commands. Credentials stay placeholders inside the sandbox.
-        </p>
+        <p>What should {persona.name} work on?</p>
       </div>
     );
   } else {
@@ -273,6 +269,7 @@ export function Conversation() {
             <AgentNames.Provider value={agentNames}>
               {body}
               <WorkingLine session={session} items={items} />
+              {sid && session?.pending?.map((q) => <QueuedMessage key={q.id} q={q} sessionId={sid} />)}
             </AgentNames.Provider>
           </div>
         </div>
@@ -283,19 +280,13 @@ export function Conversation() {
             Jump to latest <IconArrowRight size={13} className="rot90" />
           </button>
         )}
-        {(status || queued > 0 || backgroundText) && (
+        {(status || backgroundText) && (
           <div className="session-status" role="status" aria-live="polite">
             {status && <span className={`tone-${status.tone}`}>{status.text}</span>}
-            {queued > 0 && (
-              <span className="muted">
-                {status ? " · " : ""}
-                {queued === 1 ? "1 message will steer the next step" : `${queued} messages will steer the next step`}
-              </span>
-            )}
             {backgroundText && sid && (
               <>
                 <span className="tone-muted">
-                  {status || queued > 0 ? " · " : ""}
+                  {status ? " · " : ""}
                   {backgroundText}
                 </span>
                 <button
@@ -436,7 +427,78 @@ function WorkingLine({ session, items }: { session: SessionSummary | null; items
         <Dots />
       </span>
       {secs !== null && <span className="line-meta">{secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`}</span>}
-      <span className="line-meta">· {navigator.platform.includes("Mac") ? "⌘." : "Ctrl+."} to stop</span>
+    </div>
+  );
+}
+
+/** A message sent while the agent worked: dimmed until it is read, and editable or removable until then. */
+function QueuedMessage({ q, sessionId }: { q: QueuedMessageT; sessionId: string }) {
+  const { actions } = useStore();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(q.text);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (busy) return;
+    if (text.trim() === q.text) return setEditing(false);
+    setBusy(true);
+    const ok = text.trim() ? await actions.editQueued(sessionId, q.id, text) : await actions.removeQueued(sessionId, q.id);
+    setBusy(false);
+    if (ok) setEditing(false);
+  };
+  const when = q.mode === "next" ? "sent when this turn ends" : "read before its next step";
+  return (
+    <div className="msg-queued" aria-label={`Queued message, ${when}`}>
+      {editing ? (
+        <div className="queued-edit">
+          <label className="sr-only" htmlFor={`queued-${q.id}`}>
+            Edit queued message
+          </label>
+          <textarea
+            id={`queued-${q.id}`}
+            autoFocus
+            value={text}
+            disabled={busy}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void save();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setText(q.text);
+                setEditing(false);
+              }
+            }}
+          />
+          <div className="queued-meta small muted">
+            <span className="grow">Enter saves · Esc</span>
+            <button type="button" className="link-btn small" disabled={busy} onClick={() => void save()}>
+              Save
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="user-block">{q.text || (q.attachments?.length ? `${q.attachments.length} attached` : "")}</div>
+      )}
+      {!editing && (
+        <div className="queued-meta small muted">
+          <span>Queued · {when}</span>
+          <button
+            type="button"
+            className="link-btn small"
+            onClick={() => {
+              setText(q.text);
+              setEditing(true);
+            }}
+          >
+            Edit
+          </button>
+          <button type="button" className="link-btn small" onClick={() => void actions.removeQueued(sessionId, q.id)}>
+            Remove
+          </button>
+        </div>
+      )}
     </div>
   );
 }

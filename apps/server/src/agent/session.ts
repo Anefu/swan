@@ -277,7 +277,7 @@ export class Session {
     private deps: SessionDeps,
     data: Persisted,
   ) {
-    this.summary = data.summary;
+    this.summary = { ...data.summary, messages: data.items.filter((it) => it.kind === "user").length };
     this.items = data.items;
     this.epochs = data.epochs;
     this.carry = data.carry;
@@ -458,6 +458,7 @@ export class Session {
 
   private addItem(item: ChatItem) {
     this.items.push(item);
+    if (item.kind === "user") this.summary = { ...this.summary, messages: (this.summary.messages ?? 0) + 1 };
     this.deps.broadcast({ type: "item.added", sessionId: this.id, item });
     this.persistSoon();
   }
@@ -1506,6 +1507,7 @@ export class Session {
       e.contextTokens = estimated ? Math.ceil((systemText(e.frozen.system).length + JSON.stringify(e.frozen.tools).length + messageChars(e.messages)) / 3.5) : reported;
       e.measuredAt = e.messages.length;
       this.deps.usage.setContext(this.personaId, { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated, epoch: e.n });
+      this.summary = { ...this.summary, context: { usedTokens: e.contextTokens, limitTokens: this.contextLimit(), estimated, parts: contextParts(e, e.contextTokens) } };
       this.deps.broadcast({ type: "usage.updated", personaId: this.personaId });
 
       if (result.notice) this.notice(result.stopReason === "refusal" ? "warn" : "info", result.notice);
@@ -2327,6 +2329,13 @@ export class Session {
   get sendHops() {
     return this.turnHops;
   }
+}
+
+/** The context's tokens split by where they come from, in proportion to their characters. */
+function contextParts(e: Epoch, tokens: number) {
+  const chars = { system: systemText(e.frozen.system).length, tools: JSON.stringify(e.frozen.tools).length, messages: messageChars(e.messages) };
+  const all = chars.system + chars.tools + chars.messages || 1;
+  return { system: Math.round((tokens * chars.system) / all), tools: Math.round((tokens * chars.tools) / all), messages: Math.round((tokens * chars.messages) / all) };
 }
 
 /** "*.npmjs.org" for registry.npmjs.org: one level, never over a bare suffix or an address. */

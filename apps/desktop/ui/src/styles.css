@@ -796,31 +796,6 @@ textarea::placeholder {
 .persona-trigger.is-open svg {
   color: var(--ink);
 }
-.conv-menu {
-  margin-left: 2px;
-}
-.conv-menu::before {
-  content: "/";
-  align-self: center;
-  padding-right: 6px;
-  color: var(--ink-2);
-}
-.conv-trigger {
-  margin-left: 0;
-  font-size: 14px;
-  font-weight: 400;
-  color: var(--ink-2);
-}
-.conv-trigger:hover,
-.conv-trigger.is-open {
-  color: var(--ink);
-}
-.conv-rename {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 4px;
-}
 .conv-opt-name {
   min-width: 0;
   overflow: hidden;
@@ -1691,11 +1666,54 @@ button.line:focus-visible .chev,
   cursor: default;
 }
 .round-btn.stop {
-  background: var(--ink);
-  color: var(--canvas);
+  background: var(--raised);
+  color: var(--ink);
 }
 .round-btn.stop:hover {
-  background: #ffffff;
+  background: var(--hover);
+}
+.composer-row .round-btn + .round-btn {
+  margin-left: -2px;
+}
+.context-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  color: var(--ink-2);
+}
+
+/* A message sent while the agent works, until it reads it. */
+.msg-queued {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.msg-queued .user-block {
+  opacity: 0.55;
+}
+.queued-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.queued-edit {
+  width: min(680px, 85%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.queued-edit textarea {
+  min-height: 60px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  resize: vertical;
 }
 .decisions-btn {
   display: inline-flex;
@@ -2978,4 +2996,249 @@ a.btn {
 .quote-where {
   font-family: var(--mono);
   font-size: 12.5px;
+}
+
+/* ---------- Conversation list (⌘\) ---------- */
+
+.list-toggle {
+  margin-right: -6px;
+  color: var(--ink-2);
+}
+.list-toggle[aria-pressed="true"] {
+  color: var(--ink);
+}
+.header-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 6px;
+  margin-left: -6px;
+  background: none;
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  cursor: default;
+}
+.header-title > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.header-title:hover {
+  background: var(--surface);
+}
+.header-forked {
+  flex: none;
+}
+.rename-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 3px 8px 3px 10px;
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--focus) inset;
+}
+.rename-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font: inherit;
+}
+.header-rename {
+  width: min(420px, 40vw);
+  font-size: 14px;
+}
+
+.conv-list {
+  flex: none;
+  width: 264px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 6px 10px 14px 14px;
+  font-size: 14px;
+}
+.conv-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--ink-2);
+}
+.conv-search:focus-within {
+  box-shadow: 0 0 0 2px var(--focus) inset;
+}
+.conv-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font: inherit;
+}
+.conv-groups {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-right: -6px;
+  padding-right: 6px;
+}
+.conv-group {
+  padding: 14px 10px 4px;
+}
+.conv-row-wrap {
+  position: relative;
+}
+.conv-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.conv-new {
+  color: var(--ink);
+}
+.conv-row:hover,
+.conv-row-wrap:hover .conv-row {
+  background: var(--hover);
+  color: var(--ink);
+}
+.conv-row-wrap.is-current .conv-row {
+  background: var(--raised);
+  color: var(--ink);
+}
+.conv-row.is-unread {
+  color: var(--ink);
+  font-weight: 500;
+}
+.conv-row .spinner {
+  flex: none;
+}
+.conv-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conv-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 1.5px;
+  border-radius: 50%;
+}
+.conv-dot.attention {
+  background: var(--attention);
+}
+.conv-dot.unread {
+  background: var(--accent);
+}
+.conv-dot.none {
+  background: none;
+}
+/* The ⋯ button takes the time's place on hover or focus. */
+.conv-more {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+.conv-row-wrap:hover .conv-more,
+.conv-more:focus-visible,
+.conv-row-wrap:focus-within .conv-more {
+  opacity: 1;
+}
+.conv-row-wrap:hover .conv-time,
+.conv-row-wrap:focus-within .conv-time {
+  visibility: hidden;
+}
+.conv-none {
+  padding: 10px;
+}
+.conv-archived {
+  align-self: flex-start;
+  padding: 6px 10px;
+  color: var(--ink-2);
+}
+.row-menu {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+}
+.menu-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.menu-item.danger {
+  color: var(--error);
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line-soft);
+}
+.row-menu-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 6px;
+}
+.row-menu-confirm p {
+  margin: 0;
+}
+
+/* A toast with one action, such as Undo. */
+.toast.toast-action {
+  align-items: center;
+  padding: 10px 10px 10px 14px;
+}
+.toast-undo {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.rule-order-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
 }

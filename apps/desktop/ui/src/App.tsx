@@ -1,11 +1,14 @@
 import { useEffect } from "react";
-import { ConnectionLine, RuntimeLine, ServerGate, Toasts } from "./components/Banners";
+import { ConnectionLine, RuleOrderLine, RuntimeLine, ServerGate, Toasts } from "./components/Banners";
 import { Conversation } from "./components/Conversation";
+import { ConversationList } from "./components/ConversationList";
 import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock";
 import { FirstRun } from "./components/FirstRun";
 import { Header } from "./components/Header";
 import { conversationSession, useStore } from "./store";
 import { isWorking } from "./status";
+
+const isEditable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
 function useGlobalShortcuts(overlay: boolean) {
   const { actions } = useStore();
@@ -21,6 +24,14 @@ function useGlobalShortcuts(overlay: boolean) {
         if (!s.selectedPersonaId) return;
         e.preventDefault();
         void actions.newConversation(s.selectedPersonaId);
+      } else if (mod && !e.altKey && !e.shiftKey && e.key === "\\") {
+        e.preventDefault();
+        actions.toggleList();
+      } else if (e.key === "F2" && !mod && !isEditable(e.target)) {
+        const sid = s.selectedPersonaId ? s.conversations[s.selectedPersonaId] : undefined;
+        if (!sid) return;
+        e.preventDefault();
+        actions.startRename(sid);
       } else if (mod && !e.altKey && !e.shiftKey && e.key === ",") {
         e.preventDefault();
         actions.openSwanSettings();
@@ -66,9 +77,11 @@ export function App() {
     <div className="app">
       <Header />
       <div className="workspace">
+        {state.ui.listOpen && state.selectedPersonaId && <ConversationList personaId={state.selectedPersonaId} />}
         <main className="main">
           <ConnectionLine />
           <RuntimeLine />
+          <RuleOrderLine />
           {noPersonas ? (
             <FirstRun />
           ) : (

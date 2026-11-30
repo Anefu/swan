@@ -175,6 +175,9 @@ export interface SessionSummary {
   pending?: QueuedMessage[]; // the user's messages sent while the agent worked, not yet read
   archived?: boolean; // kept, but out of the conversation list
   forkedFrom?: string; // title of the conversation it was forked from
+  messages?: number; // the user's messages in the transcript (0: an empty conversation)
+  // The latest request's context, split by source: instructions and memory, tool definitions, the conversation.
+  context?: { usedTokens: number; limitTokens: number; estimated: boolean; parts: { system: number; tools: number; messages: number } };
 }
 
 /** A message the user sent while the agent worked. Until it is read it can be edited or removed. */

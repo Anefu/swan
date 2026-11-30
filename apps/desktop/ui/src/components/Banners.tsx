@@ -105,6 +105,41 @@ export function RuntimeLine() {
   );
 }
 
+/** Once, after tool permissions became deny → ask → allow: the ask rules that now win over an allow rule. */
+export function RuleOrderLine() {
+  const { state, actions } = useStore();
+  const [open, setOpen] = useState(false);
+  const note = state.ruleOrder;
+  if (!note) return null;
+  const count = note.personas.reduce((n, p) => n + p.rules.length, 0);
+  return (
+    <div className="line-banner info rule-order" role="status">
+      <IconInfo size={16} />
+      <span className="grow">
+        Rules now apply deny, then ask, then allow. {count === 1 ? "1 ask rule now asks" : `${count} ask rules now ask`} where an allow rule let calls
+        through.{" "}
+        <button type="button" className="link-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Hide" : "Show"}
+        </button>
+        {open && (
+          <ul className="rule-order-list small">
+            {note.personas.flatMap((p) =>
+              p.rules.map((r) => (
+                <li key={`${p.personaId} ${r.ask}`}>
+                  {p.name}: ask <span className="mono">{r.ask}</span> over allow <span className="mono">{r.allow.join(", ")}</span>
+                </li>
+              )),
+            )}
+          </ul>
+        )}
+      </span>
+      <button type="button" className="btn sm" onClick={() => void actions.dismissRuleOrder()}>
+        Got it
+      </button>
+    </div>
+  );
+}
+
 /** Full-screen states before the app can work at all. */
 export function ServerGate() {
   const { state, actions } = useStore();
@@ -180,22 +215,44 @@ function ToastView({
   kind,
   title,
   text,
+  action,
   onDismiss,
 }: {
   id: number;
   kind: "info" | "success" | "warn" | "error";
   title?: string;
   text: string;
+  action?: { label: string; run: () => void };
   onDismiss: (id: number) => void;
 }) {
   const [hover, setHover] = useState(false);
   useEffect(() => {
     if (hover) return;
-    const t = window.setTimeout(() => onDismiss(id), kind === "error" ? 9000 : 5000);
+    // Time to reach an Undo.
+    const t = window.setTimeout(() => onDismiss(id), kind === "error" ? 9000 : action ? 8000 : 5000);
     return () => window.clearTimeout(t);
-  }, [hover, id, kind, onDismiss]);
+  }, [hover, id, kind, action, onDismiss]);
   const Icon = kind === "success" ? IconCheck : kind === "error" ? IconAlert : kind === "warn" ? IconWarning : IconInfo;
   const prefix = kind === "error" ? "Error" : kind === "warn" ? "Warning" : null;
+  if (action)
+    return (
+      <div className="toast toast-action" role="status" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}>
+        <span className="toast-text grow">{text}</span>
+        <button
+          type="button"
+          className="link-btn toast-undo"
+          onClick={() => {
+            action.run();
+            onDismiss(id);
+          }}
+        >
+          {action.label}
+        </button>
+        <button type="button" className="icon-btn sm" aria-label="Dismiss" onClick={() => onDismiss(id)}>
+          <IconX />
+        </button>
+      </div>
+    );
   return (
     <div
       className={cls("toast", `toast-${kind}`)}
