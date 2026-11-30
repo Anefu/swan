@@ -1,7 +1,7 @@
 // Every run of every persona: starting (by hand, from an agent, from a trigger), concurrency keys,
 // resuming after a restart, pause / resume / stop, spend, and what the app sees.
 
-import type { ChatItem, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary } from "@ph/shared";
+import type { ChatItem, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary, SessionSummary } from "@ph/shared";
 import { RUN_LIVE } from "@ph/shared";
 import { debounce, errMsg, log, nowIso, randomId, TypedEmitter } from "../util.js";
 import { PlaybookNotRunnable, type PlaybookLibrary } from "./library.js";
@@ -15,6 +15,11 @@ import type { SuggestionInbox } from "./suggestions.js";
 export interface RunHosts {
   /** A hidden session for the run's commands, approvals and agent steps. */
   createHost(personaId: string, runId: string, label: string): string;
+  /** A schedule's or watcher's turn, in a session of its own that hosts the run. */
+  startTurn(personaId: string, runId: string, label: string, prompt: string): string;
+  /** What the turn's agent said last, for the end of a turn run. */
+  lastText(sessionId: string): string;
+  interrupt(sessionId: string): void;
   env(run: () => RunSummary, extras: { playbook: (name: string, inputs: Record<string, unknown>, signal: AbortSignal) => ReturnType<RunEnv["playbook"]>; spend: RunEnv["spend"]; plan: (steps: RunStep[]) => void }): RunEnv;
   items(sessionId: string): ChatItem[];
   approvals(sessionId: string): PendingApproval[];
@@ -34,6 +39,7 @@ interface Spend {
 }
 
 const LONG_SLEEP_MS = 5 * 60_000; // longer than this, the run's sandbox stops until it wakes
+const TURN_LIMITS = { timeMs: 0, iterations: 0, turns: 0 };
 
 export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [string] }> {
   private runs = new Map<string, PlaybookRun>();
@@ -42,6 +48,9 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   private bySession = new Map<string, string>(); // host session id -> run id
   private waiters = new Map<string, ((r: RunSummary) => void)[]>();
   private emitStep = new Map<string, () => void>();
+  private turns = new Map<string, RunSummary>(); // live schedule and watcher turns, by run id
+  private stopTurn = new Set<string>();
+  private turnWorked = new Set<string>(); // its session started the turn (idle before that is the sandbox being ready)
 
   constructor(
     private lib: PlaybookLibrary,
@@ -59,6 +68,13 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       this.spend.set(s.id, await files.loadSpend());
       if (!RUN_LIVE.includes(s.status)) {
         this.finished.set(s.id, s);
+        continue;
+      }
+      if (s.kind === "turn") {
+        // Its turn ended with the process: say so, as a conversation does.
+        const ended = { ...s, status: "failed" as const, statusDetail: "Swan stopped during the turn", endedAt: nowIso(), updatedAt: nowIso() };
+        await files.saveSummary(ended);
+        this.finished.set(s.id, ended);
         continue;
       }
       const run = this.attach(s, files);
@@ -262,6 +278,74 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     this.waitedFor.delete(id);
   }
 
+  // ---------- schedule and watcher turns ----------
+
+  /**
+   * A schedule's or watcher's agent turn, as a run: its own session and page, no conversation
+   * (decision 4). The run follows the session's status.
+   */
+  async startTurn(personaId: string, label: string, prompt: string, kind: "schedule" | "watcher"): Promise<RunSummary> {
+    const id = randomId("run_", 5);
+    const ts = nowIso();
+    const summary: RunSummary = {
+      id,
+      personaId,
+      playbook: label,
+      kind: "turn",
+      inputs: {},
+      hash: "",
+      version: 0,
+      status: "running",
+      origin: { kind, label },
+      sessionId: "",
+      startedAt: ts,
+      updatedAt: ts,
+      iterations: 0,
+      turnsUsed: 0,
+      usdWeek: 0,
+      usdTotal: 0,
+      limits: TURN_LIMITS,
+    };
+    this.turns.set(id, summary);
+    summary.sessionId = this.hosts.startTurn(personaId, id, label, prompt);
+    this.bySession.set(summary.sessionId, id);
+    const files = this.lib.store.files(id);
+    await files.ensure();
+    await files.saveSummary(summary);
+    this.emit("updated", summary);
+    return summary;
+  }
+
+  /** A run's session changed status: a turn run follows it. */
+  sessionStatus(s: SessionSummary) {
+    const id = this.bySession.get(s.id);
+    const r = id ? this.turns.get(id) : undefined;
+    if (!r) return;
+    let next: Partial<RunSummary> | null = null;
+    if (s.status === "running" || s.status === "awaiting_approval") this.turnWorked.add(r.id);
+    if (s.status === "running" || s.status === "starting") next = { status: "running", statusDetail: s.intent };
+    else if (s.status === "awaiting_approval") next = { status: "waiting", statusDetail: undefined };
+    else if (s.status === "error") next = { status: "failed", statusDetail: s.statusDetail, endedAt: nowIso() };
+    else if ((s.status === "idle" || s.status === "stopped") && (this.turnWorked.has(r.id) || this.stopTurn.has(r.id))) {
+      this.turnWorked.delete(r.id);
+      const stopped = this.stopTurn.delete(r.id);
+      const said = this.hosts.lastText(s.id);
+      next = { status: stopped ? "stopped" : "done", statusDetail: stopped ? "Stopped by you" : said ? said.replace(/\s+/g, " ").slice(0, 200) : "Finished", endedAt: nowIso() };
+    }
+    if (!next || (next.status === r.status && next.statusDetail === r.statusDetail)) return;
+    const u: RunSummary = { ...r, ...next, updatedAt: nowIso() };
+    void this.lib.store.files(r.id).saveSummary(u);
+    if (RUN_LIVE.includes(u.status)) {
+      this.turns.set(r.id, u);
+      this.emit("updated", this.withSpend(u));
+      return;
+    }
+    this.turns.delete(r.id);
+    this.finished.set(r.id, u);
+    this.emit("updated", this.withSpend(u));
+    this.hosts.notify(u, u.status === "done" ? (u.statusDetail ?? "Finished") : `${u.status}: ${u.statusDetail ?? ""}`, u.status === "failed");
+  }
+
   // ---------- views and controls ----------
 
   get(id: string): PlaybookRun | undefined {
@@ -273,12 +357,14 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   }
 
   list(o: { personaId?: string; all?: boolean } = {}): RunSummary[] {
-    const live = [...this.runs.values()].map((r) => this.withSpend(r.summary));
+    const live = [...[...this.runs.values()].map((r) => r.summary), ...this.turns.values()].map((r) => this.withSpend(r));
     const done = o.all ? [...this.finished.values()].map((r) => this.withSpend(r)) : [];
     return [...live, ...done].filter((r) => !o.personaId || r.personaId === o.personaId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async detail(id: string): Promise<RunDetail> {
+    const turn = this.turns.get(id);
+    if (turn) return { run: this.withSpend(turn), iterations: [], state: null, stateEdits: [], items: this.hosts.items(turn.sessionId), approvals: this.hosts.approvals(turn.sessionId) };
     const live = this.runs.get(id);
     if (live) return { ...live.detail(), run: this.withSpend(live.summary), items: this.hosts.items(live.summary.sessionId), approvals: this.hosts.approvals(live.summary.sessionId) };
     const s = this.finished.get(id);
@@ -289,6 +375,13 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   }
 
   control(id: string, action: string): RunSummary {
+    const turn = this.turns.get(id);
+    if (turn) {
+      if (action !== "stop") throw new Error("A schedule's or watcher's turn can only be stopped.");
+      this.stopTurn.add(id);
+      this.hosts.interrupt(turn.sessionId);
+      return this.withSpend(turn);
+    }
     const r = this.runs.get(id);
     if (!r) throw new Error(`run ${id} isn't running`);
     if (action === "pause") r.pause();

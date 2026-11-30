@@ -72,6 +72,26 @@ export class SessionRunHosts implements RunHosts {
     return s;
   }
 
+  startTurn(personaId: string, runId: string, label: string, prompt: string): string {
+    const s = this.sessions.create(personaId, label, label);
+    s.markRun(runId, label);
+    s.trigger(label, prompt);
+    return s.id;
+  }
+
+  lastText(sessionId: string): string {
+    const items = this.sessions.get(sessionId)?.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i]!;
+      if (it.kind === "assistant_text" && it.text.trim()) return it.text.trim();
+    }
+    return "";
+  }
+
+  interrupt(sessionId: string) {
+    this.sessions.get(sessionId)?.interrupt();
+  }
+
   createHost(personaId: string, runId: string, label: string): string {
     const s = this.sessions.create(personaId, label, label);
     s.markRun(runId, label);

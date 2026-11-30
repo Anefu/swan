@@ -86,6 +86,7 @@ export interface SessionDeps {
   findEvents?: (personaId: string, ids: string[]) => ChatItem[]; // in any of the persona's conversations; set by SessionManager
   itemsOf?: (personaId: string, conversationId: string) => ChatItem[] | null; // another conversation of the persona; set by SessionManager
   playbooks?: PlaybookAccess; // set once the run manager exists
+  statusChanged?: (s: SessionSummary) => void; // a run's session tells its run (set once the run manager exists)
   usage: UsageLedger;
   attachments: AttachmentStore;
   catalog: ModelCatalog;
@@ -498,6 +499,7 @@ export class Session {
     // The model's intent describes the work in progress; it goes when the work stops.
     this.summary = { ...this.summary, status, statusDetail: detail, intent: status === "running" ? this.summary.intent : undefined };
     this.touch();
+    if (this.summary.runId) this.deps.statusChanged?.(this.summary);
   }
 
   private refreshStatus() {
@@ -2839,9 +2841,10 @@ export class SessionManager {
     if (away) for (const s of this.sessions.values()) s.goneAway();
   }
 
-  /** Playbooks for the agents' playbooks and run_playbook tools. */
-  setPlaybooks(access: PlaybookAccess) {
+  /** Playbooks for the agents' playbooks and run_playbook tools; runs hear their sessions' status. */
+  setPlaybooks(access: PlaybookAccess, statusChanged?: (s: SessionSummary) => void) {
     this.deps.playbooks = access;
+    this.deps.statusChanged = statusChanged;
   }
 
   constructor(private deps: SessionDeps) {
@@ -2949,7 +2952,7 @@ export class SessionManager {
     return mine[0] ?? this.create(personaId);
   }
 
-  /** For schedules and watchers: each run gets a conversation of its own, and polling uses the persona's usual sandbox. */
+  /** For schedules and watchers: polling uses the persona's usual sandbox; each turn gets a session of its own (a run, see RunManager.startTurn). */
   triggerTarget(personaId: string) {
     return {
       trigger: (label: string, prompt: string) => this.create(personaId, label, label).trigger(label, prompt),

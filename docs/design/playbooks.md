@@ -354,3 +354,17 @@ Recorded as each stage was built; these override the text above where they diffe
     under "Playbook suggestions" (Swan settings › Notifications); a run's `notify()` and its end are
     notifications under "Finished or failed", and a click opens the run's page. A run's own session
     never raises "finished" notifications of its own.
+15. **`meta.on`** is a list of the persona's schedule shapes (`{ name, at, days }`, `{ name, every }`,
+    `{ name, once }`) and watcher shapes (`{ name, every, get | run, items, id, changed, skip,
+    forEach }`), each with `inputs` instead of a prompt. Input values that are strings are templates
+    over the watcher's item (`{{item.key}}`, `{{tracker.url}}`). A watcher starts one run per new item
+    (at most 20 a check). Only the approved version's `meta.on` counts, so a change outside Swan can't
+    add a trigger. They share the persona's pause and daily limit (`unattended.maxTurnsPerDay` counts
+    triggered turns and runs) and appear in the Schedules pane as `playbook.name` ("Runs ticket-shepherd
+    · every 5m"), with Run now and Test. A run that can't start says why there (changed outside
+    Swan, bad inputs, skipped for its concurrency key).
+16. **Triggered turns are runs.** A persona's own schedules and watchers still start an agent turn,
+    but in a session of its own that hosts a run (`kind: "turn"`): it shows on the Runs pane and its
+    page (the turn's transcript), not in the conversation list. Its status follows the turn, Stop
+    interrupts it, and its end notifies like a run's. A turn that was going when Swan stopped is
+    marked failed on the next start, as a conversation's would be.

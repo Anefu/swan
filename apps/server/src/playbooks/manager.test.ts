@@ -21,6 +21,9 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
   let n = 0;
   const hosts: RunHosts = {
     createHost: () => `s_${++n}`,
+    startTurn: () => `s_${++n}`,
+    lastText: () => "",
+    interrupt: () => {},
     env: (run, extras): RunEnv => ({
       command: async (r) => {
         r.started();

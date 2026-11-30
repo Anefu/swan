@@ -9,6 +9,21 @@ import { errMsg, log, truncateMiddle, writeFileAtomic } from "./util.js";
 
 type Schedule = PersonaConfig["schedules"][number];
 type Watcher = PersonaConfig["watchers"][number];
+/** A playbook's meta.on entry: the same shapes, with inputs (templates over the item) instead of a prompt. */
+type PbSchedule = Omit<Schedule, "prompt"> & { inputs: Record<string, unknown> };
+type PbWatcher = Omit<Watcher, "prompt"> & { inputs: Record<string, unknown> };
+type AnyWatcher = Omit<Watcher, "prompt"> & { prompt?: string };
+
+/** What the trigger manager needs from playbooks (set once the run manager exists). */
+export interface PlaybookTriggers {
+  /** meta.on of the persona's approved playbooks. */
+  triggers(personaId: string): Promise<{ playbook: string; on: PbSchedule | PbWatcher }[]>;
+  /** Start a run; throws why it can't (changed outside Swan, bad inputs, skipped for its key). */
+  start(personaId: string, playbook: string, inputs: Record<string, unknown>, origin: { kind: "schedule" | "watcher"; label: string }): Promise<void>;
+}
+const isPbWatcher = (t: PbSchedule | PbWatcher): t is PbWatcher => "get" in t || "run" in t;
+/** A playbook trigger's key in the state and the list: "playbook.name" (one URL segment). */
+const pbKey = (playbook: string, name: string) => `${playbook}.${name}`;
 
 /** What the trigger manager needs from a persona's conversation. */
 export interface TriggerTarget {
@@ -111,6 +126,7 @@ export class TriggerManager extends EventEmitter {
   private state = new Map<string, PState>();
   private running = new Set<string>(); // persona/name
   private timer: NodeJS.Timeout | null = null;
+  playbooks?: PlaybookTriggers;
 
   constructor(
     private d: { personas: PersonaStore; tracker: TrackerStore; target: (personaId: string) => TriggerTarget },
@@ -199,6 +215,112 @@ export class TriggerManager extends EventEmitter {
         void this.check(p.id, w).finally(() => this.running.delete(key));
       }
     }
+    await this.tickPlaybooks().catch((e) => log.warn("triggers", `playbooks: ${errMsg(e)}`));
+  }
+
+  /** meta.on of every persona's approved playbooks: schedules start a run, watchers one run per new item. */
+  private async tickPlaybooks() {
+    if (!this.playbooks) return;
+    for (const p of this.d.personas.list()) {
+      if (!p.config) continue;
+      const list = await this.playbooks.triggers(p.id);
+      if (!list.length) continue;
+      const st = await this.load(p.id);
+      if (st.paused) continue;
+      const now = new Date();
+      for (const { playbook, on } of list) {
+        const name = pbKey(playbook, on.name);
+        const key = `${p.id}/${name}`;
+        if (this.running.has(key)) continue;
+        const t = this.ts(st, name);
+        if (isPbWatcher(on)) {
+          if (t.retryAt && now < new Date(t.retryAt)) continue;
+          if (t.lastRun && now.getTime() - new Date(t.lastRun).getTime() < intervalMs(on.every)) continue;
+          this.running.add(key);
+          void this.checkPlaybook(p.id, playbook, on).finally(() => this.running.delete(key));
+          continue;
+        }
+        if (!this.due(on as unknown as Schedule, t, now, st, p.id)) continue;
+        this.running.add(key);
+        void this.firePlaybookSchedule(p.id, playbook, on, now).finally(() => this.running.delete(key));
+      }
+    }
+  }
+
+  /** Whether a schedule runs now (as tick() decides for a persona's schedules). */
+  private due(s: Schedule, t: TState, now: Date, st: PState, personaId: string): boolean {
+    const last = t.lastRun ? new Date(t.lastRun) : null;
+    if (s.once) return !last && now >= new Date(s.once.replace(" ", "T"));
+    if (s.every) {
+      if (last) return now.getTime() - last.getTime() >= intervalMs(s.every);
+      t.lastRun = now.toISOString(); // first one an interval from now
+      void this.save(personaId);
+      return false;
+    }
+    const slot = scheduleSlot(s, now)!;
+    if (now < slot || !dayOk(s, slot) || (last && last >= slot)) return false;
+    if (now.getTime() - slot.getTime() > MISSED_GRACE_MS) {
+      Object.assign(t, { lastRun: slot.toISOString(), lastError: `Skipped ${s.at} on ${today(slot)}: Swan wasn't running then.` });
+      void this.save(personaId);
+      return false;
+    }
+    void st;
+    return true;
+  }
+
+  /** A playbook run from a trigger, within the persona's daily limit; inputs rendered from the item. */
+  private async startPlaybook(personaId: string, st: PState, name: string, playbook: string, inputs: Record<string, unknown>, ctx: Record<string, unknown>, origin: { kind: "schedule" | "watcher"; label: string }): Promise<boolean> {
+    if (st.day !== today()) Object.assign(st, { day: today(), turnsToday: 0 });
+    const t = this.ts(st, name);
+    const max = this.max(personaId);
+    if (st.turnsToday >= max) {
+      t.lastError = `Not started: this persona reached its ${max} triggered turns and runs for today (unattended.maxTurnsPerDay).`;
+      return false;
+    }
+    const rendered = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, typeof v === "string" ? render(v, ctx) : v]));
+    try {
+      await this.playbooks!.start(personaId, playbook, rendered, origin);
+    } catch (e) {
+      t.lastError = `Not started: ${errMsg(e)}`;
+      return false;
+    }
+    st.turnsToday++;
+    t.firedToday++;
+    return true;
+  }
+
+  private async firePlaybookSchedule(personaId: string, playbook: string, on: PbSchedule, now: Date) {
+    const st = await this.load(personaId);
+    const name = pbKey(playbook, on.name);
+    const t = this.ts(st, name);
+    t.lastRun = now.toISOString();
+    if (await this.startPlaybook(personaId, st, name, playbook, on.inputs, {}, { kind: "schedule", label: `schedule ${name}` })) t.lastError = null;
+    await this.save(personaId);
+  }
+
+  /** One check of a playbook's watcher: a run for each new item, at most BATCH_MAX a check. */
+  private async checkPlaybook(personaId: string, playbook: string, w: PbWatcher) {
+    const st = await this.load(personaId);
+    const name = pbKey(playbook, w.name);
+    const t = this.ts(st, name);
+    t.lastRun = new Date().toISOString();
+    try {
+      const r = await this.poll(personaId, w, t.seen);
+      t.seen = r.seen;
+      t.failures = 0;
+      t.retryAt = null;
+      t.lastError = r.errors.length ? r.errors.join("; ") : null;
+      let started = 0;
+      for (const m of r.matching.slice(0, BATCH_MAX)) if (await this.startPlaybook(personaId, st, name, playbook, w.inputs, m.ctx, { kind: "watcher", label: `watcher ${name} · ${m.label}` })) started++;
+      if (r.matching.length > BATCH_MAX) t.lastError = `${r.matching.length - BATCH_MAX} more new items were left for the next check.`;
+      void started;
+    } catch (e) {
+      t.failures++;
+      t.lastError = errMsg(e);
+      t.retryAt = new Date(Date.now() + Math.min(intervalMs(w.every) * 2 ** t.failures, 3_600_000)).toISOString();
+      log.warn("triggers", `${personaId}/${name}: ${t.lastError}`);
+    }
+    await this.save(personaId);
   }
 
   /** Start a turn, within the persona's daily limit. */
@@ -255,14 +377,14 @@ export class TriggerManager extends EventEmitter {
   }
 
   /** The tracker items a forEach watcher covers, or one unscoped run. */
-  private async scopes(personaId: string, w: Watcher): Promise<{ key: string; ctx: Record<string, unknown> }[]> {
+  private async scopes(personaId: string, w: AnyWatcher): Promise<{ key: string; ctx: Record<string, unknown> }[]> {
     if (!w.forEach) return [{ key: "", ctx: {} }];
     const f = w.forEach.tracker;
     const items = (await this.d.tracker.list(personaId)).filter((i: TrackerItem) => (!f.kind || i.kind === f.kind) && f.status.includes(i.status));
     return items.map((i) => ({ key: i.url, ctx: { tracker: i } }));
   }
 
-  private async fetchItems(personaId: string, w: Watcher, ctx: Record<string, unknown>): Promise<unknown[]> {
+  private async fetchItems(personaId: string, w: AnyWatcher, ctx: Record<string, unknown>): Promise<unknown[]> {
     const argv = w.get
       ? ["curl", "-sS", "--fail-with-body", "--max-time", "30", "-H", "Accept: application/json", render(w.get, ctx)]
       : w.run!.map((a) => render(a, ctx));
@@ -281,9 +403,9 @@ export class TriggerManager extends EventEmitter {
   }
 
   /** Fetch every scope; return what's new against `seen` and the updated record. */
-  private async poll(personaId: string, w: Watcher, seen: TState["seen"]) {
+  private async poll(personaId: string, w: AnyWatcher, seen: TState["seen"]) {
     const next: TState["seen"] = {};
-    const matching: { label: string; text: string }[] = [];
+    const matching: { label: string; text: string; ctx: Record<string, unknown> }[] = [];
     const errors: string[] = [];
     let checked = 0;
     let found = 0;
@@ -308,7 +430,7 @@ export class TriggerManager extends EventEmitter {
         found++;
         const changed = w.changed ? show(lookup(it, w.changed)) : "";
         const k = String(id);
-        if (before && mine[k] !== changed) matching.push({ label: k, text: render(w.prompt, { ...sc.ctx, item: it }) });
+        if (before && mine[k] !== changed) matching.push({ label: k, text: w.prompt ? render(w.prompt, { ...sc.ctx, item: it }) : "", ctx: { ...sc.ctx, item: it } });
         delete mine[k];
         mine[k] = changed; // most recent last, for trimming
       }
@@ -320,10 +442,16 @@ export class TriggerManager extends EventEmitter {
 
   /** One check without recording anything or starting a turn: what would a real run send? */
   async test(personaId: string, name: string): Promise<WatcherTestResult> {
-    const w = this.d.personas.get(personaId)?.config?.watchers.find((x) => x.name === name);
+    const w: AnyWatcher | undefined = this.d.personas.get(personaId)?.config?.watchers.find((x) => x.name === name) ?? (await this.playbookTrigger(personaId, name).then((x) => (x && isPbWatcher(x.on) ? x.on : undefined)));
     if (!w) throw new Error(`no watcher "${name}" in this persona`);
     const r = await this.poll(personaId, w, Object.fromEntries((await this.scopes(personaId, w)).map((s) => [s.key, {}])));
-    return { checked: r.checked, items: r.found, matching: r.matching.slice(0, 10), errors: r.errors };
+    const pb = !("prompt" in w) || !w.prompt ? await this.playbookTrigger(personaId, name) : null;
+    const show = (m: (typeof r.matching)[number]) => ({ label: m.label, text: pb ? `Runs ${pb.playbook} with ${JSON.stringify(Object.fromEntries(Object.entries(pb.on.inputs).map(([k, v]) => [k, typeof v === "string" ? render(v, m.ctx) : v])))}` : m.text });
+    return { checked: r.checked, items: r.found, matching: r.matching.slice(0, 10).map(show), errors: r.errors };
+  }
+
+  private async playbookTrigger(personaId: string, name: string) {
+    return (await this.playbooks?.triggers(personaId))?.find((x) => pbKey(x.playbook, x.on.name) === name) ?? null;
   }
 
   /** Run a schedule, or check a watcher, now. */
@@ -332,8 +460,11 @@ export class TriggerManager extends EventEmitter {
     const s = cfg?.schedules.find((x) => x.name === name);
     if (s) return this.fireSchedule(personaId, s, new Date());
     const w = cfg?.watchers.find((x) => x.name === name);
-    if (!w) throw new Error(`no schedule or watcher "${name}" in this persona`);
-    await this.check(personaId, w);
+    if (w) return this.check(personaId, w);
+    const pb = await this.playbookTrigger(personaId, name);
+    if (!pb) throw new Error(`no schedule or watcher "${name}" in this persona`);
+    if (isPbWatcher(pb.on)) return this.checkPlaybook(personaId, pb.playbook, pb.on);
+    await this.firePlaybookSchedule(personaId, pb.playbook, pb.on, new Date());
   }
 
   /** A turn started by another conversation shares the persona's pause and daily limit. Returns why it can't start. */
@@ -379,6 +510,19 @@ export class TriggerManager extends EventEmitter {
         failures: t.failures,
         firedToday: t.firedToday,
       });
+    }
+    for (const { playbook, on } of (await this.playbooks?.triggers(personaId).catch(() => [])) ?? []) {
+      const name = pbKey(playbook, on.name);
+      const t = this.ts(st, name);
+      if (isPbWatcher(on)) {
+        const every = t.lastRun ? new Date(t.lastRun).getTime() + intervalMs(on.every) : now.getTime();
+        const next = Math.max(every, t.retryAt ? new Date(t.retryAt).getTime() : 0);
+        triggers.push({ name, type: "watcher", summary: `Runs ${playbook} for each new item · every ${on.every}`, lastRun: t.lastRun, nextRun: st.paused ? null : new Date(next).toISOString(), lastError: t.lastError, failures: t.failures, firedToday: t.firedToday });
+      } else {
+        const s = on as unknown as Schedule;
+        const next = s.once ? (t.lastRun ? null : new Date(s.once.replace(" ", "T"))) : s.every ? (t.lastRun ? new Date(new Date(t.lastRun).getTime() + intervalMs(s.every)) : null) : nextSlot(s, now);
+        triggers.push({ name, type: "schedule", summary: `Runs ${playbook} · ${scheduleSummary(s)}`, lastRun: t.lastRun, nextRun: st.paused ? null : (next?.toISOString() ?? null), lastError: t.lastError, failures: t.failures, firedToday: t.firedToday });
+      }
     }
     return { paused: st.paused, triggers, turnsToday: st.turnsToday, maxTurnsPerDay: cfg?.unattended.maxTurnsPerDay ?? 30 };
   }

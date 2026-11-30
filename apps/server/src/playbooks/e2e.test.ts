@@ -51,6 +51,9 @@ return { hi, healthy: a.healthy };
 const MUTE = `export const meta = { name: "e2e-mute" };
 try { await agent({ prompt: "pb-step-mute", output: { ok: "boolean" } }); } catch (e) { return e.name; }
 `;
+const ON = `export const meta = { name: "e2e-on", inputs: { who: "string" }, on: [{ name: "nightly", at: "02:00", inputs: { who: "the night shift" } }] };
+return (await run\`echo hello \${inputs.who}\`.text());
+`;
 const ASKS = `export const meta = { name: "e2e-asks" };
 await run\`rm -rf /tmp/swan-e2e-nothing\`;
 return "ran";
@@ -67,7 +70,7 @@ beforeAll(async () => {
   );
   await fs.writeFile(
     path.join(home, "personas", "e2e.yaml"),
-    `name: E2E\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: false }\npermissions:\n  default: ask\n  allow: ["bash(echo *)", "run_playbook(e2e-*)"]\n  deny: ["run_playbook(forbidden)"]\n`,
+    `name: E2E\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: false }\nschedules:\n  - { name: morning, every: 1d, prompt: "codeblock please" }\npermissions:\n  default: ask\n  allow: ["bash(echo *)", "run_playbook(e2e-*)"]\n  deny: ["run_playbook(forbidden)"]\n`,
   );
   const env = { ...process.env, PH_HOME: home, FAKE_MODEL_PORT: String(modelPort) };
   procs.push(spawn(tsx, ["scripts/fake-model.ts"], { cwd: server, env, stdio: "ignore" }));
@@ -80,7 +83,7 @@ beforeAll(async () => {
   await until(async () => /API on/.test(log), `the server to start:\n${log}`, 60_000);
   token = (await fs.readFile(path.join(home, "api-token"), "utf8")).trim();
   await until(async () => (await api<{ available: boolean }>("GET", "/api/runtime")).available, "the workspace runtime");
-  for (const [name, src] of [["e2e-demo", DEMO], ["e2e-mute", MUTE], ["e2e-asks", ASKS]]) await api("PUT", `/api/personas/e2e/playbooks/${name}`, { source: src });
+  for (const [name, src] of [["e2e-demo", DEMO], ["e2e-mute", MUTE], ["e2e-asks", ASKS], ["e2e-on", ON]]) await api("PUT", `/api/personas/e2e/playbooks/${name}`, { source: src });
 }, 90_000);
 
 afterAll(() => {
@@ -95,7 +98,7 @@ const finished = (id: string) => until(async () => {
 describe("playbooks end to end", () => {
   it("runs a command and an agent step with typed output, through the persona's rules", async () => {
     const list = await api<{ name: string; trust: string }[]>("GET", "/api/playbooks?personaId=e2e");
-    expect(list.map((p) => [p.name, p.trust])).toEqual([["e2e-asks", "approved"], ["e2e-demo", "approved"], ["e2e-mute", "approved"]]);
+    expect(list.map((p) => [p.name, p.trust])).toEqual([["e2e-asks", "approved"], ["e2e-demo", "approved"], ["e2e-mute", "approved"], ["e2e-on", "approved"]]);
     const r = await api<RunSummary>("POST", "/api/personas/e2e/playbooks/e2e-demo/run", { inputs: { who: "Grace Hopper" } });
     const d = await finished(r.id);
     expect(d.run.status).toBe("done");
@@ -145,4 +148,29 @@ describe("playbooks end to end", () => {
     }, "the denied call");
     expect(denied.denyReason).toContain("run_playbook(forbidden)");
   });
+
+  it("gives a schedule's turn a run of its own, with a page and no conversation", async () => {
+    await api("POST", "/api/personas/e2e/triggers/morning/run");
+    const run = await until(async () => (await api<RunSummary[]>("GET", "/api/runs?all=1")).find((r) => r.kind === "turn" && r.status === "done"), "the schedule's run");
+    expect(run).toMatchObject({ playbook: "schedule morning", origin: { kind: "schedule" } });
+    expect(run.statusDetail).toMatch(/pool size is now 10/);
+    const d = await api<RunDetail>("GET", `/api/runs/${run.id}`);
+    expect(d.items.some((it) => it.kind === "user" && it.trigger === "schedule morning")).toBe(true);
+    const convs = await api<SessionSummary[]>("GET", "/api/sessions?personaId=e2e");
+    expect(convs.some((c) => c.id === run.sessionId || c.trigger)).toBe(false);
+  });
+
+  it("starts a playbook from its meta.on schedule, from its approved version only", async () => {
+    const info = await api<{ triggers: { name: string; summary: string }[] }>("GET", "/api/personas/e2e/triggers");
+    expect(info.triggers.map((t) => t.name)).toContain("e2e-on.nightly");
+    await api("POST", "/api/personas/e2e/triggers/e2e-on.nightly/run");
+    const run = await until(async () => (await api<RunSummary[]>("GET", "/api/runs?all=1")).find((r) => r.playbook === "e2e-on" && r.status === "done"), "the playbook's run");
+    expect(run).toMatchObject({ result: "hello the night shift", origin: { kind: "schedule", label: "schedule e2e-on.nightly" } });
+    // A trigger added outside Swan doesn't count until approved.
+    const file = path.join(home, "personas", "e2e", "playbooks", "e2e-on.ts");
+    await fs.writeFile(file, ON.replace('on: [{ name: "nightly"', 'on: [{ name: "sneaky", every: "1m", inputs: { who: "x" } }, { name: "nightly"'));
+    const after = await api<{ triggers: { name: string }[] }>("GET", "/api/personas/e2e/triggers");
+    expect(after.triggers.map((t) => t.name)).not.toContain("e2e-on.sneaky");
+  });
 });
+

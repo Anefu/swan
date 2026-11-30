@@ -110,3 +110,50 @@ describe("turns between conversations", () => {
     expect((await m.info("w")).turnsToday).toBe(1);
   });
 });
+
+describe("playbook triggers (meta.on)", () => {
+  const setup = async (on: Record<string, unknown>[], responses: (() => { code: number; stdout: string; stderr: string })[] = []) => {
+    for (const d of ["triggers", "tracker"]) await fs.rm(path.join(paths.home, d), { recursive: true, force: true });
+    const cfg = PersonaSchema.parse({ name: "P", unattended: { maxTurnsPerDay: 5 } });
+    const personas = { get: () => ({ id: "p", config: cfg }), list: () => [{ id: "p", config: cfg }] } as unknown as PersonaStore;
+    const started: { playbook: string; inputs: Record<string, unknown>; label: string }[] = [];
+    const target: TriggerTarget = { trigger: () => {}, pollExec: async () => responses.shift()!() };
+    const m = new TriggerManager({ personas, tracker: new TrackerStore(), target: () => target });
+    let refuse: string | null = null;
+    m.playbooks = {
+      triggers: async () => on.map((o) => ({ playbook: "shepherd", on: { inputs: {}, items: "", id: "id", ...o } as never })),
+      start: async (_p, playbook, inputs, origin) => {
+        if (refuse) throw new Error(refuse);
+        started.push({ playbook, inputs, label: origin.label });
+      },
+    };
+    return { m, started, refuseWith: (r: string | null) => (refuse = r) };
+  };
+
+  it("a schedule starts a run with its inputs", async () => {
+    const { m, started } = await setup([{ name: "nightly", at: "02:00", inputs: { ticket: "PROJ-1" } }]);
+    await m.runNow("p", "shepherd.nightly");
+    expect(started).toEqual([{ playbook: "shepherd", inputs: { ticket: "PROJ-1" }, label: "schedule shepherd.nightly" }]);
+    expect((await m.info("p")).triggers[0]).toMatchObject({ name: "shepherd.nightly", type: "schedule", summary: "Runs shepherd · Every day at 02:00" });
+  });
+
+  it("a watcher starts one run per new item, its inputs from the item", async () => {
+    const ok = (items: unknown[]) => () => ({ code: 0, stdout: items.map((i) => JSON.stringify(i)).join("\n"), stderr: "" });
+    const { m, started } = await setup([{ name: "new-tickets", every: "5m", run: ["jira", "list"], id: "key", inputs: { ticket: "{{item.key}}", priority: 2 } }], [ok([{ key: "A-1" }]), ok([{ key: "A-1" }, { key: "A-2" }, { key: "A-3" }])]);
+    await m.runNow("p", "shepherd.new-tickets");
+    expect(started).toEqual([]); // the first check records what is there
+    await m.runNow("p", "shepherd.new-tickets");
+    expect(started.map((s) => s.inputs)).toEqual([
+      { ticket: "A-2", priority: 2 },
+      { ticket: "A-3", priority: 2 },
+    ]);
+    expect(started[0]!.label).toBe("watcher shepherd.new-tickets · A-2");
+  });
+
+  it("says why a run didn't start (changed outside Swan)", async () => {
+    const { m, refuseWith } = await setup([{ name: "nightly", every: "1h", inputs: {} }]);
+    refuseWith("shepherd changed outside Swan. Review the change in the persona's Playbooks settings and approve it before it runs.");
+    await m.runNow("p", "shepherd.nightly");
+    expect((await m.info("p")).triggers[0]!.lastError).toMatch(/Not started: shepherd changed outside Swan/);
+  });
+});

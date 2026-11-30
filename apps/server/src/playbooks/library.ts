@@ -12,7 +12,7 @@ import type { PlaybookInput, PlaybookSource, PlaybookSummary, PlaybookTrust } fr
 import type { PersonaStore } from "../personas.js";
 import { paths } from "../settings.js";
 import { errMsg, exists, TypedEmitter, writeFileAtomic } from "../util.js";
-import { hashSource, isWatcherTrigger, parsePlaybook, PLAYBOOK_NAME, PlaybookError, type Playbook } from "./source.js";
+import { hashSource, isWatcherTrigger, parsePlaybook, PLAYBOOK_NAME, PlaybookError, type OnTrigger, type Playbook } from "./source.js";
 import { playbookDirs, RunStore } from "./store.js";
 
 interface Approved {
@@ -178,11 +178,31 @@ export class PlaybookLibrary extends TypedEmitter<{ changed: [string] }> {
     return { pb: r.parsed!, summary, version: a!.version };
   }
 
+  private versions = new Map<string, Playbook>();
+
   /** A version a run is pinned to, checked against its hash (the file could have been changed on disk). */
   async version(hash: string): Promise<Playbook> {
     const text = await this.store.loadVersion(hash);
     if (hashSource(text) !== hash) throw new Error("the saved playbook version doesn't match its hash: it was changed outside Swan");
-    return parsePlaybook(text);
+    let pb = this.versions.get(hash);
+    if (!pb) this.versions.set(hash, (pb = await parsePlaybook(text)));
+    return pb;
+  }
+
+  /**
+   * What starts a persona's playbooks on its own (meta.on), from their approved versions only: a
+   * change outside Swan can't add a trigger before the user approves it.
+   */
+  async approvedTriggers(personaId: string): Promise<{ playbook: string; on: OnTrigger }[]> {
+    const approved = await this.loadApproved();
+    const out: { playbook: string; on: OnTrigger }[] = [];
+    for (const f of await this.find(personaId)) {
+      const a = approved[keyOf(personaId, f.name)];
+      if (!a || a.path !== f.file) continue;
+      const pb = await this.version(a.hash).catch(() => null);
+      for (const on of pb?.meta.on ?? []) out.push({ playbook: f.name, on });
+    }
+    return out;
   }
 
   /** The approved version of a playbook now, for a running run to pick up at its next checkpoint. */
