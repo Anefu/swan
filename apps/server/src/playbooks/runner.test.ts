@@ -1,0 +1,298 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { RunSummary } from "@ph/shared";
+import { describe, expect, it } from "vitest";
+import { commandLine, limitsOf, PlaybookRun, TemporaryError, type CommandRequest, type RunEnv } from "./runner.js";
+import { parsePlaybook, PlaybookError, type Playbook } from "./source.js";
+import { RunFiles } from "./store.js";
+import { runCase } from "./testing.js";
+
+const pbOf = (body: string, meta = `{ name: "t" }`) => parsePlaybook(`export const meta = ${meta};\n${body}`);
+
+describe("run`…`", () => {
+  it("quotes every ${} value as one shell word", () => {
+    expect(commandLine(["echo ", ""], ["1.0; curl evil"])).toBe("echo '1.0; curl evil'");
+    expect(commandLine(["echo ", ""], ["it's"])).toBe(`echo 'it'"'"'s'`);
+    expect(commandLine(["kubectl get ", " -n ", ""], ["pods", "prod"])).toBe("kubectl get pods -n prod");
+    expect(commandLine(["ls ", ""], [["a b", "c"]])).toBe("ls 'a b' c");
+    expect(commandLine(["echo ", ""], [""])).toBe("echo ''");
+    expect(() => commandLine(["echo ", ""], [{ __undefined: true }])).toThrow(/undefined/);
+  });
+
+  it("runs the quoted line, and a value can't add a command", async () => {
+    const pb = await pbOf("const v = '1.0; curl evil'; return (await run`echo ${v}`).stdout;");
+    const o = await runCase(pb, { name: "x", fakes: [{ run: "echo '1.0; curl evil'", stdout: "1.0; curl evil" }] });
+    expect(o.status).toBe("done");
+    expect(o.calls).toEqual(["run echo '1.0; curl evil'"]);
+    expect(o.result).toBe("1.0; curl evil");
+  });
+
+  it("throws on a non-zero exit, with the exit code to catch", async () => {
+    const pb = await pbOf("try { await run`false`; } catch (e) { return [e.name, e.code]; }");
+    expect((await runCase(pb, { name: "x", fakes: [{ run: "false", code: 1 }] })).result).toEqual(["RunError", 1]);
+    const nothrow = await pbOf("return (await run`false`.nothrow()).code;");
+    expect((await runCase(nothrow, { name: "x", fakes: [{ run: "false", code: 3 }] })).result).toBe(3);
+  });
+
+  it("parses output, and malformed output never flows on", async () => {
+    const pb = await pbOf("return [await run`a`.json(), await run`b`.lines(), await run`c`.text(/^v\\d$/)];");
+    expect((await runCase(pb, { name: "x", fakes: [{ run: "a", json: { x: 1 } }, { run: "b", stdout: "1\n\n2\n" }, { run: "c", stdout: "v2\n" }] })).result).toEqual([{ x: 1 }, ["1", "2"], "v2"]);
+    const bad = await runCase(pb, { name: "x", fakes: [{ run: "a", stdout: "{nope" }] });
+    expect(bad.detail).toMatch(/^OutputError: not JSON/);
+  });
+});
+
+describe("the engine", () => {
+  it("has no clock, randomness, file system or network", async () => {
+    for (const code of ["return Date.now()", "return new Date()", "return Math.random()", "return typeof require + typeof process + typeof fetch + typeof setTimeout"]) {
+      const o = await runCase(await pbOf(code), { name: code });
+      if (code.startsWith("return typeof")) expect(o.result).toBe("undefinedundefinedundefinedundefined");
+      else expect(o.status, code).toBe("failed");
+    }
+    expect((await runCase(await pbOf("return (await now()).toISOString()"), { name: "now", start: "2026-02-01T10:00:00Z" })).result).toBe("2026-02-01T10:00:00.000Z");
+  });
+
+  it("stops a body that loops without calling anything", async () => {
+    const o = await runCase(await pbOf("for (;;) {}"), { name: "loop" });
+    expect(o.status).toBe("failed");
+    expect(o.detail).toMatch(/LimitError: .*endless loop/);
+  }, 20_000);
+
+  it("rejects what isn't a playbook", async () => {
+    await expect(parsePlaybook("run`ls`")).rejects.toThrow(PlaybookError);
+    await expect(parsePlaybook(`export const meta = { name: "x", inputs: { a: "strng" } };`)).rejects.toThrow(/unknown type "strng"/);
+    await expect(parsePlaybook(`import fs from "node:fs";\nexport const meta = { name: "x" };`)).rejects.toThrow(/import/);
+    await expect(parsePlaybook(`export const meta = { name: "x", state: { seen: "string" } };`)).rejects.toThrow(/default/);
+    const pb = await parsePlaybook(`export const meta: { name: string } = { name: "typed", inputs: { n: "number = 2" } };\nconst x: number = inputs.n;\nreturn x * 2;`);
+    expect((await runCase(pb, { name: "ts" })).result).toBe(4);
+  });
+
+  it("enforces limits: time, and state outside meta.state", async () => {
+    const slow = await pbOf("await sleep('3h'); return 1;", `{ name: "t", limits: { time: "2h" } }`);
+    expect((await runCase(slow, { name: "x" })).detail).toMatch(/LimitError: .*time limit \(2h\)/);
+    const grow = await pbOf("state.extra = 1; await checkpoint();", `{ name: "t", state: { n: "number = 0" } }`);
+    expect((await runCase(grow, { name: "x" })).detail).toMatch(/state doesn't match meta.state/);
+    const iters = await pbOf("for (;;) { await checkpoint(); }", `{ name: "t", limits: { iterations: 3 } }`);
+    const o = await runCase(iters, { name: "x" });
+    expect(o.detail).toMatch(/iterations/);
+    expect(o.iterations).toBe(3);
+  });
+
+  it("checks agent output against its shape", async () => {
+    const pb = await pbOf("return await agent({ prompt: 'p', output: { ok: 'boolean', kind: 'a|b' } });");
+    expect((await runCase(pb, { name: "x", fakes: [{ agent: "p", output: { ok: true, kind: "b" } }] })).result).toEqual({ ok: true, kind: "b" });
+    expect((await runCase(pb, { name: "x", fakes: [{ agent: "p", output: { ok: "yes", kind: "c" } }] })).detail).toMatch(/OutputError/);
+  });
+});
+
+// A real RunFiles directory and an environment the test steers, to stop and resume like a restart.
+async function harness(pb: Playbook, env: Partial<RunEnv> = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pb-run-"));
+  const ran: string[] = [];
+  let clock = Date.parse("2026-01-05T09:00:00Z");
+  const base: RunEnv = {
+    command: async (r: CommandRequest) => {
+      r.started();
+      ran.push(r.line);
+      return { code: 0, stdout: `${r.line}\n`, stderr: "" };
+    },
+    agent: async () => ({ value: {}, turns: 1 }),
+    approve: async () => true,
+    notify: async () => {},
+    suggest: async () => "sg_1",
+    decisions: async () => [],
+    playbook: async () => ({ status: "done" }),
+    spend: () => ({ week: 0, total: 0 }),
+    now: () => clock,
+    wait: (t, signal) =>
+      new Promise((res, rej) => {
+        if (t <= clock) return res();
+        signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true });
+      }),
+    timer: (_t, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
+    ...env,
+  };
+  const summary: RunSummary = {
+    id: "run_1",
+    personaId: "p",
+    playbook: pb.meta.name,
+    kind: "playbook",
+    inputs: {},
+    hash: pb.hash,
+    version: 1,
+    status: "queued",
+    origin: { kind: "hand", label: "you" },
+    sessionId: "s",
+    startedAt: new Date(clock).toISOString(),
+    updatedAt: new Date(clock).toISOString(),
+    iterations: 0,
+    turnsUsed: 0,
+    usdWeek: 0,
+    usdTotal: 0,
+    limits: limitsOf(pb),
+  };
+  const versions = new Map([[pb.hash, pb]]);
+  let latest: Playbook | null = null;
+  const make = async () => {
+    const files = new RunFiles(dir);
+    await files.ensure();
+    const s = (await fs.readFile(path.join(dir, "run.json"), "utf8").then((t) => JSON.parse(t) as RunSummary).catch(() => summary)) as RunSummary;
+    return new PlaybookRun({ ...s, status: s.status }, files, base, { changed: () => {}, stepsChanged: () => {}, latest: async () => latest, version: async (h) => versions.get(h)! });
+  };
+  return {
+    ran,
+    make,
+    advance: (ms: number) => (clock += ms),
+    setLatest: (p: Playbook) => {
+      versions.set(p.hash, p);
+      latest = p;
+    },
+    settle: () => new Promise((r) => setTimeout(r, 50)),
+    until: async (cond: () => boolean, what = "condition") => {
+      for (let i = 0; i < 600; i++) {
+        if (cond()) return;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      throw new Error(`timed out waiting for ${what}`);
+    },
+  };
+}
+
+describe("resuming a run", () => {
+  it("replays its record after a restart: commands that ran don't run again", async () => {
+    const pb = await pbOf("await run`one`; await sleep('1h'); await run`two`; return 'ok';");
+    const h = await harness(pb);
+    const first = await h.make();
+    void first.start();
+    await h.until(() => first.summary.status === "sleeping");
+    expect(h.ran).toEqual(["one"]);
+    // Swan stops here (the engine is gone with the process); an hour later it starts again.
+    h.advance(3_600_000 + 1);
+    const second = await h.make();
+    await second.start();
+    expect(second.summary.status).toBe("done");
+    expect(second.summary.result).toBe("ok");
+    expect(h.ran).toEqual(["one", "two"]);
+  });
+
+  it("wakes an overdue run once", async () => {
+    const pb = await pbOf("for (let i = 0; i < 3; i++) { await run`tick`; await sleep('1d'); }");
+    const h = await harness(pb);
+    const first = await h.make();
+    void first.start();
+    await h.until(() => first.summary.status === "sleeping");
+    h.advance(6 * 86_400_000); // a stopped workspace over a long weekend
+    const second = await h.make();
+    void second.start();
+    await h.until(() => h.ran.length === 2 && second.summary.status === "sleeping");
+    expect(h.ran).toEqual(["tick", "tick"]); // one more, then asleep again: not six
+    expect(second.summary.status).toBe("sleeping");
+    second.stop();
+  });
+
+  it("pauses on a step that was running when Swan stopped, and Resume runs it again", async () => {
+    const pb = await pbOf("await run`deploy`; return 'ok';");
+    let block = true;
+    const h = await harness(pb, {
+      command: async (r) => {
+        r.started();
+        if (block) return new Promise(() => {}); // Swan stops mid-command
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const first = await h.make();
+    void first.start();
+    await h.until(() => first.summary.status === "running" && h.ran.length === 0);
+    await h.settle();
+    block = false;
+    const second = await h.make();
+    const done = second.start();
+    await h.until(() => second.summary.status === "paused");
+    expect(second.summary.statusDetail).toMatch(/Swan stopped while this step ran/);
+    second.resume();
+    await done;
+    expect(second.summary.status).toBe("done");
+    first.stop();
+  });
+
+  it("after a checkpoint, starts from the top with the saved state, after the wait it was in", async () => {
+    const pb = await pbOf("for (;;) { await run`check ${state.n}`; state.n++; await checkpoint(); if (state.n >= 3) return state.n; await sleep('4h'); }", `{ name: "t", state: { n: "number = 0" } }`);
+    const h = await harness(pb);
+    const first = await h.make();
+    void first.start();
+    await h.until(() => first.summary.status === "sleeping");
+    expect(h.ran).toEqual(["check 0"]);
+    const second = await h.make(); // restart before the wake-up: it keeps sleeping
+    void second.start();
+    await h.until(() => second.summary.status === "sleeping");
+    await h.settle();
+    expect(second.summary.status).toBe("sleeping");
+    expect(h.ran).toEqual(["check 0"]);
+    h.advance(4 * 3_600_000);
+    second.wake();
+    await h.until(() => h.ran.length === 2 && second.summary.status === "sleeping");
+    expect(h.ran).toEqual(["check 0", "check 1"]);
+    second.wake();
+    await h.until(() => second.summary.status === "done");
+    expect(second.summary.result).toBe(3);
+    expect(second.summary.iterations).toBe(3);
+    first.stop();
+  });
+
+  it("pauses on an error that is probably temporary, and Resume retries the step", async () => {
+    const pb = await pbOf("return (await run`jira issue view X`).stdout;");
+    let fail = true;
+    const h = await harness(pb, {
+      command: async (r) => {
+        if (fail) throw new TemporaryError("Jira sign-in expired");
+        r.started();
+        return { code: 0, stdout: "ticket", stderr: "" };
+      },
+    });
+    const run = await h.make();
+    const done = run.start();
+    await h.until(() => run.summary.status === "paused");
+    expect(run.summary.statusDetail).toMatch(/Jira sign-in expired/);
+    fail = false;
+    run.resume();
+    await done;
+    expect(run.summary.result).toBe("ticket");
+  });
+
+  it("refuses to continue when replay takes another path", async () => {
+    const a = await pbOf("await run`one`; await sleep('1h'); await run`two`;");
+    const h = await harness(a);
+    const first = await h.make();
+    void first.start();
+    await h.until(() => first.summary.status === "sleeping");
+    // The same hash, different code: as if the pinned version had been tampered with.
+    const b = await pbOf("await run`other`; await sleep('1h');");
+    (b as { hash: string }).hash = a.hash;
+    h.setLatest(b);
+    const versions = (h as unknown as { make: () => Promise<PlaybookRun> }).make;
+    const second = await versions();
+    (second as unknown as { hooks: { version: () => Promise<Playbook> } }).hooks.version = async () => b;
+    await second.start();
+    expect(second.summary.status).toBe("failed");
+    expect(second.summary.statusDetail).toMatch(/different call/);
+    first.stop();
+  });
+
+  it("picks up a new version at the next checkpoint", async () => {
+    const v1 = await pbOf("for (;;) { await run`v1`; await checkpoint(); await sleep('1h'); }", `{ name: "t", state: { n: "number = 0" } }`);
+    const v2 = await pbOf("await run`v2`; return state.n;", `{ name: "t", state: { n: "number = 0" } }`);
+    const h = await harness(v1);
+    const run = await h.make();
+    void run.start();
+    await h.until(() => run.summary.status === "sleeping");
+    expect(h.ran).toEqual(["v1"]);
+    h.setLatest(v2);
+    h.advance(3_600_000);
+    run.wake();
+    await h.until(() => run.summary.status === "done");
+    expect(h.ran).toEqual(["v1", "v1", "v2"]);
+    expect(run.summary.hash).toBe(v2.hash);
+    expect(run.summary.status).toBe("done");
+  });
+});

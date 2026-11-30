@@ -33,6 +33,8 @@ import { PermissionPolicy } from "./agent/permissions.js";
 import { dismissRuleOrderNote, ruleOrderNote } from "./agent/rule-order.js";
 import { errMsg, log } from "./util.js";
 import { exportPersona, importPersona, previewImport } from "./persona-share.js";
+import type { PlaybookLibrary } from "./playbooks/library.js";
+import { RunRefused, type RunManager } from "./playbooks/manager.js";
 
 export interface ApiDeps {
   settings: Settings;
@@ -54,6 +56,8 @@ export interface ApiDeps {
   diffs: DiffStore;
   snapshots: SnapshotStore;
   mentions: MentionIndex;
+  playbooks: PlaybookLibrary;
+  runs: RunManager;
 }
 
 /** Mentions sent with a message, checked: a few kinds, short labels. */
@@ -288,6 +292,103 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     }
     throw new HttpError(404, `unknown action ${action}`);
   });
+  // ----- playbooks and runs -----
+  app.get("/api/playbooks", async (req: FastifyRequest<{ Querystring: { personaId?: string } }>) => {
+    if (req.query.personaId) persona(req.query.personaId);
+    return d.playbooks.list(req.query.personaId);
+  });
+  const pbName = (name: string) => {
+    if (!/^[a-z0-9][a-z0-9-]{0,60}$/.test(name)) throw new HttpError(400, "A playbook's name is lowercase letters, digits and dashes.");
+    return name;
+  };
+  app.get("/api/personas/:id/playbooks/:name", async (req: P<{ id: string; name: string }>) => {
+    persona(req.params.id);
+    try {
+      return await d.playbooks.source(req.params.id, pbName(req.params.name));
+    } catch (e) {
+      throw new HttpError(404, errMsg(e));
+    }
+  });
+  app.put("/api/personas/:id/playbooks/:name", async (req: FastifyRequest<{ Params: { id: string; name: string }; Body: { source?: unknown } }>) => {
+    persona(req.params.id);
+    if (typeof req.body?.source !== "string" || req.body.source.length > 500_000) throw new HttpError(400, "source must be the playbook's text (at most 500 KB)");
+    try {
+      return await d.playbooks.save(req.params.id, pbName(req.params.name), req.body.source);
+    } catch (e) {
+      throw new HttpError(400, errMsg(e));
+    }
+  });
+  app.delete("/api/personas/:id/playbooks/:name", async (req: P<{ id: string; name: string }>) => {
+    persona(req.params.id);
+    try {
+      await d.playbooks.remove(req.params.id, pbName(req.params.name));
+    } catch (e) {
+      throw new HttpError(400, errMsg(e));
+    }
+    return { ok: true };
+  });
+  app.post("/api/personas/:id/playbooks/:name/approve", async (req: FastifyRequest<{ Params: { id: string; name: string }; Body: { hash?: unknown } }>) => {
+    persona(req.params.id);
+    if (typeof req.body?.hash !== "string") throw new HttpError(400, "hash: the version you reviewed");
+    try {
+      return await d.playbooks.approveFile(req.params.id, pbName(req.params.name), req.body.hash);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
+  app.post("/api/personas/:id/playbooks/:name/run", async (req: FastifyRequest<{ Params: { id: string; name: string }; Body: { inputs?: unknown; sessionId?: unknown } }>) => {
+    persona(req.params.id);
+    const inputs = req.body?.inputs ?? {};
+    if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) throw new HttpError(400, "inputs must be an object");
+    const from = typeof req.body?.sessionId === "string" ? d.sessions.get(req.body.sessionId) : undefined;
+    try {
+      return await d.runs.start(req.params.id, pbName(req.params.name), inputs as Record<string, unknown>, {
+        kind: "hand",
+        label: from ? `you, from ${JSON.stringify(from.summary.title)}` : "you",
+        ...(from && from.personaId === req.params.id && !from.summary.runId ? { sessionId: from.id } : {}),
+      });
+    } catch (e) {
+      throw new HttpError(e instanceof RunRefused ? 409 : 400, errMsg(e));
+    }
+  });
+  app.get("/api/runs", async (req: FastifyRequest<{ Querystring: { personaId?: string; all?: string } }>) => d.runs.list({ personaId: req.query.personaId, all: req.query.all === "1" }));
+  app.get("/api/runs/:id", async (req: P) => {
+    try {
+      return await d.runs.detail(req.params.id);
+    } catch (e) {
+      throw new HttpError(404, errMsg(e));
+    }
+  });
+  app.post("/api/runs/:id/:action", async (req: P<{ id: string; action: string }>) => {
+    if (!["pause", "resume", "stop", "wake"].includes(req.params.action)) throw new HttpError(404, `unknown action ${req.params.action}`);
+    try {
+      return d.runs.control(req.params.id, req.params.action);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
+  app.put("/api/runs/:id/state", async (req: FastifyRequest<{ Params: { id: string }; Body: { state?: unknown } }>) => {
+    const st = req.body?.state;
+    if (!st || typeof st !== "object" || Array.isArray(st)) throw new HttpError(400, "state must be an object");
+    try {
+      return await d.runs.editState(req.params.id, st as Record<string, unknown>);
+    } catch (e) {
+      throw new HttpError(400, errMsg(e));
+    }
+  });
+  app.get("/api/suggestions", async () => {
+    await d.runs.suggestions.load();
+    return d.runs.suggestions.open();
+  });
+  app.post("/api/suggestions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { action?: unknown } }>) => {
+    if (typeof req.body?.action !== "string") throw new HttpError(400, "action: one of the suggestion's actions");
+    try {
+      return await d.runs.suggestions.answer(req.params.id, req.body.action);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
+
   app.get("/api/personas/:id/tools", async (req: P) => {
     const cfg = persona(req.params.id).config;
     const policy = new PermissionPolicy(cfg?.permissions ?? { default: "ask", allow: [], ask: [], deny: [] }, []);

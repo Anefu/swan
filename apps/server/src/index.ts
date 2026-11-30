@@ -27,6 +27,10 @@ import { SecretStore } from "./secrets.js";
 import { HOME_FROM_ENV, LEGACY_HOME, ensureHome, loadSettings, paths } from "./settings.js";
 import { SkillRegistry } from "./skills.js";
 import { debounce, errMsg, exists, log, randomId, writeFileAtomic } from "./util.js";
+import { PlaybookLibrary } from "./playbooks/library.js";
+import { RunManager } from "./playbooks/manager.js";
+import { SessionRunHosts } from "./playbooks/host.js";
+import { SuggestionInbox } from "./playbooks/suggestions.js";
 
 async function apiToken(): Promise<string> {
   if (await exists(paths.apiToken)) {
@@ -118,6 +122,17 @@ async function main() {
   triggers.on("changed", (personaId) => hub.broadcast({ type: "triggers.updated", personaId }));
   sessions.spendTurn = (id) => triggers.spendTurn(id);
 
+  // Playbooks: each run's steps go through a hidden session of its persona (playbooks/host.ts).
+  const playbooks = new PlaybookLibrary(personas);
+  const inbox = new SuggestionInbox();
+  await inbox.load();
+  const runs = new RunManager(playbooks, new SessionRunHosts(sessions, inbox, (run, text) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text })), inbox);
+  playbooks.on("changed", (personaId) => hub.broadcast({ type: "playbooks.updated", personaId }));
+  runs.on("updated", (run) => hub.broadcast({ type: "run.updated", run }));
+  runs.on("step", (runId) => hub.broadcast({ type: "run.step", runId }));
+  inbox.on("changed", (open, added) => hub.broadcast({ type: "suggestions.updated", suggestions: open, ...(added.length ? { added } : {}) }));
+  usage.on("recorded", (e) => runs.recordUsage(e.sessionId, e.costUsd, e.ts));
+
   const personaSummaries = () => personas.list().map((p) => personas.summary(p));
   secrets.on("status", (error) => hub.broadcast({ type: "secrets.status", error }));
   secrets.on("changed", () => {
@@ -151,12 +166,17 @@ async function main() {
   proxy.on("event", (e) => hub.broadcast({ type: "egress", event: e }));
 
   settings.port = await choosePort(settings.port, portFallback);
-  const { port } = await startApi({ settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, tracker, triggers, diffs, snapshots, mentions }, hub);
+  const { port } = await startApi({ settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, tracker, triggers, diffs, snapshots, mentions, playbooks, runs }, hub);
   await lock.update({ port, proxyPort: settings.proxyPort });
   log.info("main", `harness home: ${paths.home}`);
   void tellLauncher({ type: "ready", url: `http://127.0.0.1:${port}/`, port, proxyPort: settings.proxyPort, home: paths.home, version: VERSION });
 
-  void runtime.init().then(() => runtime.removeOrphans());
+  // Runs resume once the sandbox runtime is up (an overdue one wakes once).
+  void runtime
+    .init()
+    .then(() => runtime.removeOrphans())
+    .catch((e) => log.warn("main", `sandbox runtime: ${errMsg(e)}`))
+    .finally(() => runs.load().catch((e) => log.error("playbooks", `could not resume runs: ${errMsg(e)}`)));
   triggers.start();
 
   let stopping = false;
@@ -172,6 +192,12 @@ async function main() {
   process.on("SIGTERM", shutdown);
   // The launcher went away (quit or crashed): do not outlive it.
   process.on("disconnect", shutdown);
+}
+
+// `swan playbook test …` runs a playbook against fakes instead of starting the server.
+if (process.argv[2] === "playbook") {
+  const { cli } = await import("./cli.js");
+  process.exit(await cli(process.argv.slice(3)));
 }
 
 main().catch(async (e) => {

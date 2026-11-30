@@ -1,6 +1,7 @@
 # Design: playbooks
 
-Status: proposal, not built.
+Status: being built on the `playbooks` branch (stages below). What changed while building is under
+"Decisions while building" at the end.
 
 Agents forget steps. Asked to "deploy the new snapshot and keep an eye on it", an agent may skip the CI
 check, deploy the wrong version or stop watching after a minute. Schedules and watchers don't help:
@@ -268,3 +269,54 @@ format as real runs, so a real run can be saved as a test fixture.
 4. **State schema syntax**: the compact `"string[] = []"` form above, or zod / JSON Schema.
 5. **Runs and conversations**: does every run get a conversation of its own (agent steps and
    notifications appear there), or only runs started from a conversation?
+
+## Decisions while building
+
+Recorded as each stage was built; these override the text above where they differ.
+
+1. **Engine.** QuickJS (`quickjs-emscripten-core` with the single-file release build, so the
+   server bundle needs no `.wasm` beside it). TypeScript is stripped by Node's own
+   `module.stripTypeScriptTypes` (strip mode keeps line numbers), so no compiler ships: enums and
+   namespaces aren't supported. The body is wrapped in an async function, so top-level `await` and
+   `return` work. `Date.now()`, `new Date()` and `Math.random()` throw; `new Date(iso)` works.
+   A body that runs 5 seconds without calling anything is stopped (an endless loop); 64 MB memory.
+2. **`run` values.** Plain words (`[A-Za-z0-9_/.,:=@%+^-]`) stay as they are so permission rules
+   match them; anything else is single-quoted, a quote inside written `'"'"'` (no backslashes, so
+   Swan can still split the line for the rules). Arrays become one word per element; `null` and
+   `undefined` throw. Quoting can't stop option injection (`-rf` is one word): put `--` before a
+   value that could start with `-`. The template's raw text is the command (backslashes as written).
+   `await run\`…\`` gives `{ code, stdout, stderr }`; `.nothrow()` returns a non-zero exit instead of
+   throwing; `.timeout(d)` sets the command's own timeout. Errors the body can catch:
+   `RunError` (`code`, `stdout`, `stderr`), `OutputError`, `ApprovalError`, `TimeoutError`,
+   `LimitError`, `StopError`, all subclasses of `PlaybookError`.
+3. **Resuming after a checkpoint.** The body can't be resumed mid-loop from a dropped record, so:
+   a run that hasn't checkpointed replays its whole record and continues exactly where it was; a run
+   that has checkpointed starts its body again **from the top with the saved state**, once any wait
+   it was in (its `sleep` after the checkpoint) has ended. Work between the checkpoint and the
+   restart is done again, and code before the loop runs again: put `checkpoint()` at the end of
+   each iteration, just before its wait, and guard one-time setup with state. While Swan keeps
+   running, nothing changes: the body just continues.
+4. **A step that was running when Swan stopped** (a command past its approval, an agent step) may
+   have done its work, so the run pauses: "Resume" runs it again, "Stop" ends the run. Waits,
+   approvals and suggestions just continue.
+5. **New versions** are picked up at the next `checkpoint()` by restarting the body from the top
+   with the saved state and the new code (the same mechanism as 3); runs without checkpoints finish
+   on their own version. Versions are kept by hash in `playbooks/versions/<hash>.ts` and checked
+   against the hash when loaded.
+6. **Limits.** Defaults when `meta.limits` says nothing: `time` 7 days, `iterations` 10,000
+   (`iterations` counts checkpoints), `turns` 500, no dollar limit; an `agent()` step defaults to 60
+   turns. A record of more than 5,000 calls without a checkpoint is a `LimitError`. A body that keeps
+   calling after a limit (catching `LimitError` in a loop) is stopped after 20 more calls. Spend
+   limits count priced usage only (Anthropic rates in `usage.ts`); usage without a price (a
+   subscription, a local model) can't be counted against a dollar limit.
+7. **Temporary errors** that pause a run: the sandbox can't start; a model provider error that
+   looks transient (overloaded, rate limit, 5xx, network); and a command whose stderr says the name
+   didn't resolve, the connection was refused, reset or timed out, a gateway answered 502/503/504,
+   or a token or sign-in expired. Anything else is an error the body can catch.
+8. **Testing format.** `swan playbook test <playbook.ts> [<tests>]` (in the repo:
+   `pnpm swan playbook test …`; on the Linux server package: `bin/swan-server playbook test …`).
+   Tests default to `<name>.test.json` (or `.test.ts`/`.test.mjs`, whose default export may use
+   functions) next to the playbook: `{ cases: [{ name, inputs, state, fakes, record, decisions,
+   away, spend, expect }] }`. A fake answers the first matching call (`run`/`agent`/`approve` are
+   globs; `repeat` keeps it); `record` takes a real run's `record.jsonl` entries. Time is virtual. See
+   `examples/playbooks/`.

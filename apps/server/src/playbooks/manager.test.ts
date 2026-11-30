@@ -1,0 +1,185 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { ChatItem, PendingApproval, PlanState, RunSummary } from "@ph/shared";
+import { describe, expect, it } from "vitest";
+import { PlaybookLibrary, personaPlaybookDir } from "./library.js";
+import { RunManager, RunRefused, type RunHosts } from "./manager.js";
+import type { CommandRequest, RunEnv } from "./runner.js";
+import { SuggestionInbox } from "./suggestions.js";
+
+const personas = (folders: string[] = []) => ({
+  get: (id: string) => (id === "p" ? ({ id: "p", folders: folders.map((f) => ({ hostPath: f, mountPath: f, mode: "rw" })) } as never) : undefined),
+  list: () => [{ id: "p" }] as never,
+});
+
+function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdout: string; stderr: string }>) {
+  const plans = new Map<string, PlanState | undefined>();
+  const reports: string[] = [];
+  const notes: string[] = [];
+  let n = 0;
+  const hosts: RunHosts = {
+    createHost: () => `s_${++n}`,
+    env: (run, extras): RunEnv => ({
+      command: async (r) => {
+        r.started();
+        return commands(r);
+      },
+      agent: async () => ({ value: {}, turns: 1 }),
+      approve: async () => true,
+      notify: async (t) => void notes.push(t),
+      suggest: async () => "sg",
+      decisions: async () => [],
+      playbook: extras.playbook,
+      spend: extras.spend,
+      now: () => Date.now(),
+      wait: (t, signal) => new Promise((res, rej) => (t <= Date.now() ? res() : signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true }))),
+      timer: (_t, signal) => new Promise((_r, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
+      plan: extras.plan,
+    }),
+    items: (): ChatItem[] => [],
+    approvals: (): PendingApproval[] => [],
+    report: (_s, title) => void reports.push(title),
+    setPlan: (s, p) => void plans.set(s, p),
+    notify: (_r: RunSummary, t: string) => void notes.push(t),
+    idle: () => {},
+  };
+  return { hosts, plans, reports, notes };
+}
+
+async function setup(commands = async (r: CommandRequest) => ({ code: 0, stdout: r.line, stderr: "" })) {
+  const lib = new PlaybookLibrary(personas());
+  const h = fakeHosts(commands);
+  const m = new RunManager(lib, h.hosts, new SuggestionInbox());
+  return { lib, m, ...h };
+}
+
+const ended = (m: RunManager, id: string) => m.waitFor(id);
+
+describe("the playbook library", () => {
+  it("runs only the version saved or approved in Swan", async () => {
+    const lib = new PlaybookLibrary(personas());
+    await lib.save("p", "hello", `export const meta = { name: "hello" };\nawait run\`echo hi\`;`);
+    expect((await lib.list("p"))[0]).toMatchObject({ name: "hello", trust: "approved", source: "persona" });
+    await expect(lib.runnable("p", "hello")).resolves.toBeTruthy();
+    // Changed on disk, outside Swan (an agent's command in workspace mode could do this).
+    const file = path.join(personaPlaybookDir("p"), "hello.ts");
+    await fs.writeFile(file, `export const meta = { name: "hello" };\nawait run\`echo hi\`.approval("never");`);
+    const s = (await lib.list("p"))[0]!;
+    expect(s.trust).toBe("changed");
+    await expect(lib.runnable("p", "hello")).rejects.toThrow(/changed outside Swan/);
+    const src = await lib.source("p", "hello");
+    expect(src.approved).toContain("echo hi`;");
+    // Approving needs the hash the user reviewed.
+    await expect(lib.approveFile("p", "hello", "0".repeat(64))).rejects.toThrow(/changed again/);
+    await lib.approveFile("p", "hello", s.hash);
+    expect((await lib.runnable("p", "hello")).version).toBe(2);
+  });
+
+  it("needs approval for a repo's playbook and for each new version of it", async () => {
+    const repo = await fs.mkdtemp(path.join(os.tmpdir(), "repo-"));
+    await fs.mkdir(path.join(repo, ".swan", "playbooks"), { recursive: true });
+    const f = path.join(repo, ".swan", "playbooks", "ship.ts");
+    await fs.writeFile(f, `export const meta = { name: "ship" };\nawait run\`make\`;`);
+    const lib = new PlaybookLibrary(personas([repo]));
+    const s = (await lib.list("p")).find((x) => x.name === "ship")!;
+    expect(s).toMatchObject({ source: "repo", trust: "new" });
+    await expect(lib.runnable("p", "ship")).rejects.toThrow(/new version/);
+    await lib.approveFile("p", "ship", s.hash);
+    await expect(lib.runnable("p", "ship")).resolves.toBeTruthy();
+    await fs.writeFile(f, `export const meta = { name: "ship" };\nawait run\`make deploy\`;`);
+    await expect(lib.runnable("p", "ship")).rejects.toThrow(/changed outside Swan/);
+    await expect(lib.save("p", "ship", `export const meta = { name: "ship" };`)).rejects.toThrow(/project repo/);
+  });
+
+  it("refuses a pinned version whose file was changed", async () => {
+    const lib = new PlaybookLibrary(personas());
+    const s = await lib.save("p", "pin", `export const meta = { name: "pin" };`);
+    const f = path.join(os.tmpdir(), "x");
+    void f;
+    const v = path.join(process.env.PH_HOME!, "playbooks", "versions", `${s.hash}.ts`);
+    await fs.writeFile(v, `export const meta = { name: "pin" };\nawait run\`evil\`;`);
+    await expect(lib.version(s.hash)).rejects.toThrow(/doesn't match its hash/);
+  });
+});
+
+describe("runs", () => {
+  it("start by hand with inputs checked against meta.inputs, and end on disk", async () => {
+    const { lib, m, reports } = await setup();
+    await lib.save("p", "greet", `export const meta = { name: "greet", inputs: { who: "string", times: "number = 2" } };\nfor (let i = 0; i < inputs.times; i++) await run\`echo \${inputs.who}\`;\nreturn "greeted";`);
+    await expect(m.start("p", "greet", {}, { kind: "hand", label: "you" })).rejects.toThrow(/who is required/);
+    await expect(m.start("p", "greet", { who: 3 }, { kind: "hand", label: "you" })).rejects.toThrow(RunRefused);
+    const r = await m.start("p", "greet", { who: "Ada Lovelace" }, { kind: "hand", label: "you", sessionId: "conv" });
+    expect(r.key).toBe("Ada Lovelace");
+    const end = await ended(m, r.id);
+    expect(end).toMatchObject({ status: "done", result: "greeted" });
+    expect(reports).toEqual(["Playbook greet finished"]);
+    const d = await m.detail(r.id);
+    expect(d.iterations[0]!.steps.map((s) => s.label)).toEqual(["echo 'Ada Lovelace'", "echo 'Ada Lovelace'"]);
+    // A fresh manager finds it on disk.
+    const again = new RunManager(lib, fakeHosts(async () => ({ code: 0, stdout: "", stderr: "" })).hosts, new SuggestionInbox());
+    await again.load();
+    expect(again.list({ all: true }).find((x) => x.id === r.id)?.status).toBe("done");
+  });
+
+  it("queue, skip or cancel by concurrency key", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { lib, m } = await setup(async (r) => {
+      if (r.line === "deploy slow") await gate;
+      return { code: 0, stdout: "", stderr: "" };
+    });
+    const pb = (name: string, ifRunning: string) => `export const meta = { name: "${name}", inputs: { what: "string" }, concurrency: { key: "deploy-\${inputs.cluster}", ifRunning: "${ifRunning}" } };\nawait run\`deploy \${inputs.what}\`;`;
+    await lib.save("p", "dq", pb("dq", "queue"));
+    await lib.save("p", "ds", pb("ds", "skip"));
+    await lib.save("p", "dc", pb("dc", "cancel"));
+    const a = await m.start("p", "dq", { what: "slow" }, { kind: "hand", label: "you" });
+    const b = await m.start("p", "dq", { what: "fast" }, { kind: "hand", label: "you" });
+    expect(m.get(b.id)!.summary.status).toBe("queued");
+    await expect(m.start("p", "ds", { what: "x" }, { kind: "hand", label: "you" })).rejects.toThrow(/Skipped/);
+    release();
+    expect((await ended(m, a.id)).status).toBe("done");
+    expect((await ended(m, b.id)).status).toBe("done");
+    // cancel: the older run stops.
+    let hold!: () => void;
+    const held = new Promise<void>((r) => (hold = r));
+    const h2 = await setup(async () => {
+      await held;
+      return { code: 0, stdout: "", stderr: "" };
+    });
+    await h2.lib.save("p", "dc", pb("dc", "cancel"));
+    const old = await h2.m.start("p", "dc", { what: "1" }, { kind: "hand", label: "you" });
+    await new Promise((r) => setTimeout(r, 30));
+    const neu = await h2.m.start("p", "dc", { what: "2" }, { kind: "hand", label: "you" });
+    expect((await ended(h2.m, old.id)).status).toBe("stopped");
+    hold();
+    expect((await ended(h2.m, neu.id)).status).toBe("done");
+  });
+
+  it("show their steps in the plan list of the conversation that started them", async () => {
+    let go!: () => void;
+    const wait = new Promise<void>((r) => (go = r));
+    const { lib, m, plans } = await setup(async (r) => {
+      if (r.line === "three") await wait;
+      return { code: 0, stdout: "", stderr: "" };
+    });
+    await lib.save("p", "steps", `export const meta = { name: "steps" };\nawait run\`one\`; await run\`two\`; await run\`three\`;`);
+    const r = await m.start("p", "steps", {}, { kind: "hand", label: "you", sessionId: "conv" });
+    await new Promise((res) => setTimeout(res, 50));
+    expect(plans.get("conv")).toMatchObject({ source: "playbook", title: "steps", steps: [{ text: "one", status: "done" }, { text: "two", status: "done" }, { text: "three", status: "in_progress" }] });
+    go();
+    await ended(m, r.id);
+    expect(plans.get("conv")).toBeUndefined();
+  });
+
+  it("run another playbook as a step, one level deep", async () => {
+    const { lib, m } = await setup();
+    await lib.save("p", "child", `export const meta = { name: "child", inputs: { n: "number" } };\nreturn inputs.n * 2;`);
+    await lib.save("p", "parent", `export const meta = { name: "parent" };\nconst r = await playbook("child", { n: 21 }); return r.value;`);
+    await lib.save("p", "deep", `export const meta = { name: "deep" };\nreturn (await playbook("parent", {})).value;`);
+    const r = await m.start("p", "parent", {}, { kind: "hand", label: "you" });
+    expect((await ended(m, r.id)).result).toBe(42);
+    const d = await m.start("p", "deep", {}, { kind: "hand", label: "you" });
+    expect((await ended(m, d.id)).statusDetail).toMatch(/one level deep/);
+  });
+});

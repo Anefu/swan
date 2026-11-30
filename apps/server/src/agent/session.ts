@@ -261,8 +261,13 @@ function allowedByDefault(name: string): string | null {
   if (CONNECTION_TOOLS.has(name)) return "connection tool";
   // Delegating: every call the sub-agent makes is still checked on its own.
   if (AGENT_TOOLS.has(name) || name === "ask_parent") return "sub-agent";
+  // A playbook's agent step hands back its answer; it touches nothing.
+  if (name === STEP_RESULT) return "playbook step";
   return null;
 }
+
+/** The tool a playbook's agent step answers with. */
+export const STEP_RESULT = "result";
 
 export class Session {
   summary: SessionSummary;
@@ -2545,6 +2550,254 @@ export class Session {
   get sendHops() {
     return this.turnHops;
   }
+
+  // ---------- playbook runs ----------
+  // A run's steps run in a session of its own (summary.runId), shown on the run's page: its commands
+  // and agent steps use the persona's sandbox, proxy and rules like an agent's (docs/design/playbooks.md).
+
+  /** This session hosts a run: not a conversation of the user's. */
+  markRun(runId: string, label: string) {
+    this.summary = { ...this.summary, runId, trigger: label };
+    this.touch();
+  }
+
+  /** The sandbox started and a context open: the system prompt and tools an agent step uses. */
+  async stepReady() {
+    await this.ensureStarted();
+    if (!this.container) throw new Error("the sandbox isn't running");
+    if (!this.epoch) await this.openEpoch();
+  }
+
+  private stepItem(name: string, input: Record<string, unknown>, preview: string): Extract<ChatItem, { kind: "tool_call" }> {
+    const it: Extract<ChatItem, { kind: "tool_call" }> = { kind: "tool_call", id: randomId("tu_", 8), ts: nowIso(), name, source: "builtin", input, inputPreview: preview, status: "running" };
+    this.addItem({ ...it });
+    return it;
+  }
+
+  /** Wait for the user on a step's card; `whenAway` decides instead once nobody is at Swan. Null when interrupted or timed out. */
+  private async stepDecision(it: Extract<ChatItem, { kind: "tool_call" }>, rule: string, signal: AbortSignal, timeoutMs?: number, whenAway?: () => ApprovalBody): Promise<ApprovalBody | null> {
+    it.status = "pending_approval";
+    it.approvalReason = rule;
+    this.syncItem(it);
+    let timer: NodeJS.Timeout | undefined;
+    if (timeoutMs) timer = setTimeout(() => this.approvals.get(it.id)?.resolve({ decision: "deny", reason: "\u0000timeout" }), timeoutMs);
+    const d = await this.waitForApproval(it.id, signal, { sessionId: this.id, personaId: this.personaId, toolUseId: it.id, name: it.name, inputPreview: it.inputPreview, rule, since: nowIso() }, whenAway);
+    clearTimeout(timer);
+    it.approvalReason = undefined;
+    this.refreshStatus();
+    return d;
+  }
+
+  /**
+   * One command of a playbook, as a command line on the run's page. Deny rules always apply. The
+   * approval mode decides the rest: "never" is pre-approved, "always" waits for the user, and
+   * "when-present" asks if someone is at Swan, otherwise follows whenAway. Without one, the
+   * persona's rules apply as for an agent, and its unattended rules when nobody can answer.
+   */
+  async stepCommand(o: {
+    line: string;
+    approval?: "always" | "when-present" | "never";
+    approvalTimeoutMs?: number;
+    timeoutMs?: number;
+    whenAway: "deny" | "proceed";
+    unattended: boolean;
+    signal: AbortSignal;
+    started: () => void;
+  }): Promise<{ code: number; stdout: string; stderr: string; itemId: string } | { denied: string; itemId: string }> {
+    await this.stepReady();
+    const input = { command: o.line, ...(o.timeoutMs ? { timeout_ms: o.timeoutMs } : {}) };
+    const tool = builtinTools().find((t) => t.name === "bash")!;
+    const it = this.stepItem("bash", input, o.line.replace(/\s+/g, " ").slice(0, 200));
+    const deny = (why: string, rule: string) => {
+      Object.assign(it, { status: "denied", denyReason: rule, output: why, isError: true });
+      this.syncItem(it);
+      return { denied: why, itemId: it.id };
+    };
+    const away = this.away();
+    const unattended = o.unattended || away;
+    const base = this.policy(!o.unattended).evaluate(tool, input);
+    if (base.mode === "deny") return deny(`Denied by the persona's permission policy (${base.rule}).`, base.rule);
+    let ask: { rule: string; whenAway?: () => ApprovalBody } | null = null;
+    const unattendedOk = () => this.unattendedPolicy().evaluate(tool, input).mode === "allow";
+    if (o.approval === "always") ask = { rule: "playbook: approval always" };
+    else if (o.approval === "when-present") {
+      if (away || o.unattended) {
+        if (o.whenAway === "deny") return deny("Nobody is at Swan, and this playbook doesn't proceed without you (whenAway: deny).", "playbook: when-present, away");
+      } else ask = { rule: "playbook: approval when present", whenAway: () => (o.whenAway === "proceed" ? { decision: "allow" } : { decision: "deny", reason: AWAY_REASON }) };
+    } else if (o.approval !== "never" && base.mode === "ask") {
+      if (unattended) {
+        if (!unattendedOk()) return deny(`Not allowed in an unattended run (${base.rule}).`, `unattended run: ${base.rule}`);
+      } else ask = { rule: base.rule, whenAway: () => (unattendedOk() ? { decision: "allow" } : { decision: "deny", reason: AWAY_REASON }) };
+    }
+    if (ask) {
+      const d = await this.stepDecision(it, ask.rule, o.signal, o.approvalTimeoutMs, ask.whenAway);
+      if (!d) {
+        Object.assign(it, { status: "interrupted", output: "Stopped before approval." });
+        this.syncItem(it);
+        return { denied: "Stopped before approval.", itemId: it.id };
+      }
+      if (d.decision === "deny") {
+        const why = d.reason === AWAY_REASON ? "The user left Swan before approving this." : d.reason === "\u0000timeout" ? "No answer in time." : `The user denied it${d.reason?.trim() ? `: ${d.reason.trim()}` : "."}`;
+        return deny(why, d.reason === AWAY_REASON ? `away: ${ask.rule}` : d.reason === "\u0000timeout" ? "timed out" : "denied by user");
+      }
+      if (d.decision !== "allow") await this.rememberApproval(d.decision, base, tool, input);
+    }
+    it.status = "running";
+    this.syncItem(it);
+    o.started();
+    const started = Date.now();
+    const timeoutMs = o.timeoutMs ?? this.deps.settings.bashTimeoutMs;
+    const r = await this.deps.runtime.execShell(this.container!, o.line, { cwd: this.workdir, timeoutMs, signal: o.signal, maxOutput: 4_000_000 });
+    const shown = [r.stdout.trimEnd(), r.stderr.trim() ? `[stderr]\n${r.stderr.trimEnd()}` : "", r.code === 124 ? `[timed out after ${timeoutMs} ms]` : "", `[exit code ${r.code}]`].filter(Boolean).join("\n");
+    Object.assign(it, { status: o.signal.aborted ? "interrupted" : r.code === 0 ? "done" : "error", output: truncateMiddle(shown, this.deps.settings.toolOutputLimit), isError: r.code !== 0, durationMs: Date.now() - started });
+    this.syncItem(it);
+    return { code: r.code, stdout: r.stdout, stderr: r.stderr, itemId: it.id };
+  }
+
+  /** approve(): a decision with no command attached. It waits for the user however long it takes. */
+  async stepApprove(question: string, signal: AbortSignal, timeoutMs?: number): Promise<{ ok: boolean; itemId: string }> {
+    const it = this.stepItem("approve", { question }, question.replace(/\s+/g, " ").slice(0, 200));
+    const d = await this.stepDecision(it, "playbook: approve", signal, timeoutMs);
+    const ok = d?.decision === "allow" || d?.decision === "allow_session" || d?.decision === "allow_always";
+    Object.assign(it, { status: ok ? "done" : d ? "denied" : "interrupted", output: ok ? "Approved" : d?.reason === "\u0000timeout" ? "No answer in time" : "Not approved", isError: !ok });
+    this.syncItem(it);
+    return { ok, itemId: it.id };
+  }
+
+  /**
+   * An agent step: a sub-agent in a fresh context that sees only `brief` (plus its tools) and must
+   * answer with the `result` tool. One retry when it ends without a valid answer, then it fails.
+   */
+  async stepAgent(o: {
+    label: string;
+    brief: string;
+    resultTool: ToolDef;
+    hasResult: () => boolean;
+    tools?: string[];
+    model?: string;
+    maxTurns: number;
+    timeMs?: number;
+    unattended: boolean;
+    signal: AbortSignal;
+    overBudget: () => string | null;
+  }): Promise<{ ok: true; turns: number; itemId: string } | { ok: false; error: string; limit?: boolean; temporary?: boolean; turns: number; itemId: string }> {
+    await this.stepReady();
+    const e = this.epoch!;
+    let model = { provider: e.model.provider, id: e.model.id } as { provider: string; id: string; effort?: Effort };
+    if (o.model) {
+      const slash = o.model.indexOf("/");
+      if (slash <= 0) return { ok: false, error: `model must be "provider/model"`, turns: 0, itemId: "" };
+      model = { provider: o.model.slice(0, slash), id: o.model.slice(slash + 1) };
+    }
+    const effort = this.deps.personas.get(this.personaId)?.config?.model?.effort;
+    if (effort && !o.model) model.effort = effort;
+    const refused = new Map<string, string>([
+      [ASK_USER, "Nobody can answer questions in a playbook step: decide what you reasonably can and say so in your result."],
+      [CONVERSATIONS, "A playbook step can't manage conversations."],
+      [PLAN, "The playbook keeps the plan."],
+    ]);
+    let defs: ToolDef[] = e.frozen.tools.map((f) => {
+      const live = this.liveTools.get(f.name);
+      const def = live ? { ...live, description: f.description, inputSchema: f.inputSchema } : this.unavailableTool(f);
+      if (AGENT_TOOLS.has(f.name) || f.name === "ask_parent") return refusedTool(def, "A playbook step can't start other agents.");
+      return refused.has(f.name) ? refusedTool(def, refused.get(f.name)!) : def;
+    });
+    if (o.tools) defs = defs.filter((d) => o.tools!.includes(d.name));
+    defs.push(o.resultTool);
+    const it = this.stepItem("agent", { description: o.label, prompt: o.brief }, o.label);
+    const origin: Origin = { unattended: o.unattended, delivered: false };
+    const maxTokens = this.deps.personas.get(this.personaId)?.config?.model?.maxTokens ?? DEFAULT_MAX_TOKENS;
+    const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
+    const messages: MessageParam[] = [{ role: "user", content: o.brief }];
+    let limit: string | null = null;
+    let turns = 0;
+    const id = randomId("ag_", 3);
+    const attempt = async (): Promise<Outcome> => {
+      const sub = new SubAgent(
+        { id, name: "playbook", model, auto: false, context: "brief", background: false, maxTurns: Math.max(1, o.maxTurns - turns), brief: o.label },
+        {
+          runTurn: async (r) => {
+            limit = o.overBudget();
+            if (limit) throw new ProviderError(limit);
+            const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
+            this.recordUsage(res, "subagent", r.model.provider, r.model.id);
+            this.persistSoon();
+            return res;
+          },
+          runTools: async (uses, signal, tools) => {
+            const out = await this.runTools(uses, signal, it.id, tools, origin);
+            if (o.hasResult()) setTimeout(() => sub.stop(), 0); // answered: no need for another turn
+            return out;
+          },
+          release: (key) => this.deps.providers.releaseSession(key),
+          outputLimit: this.deps.settings.toolOutputLimit,
+        },
+        e.frozen.system,
+        defs,
+        messages,
+        `${this.id}:step:${id}`,
+        false,
+      );
+      sub.onChange = () => {
+        it.agent = { ...sub.run };
+        this.syncItem(it);
+      };
+      const onAbort = () => sub.stop();
+      o.signal.addEventListener("abort", onAbort, { once: true });
+      const timer = o.timeMs ? setTimeout(() => ((limit = `the step's time limit (${Math.round(o.timeMs! / 60_000)}m) is reached`), sub.stop()), o.timeMs) : undefined;
+      sub.start();
+      const out = await sub.next();
+      clearTimeout(timer);
+      o.signal.removeEventListener("abort", onAbort);
+      turns += sub.run.turns;
+      return out;
+    };
+    const started = Date.now();
+    const finish = (status: ToolCallStatus, output: string) => {
+      Object.assign(it, { status, output: truncateMiddle(output, this.deps.settings.toolOutputLimit), isError: status !== "done", durationMs: Date.now() - started });
+      this.syncItem(it);
+    };
+    let out = await attempt();
+    if (!o.hasResult() && !limit && !o.signal.aborted && (out.kind === "report" || out.kind === "error") && turns < o.maxTurns) {
+      // One retry: the same context, told what is missing.
+      messages.push({ role: "user", content: "You ended without a valid answer. Call the `result` tool now with your answer in its required shape." });
+      out = await attempt();
+    }
+    if (o.hasResult()) {
+      finish("done", out.kind === "report" ? out.text : "Answered");
+      return { ok: true, turns, itemId: it.id };
+    }
+    if (limit) {
+      finish("error", limit);
+      return { ok: false, error: limit, limit: true, turns, itemId: it.id };
+    }
+    if (o.signal.aborted || out.kind === "stopped") {
+      finish("interrupted", "Stopped");
+      return { ok: false, error: "The step was stopped.", turns, itemId: it.id };
+    }
+    const text = out.kind === "error" ? out.text : "The agent ended twice without a valid answer.";
+    finish("error", text);
+    return { ok: false, error: text, temporary: out.kind === "error" && /\b(overloaded|rate.?limit|429|5\d\d|timed? ?out|ECONNRESET|network|fetch failed)\b/i.test(text), turns, itemId: it.id };
+  }
+
+  /** A playbook's notify(), or a line from its run, on the run's page or in the conversation it reports to. */
+  stepNotice(text: string, level: "info" | "warn" | "error" = "info") {
+    this.notice(level, text);
+  }
+
+  /** A run started from this conversation reports back: a receipt, and a turn of its own to read it. */
+  runReport(title: string, detail: string, text: string, ok: boolean) {
+    this.receipt("agent", title, detail, ok ? "done" : "error");
+    this.queue.push({ text, fromAgent: true });
+    this.touch();
+    if (!this.loopRunning) void this.runLoop();
+  }
+
+  /** The run's steps in the plan list (source "playbook"). */
+  setRunPlan(plan: SessionSummary["plan"]) {
+    if (!plan && this.summary.plan?.source !== "playbook") return;
+    this.setPlan(plan);
+  }
 }
 
 /** The context's tokens split by where they come from, in proportion to their characters. */
@@ -2697,9 +2950,10 @@ export class SessionManager {
     return this.sessions.get(id);
   }
 
+  /** Conversations; sessions that host a run are shown on the run's page instead. */
   list(personaId?: string) {
     return [...this.sessions.values()]
-      .filter((s) => !personaId || s.personaId === personaId)
+      .filter((s) => (!personaId || s.personaId === personaId) && !s.summary.runId)
       .map((s) => s.summary)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
