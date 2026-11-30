@@ -30,6 +30,14 @@ if [ "$(printf x | base64 -w0 2>/dev/null; echo .)" = eA==. ]; then b64() { base
 enc() { head -c "$N" "$1" | b64; }
 ( exec 3<>"$F"; while IFS= read -r i <&3; do cat "$D/$i"; rm -f "$D/$i"; done ) &
 W=$!
+# However the dispatcher ends (stdin closed, a signal), nothing it started outlives it.
+cleanup() {
+  for f in "$D"/*.w "$D"/*.p; do [ -f "$f" ] && read -r x <"$f" && { kill -KILL -- "-$x" 2>/dev/null || kill -KILL "$x" 2>/dev/null; }; done
+  kill -KILL $(jobs -p) 2>/dev/null
+  rm -rf "$D"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM HUP INT
 send() { mv "$D/$1.t" "$D/$1"; echo "$1" >"$F"; }
 part() {
   local n=$(($4 - $5)) skip=0
@@ -51,13 +59,13 @@ run() {
   ( if [ -n "$C" ]; then cd -- "$C" || exit 126; fi; exec $S env "${"$"}{E[@]}" "${"$"}{A[@]}" ) <"$I" >"$D/$1.o" 2>"$D/$1.e" &
   local c=$! t=
   echo $c >"$D/$1.p"
-  if [ "$L" = 1 ]; then watch "$1" & t=$!; fi
+  if [ "$L" = 1 ]; then watch "$1" & t=$!; echo $t >"$D/$1.w"; fi
   wait $c
   rc=$?
   if [ -n "$t" ]; then kill "$t" 2>/dev/null; wait "$t" 2>/dev/null; fi
   { printf 'D %s %s ' "$1" "$rc"; [ -s "$D/$1.o" ] && enc "$D/$1.o"; printf ' '; [ -s "$D/$1.e" ] && enc "$D/$1.e"; printf '
 '; } >"$D/$1.f.t"
-  rm -f "$D/$1.o" "$D/$1.e" "$D/$1.p" "$D/$1.s" "$D/$1.i"
+  rm -f "$D/$1.o" "$D/$1.e" "$D/$1.p" "$D/$1.w" "$D/$1.s" "$D/$1.i"
   send "$1.f"
 }
 echo READY
@@ -76,8 +84,7 @@ while IFS=' ' read -r op id m L spec inp; do
       ;;
   esac
 done
-kill "$W" 2>/dev/null
-rm -rf "$D"
+exit 0
 `;
 
 /** Larger stdin goes through a plain exec: the shell reads request lines a byte at a time. */
@@ -96,6 +103,12 @@ type Pending = {
 
 const b64 = (s: string) => (s ? Buffer.from(s, "utf8").toString("base64") : "-");
 
+/** Channels still open, killed when Swan's process exits. */
+const open = new Set<ExecChannel>();
+process.once("exit", () => {
+  for (const ch of open) ch.kill();
+});
+
 export class ExecChannel {
   private child: ChildProcess;
   private pending = new Map<string, Pending>();
@@ -103,11 +116,14 @@ export class ExecChannel {
   private buf = "";
   private ready: Promise<void>;
   closed = false;
+  private exited = false;
   private end: (why: string) => void;
 
   /** `command args` must start the dispatcher with its stdin and stdout attached (e.g. `podman exec -i <c> bash -c DISPATCHER`). */
   constructor(command: string, args: string[], env?: NodeJS.ProcessEnv) {
-    this.child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env });
+    // Its own process group, so closing ends everything it started here and nothing else.
+    this.child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env, detached: true });
+    open.add(this);
     let readyResolve!: () => void;
     let readyReject!: (e: Error) => void;
     this.ready = new Promise((res, rej) => ((readyResolve = res), (readyReject = rej)));
@@ -139,7 +155,12 @@ export class ExecChannel {
     };
     this.child.on("error", (e) => this.end(errMsg(e)));
     // exit, not close: commands still running in the background keep the pipes open.
-    this.child.on("exit", (code) => this.end(stderr.trim() || `exit code ${code}`));
+    this.child.on("exit", (code) => {
+      this.exited = true;
+      this.killGroup(); // whatever is left of its group (the group can't be reused while it has members)
+      open.delete(this);
+      this.end(stderr.trim() || `exit code ${code}`);
+    });
   }
 
   /** Resolves once the dispatcher is running; rejects when it could not start. */
@@ -173,11 +194,38 @@ export class ExecChannel {
     });
   }
 
+  /**
+   * Ends the dispatcher: closing its stdin lets it clean up (its writer, watchers and commands, its
+   * temporary folder; inside a container this is all that reaches it). A dispatcher that hasn't
+   * exited a second later is killed with its process group.
+   */
   close() {
     if (this.closed) return;
     this.end("closed");
     this.child.stdin!.end();
+    setTimeout(() => this.kill(), 1000).unref();
+  }
+
+  /** The dispatcher's process group, at once (Swan is exiting, or it didn't stop when asked). */
+  kill() {
+    if (this.exited) return;
+    this.child.stdin!.end();
+    this.killGroup();
     this.child.kill("SIGKILL");
+  }
+
+  /** The pid of the program started (podman, or bash in tests); it leads the channel's process group. */
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
+  private killGroup() {
+    if (!this.child.pid) return;
+    try {
+      process.kill(-this.child.pid, "SIGKILL");
+    } catch {
+      // the group is gone already
+    }
   }
 
   private onFrame(line: string) {

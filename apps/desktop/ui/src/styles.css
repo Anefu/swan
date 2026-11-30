@@ -3808,30 +3808,34 @@ html[data-highlight="off"] .md .tok {
   font-style: inherit;
 }
 
-/* Actions on a message (Copy), in the gap below it, shown on hover or focus. */
-.msg-model,
+/*
+ * Actions on a message (Copy, Edit…), shown on hover or focus. They stay inside the message's own
+ * space so they never cover the next item: under an answer in a row of their own, beside a sent
+ * message (left of its block, at its bottom). Hidden, they take no clicks.
+ */
 .user-col {
   position: relative;
 }
 .msg-actions {
-  position: absolute;
-  top: 100%;
   display: flex;
   gap: 2px;
-  padding-top: 2px;
   opacity: 0;
-  z-index: 1;
+  pointer-events: none;
 }
 .msg-model > .msg-actions {
-  left: -4px;
+  margin: 2px 0 0 -4px;
 }
 .user-col > .msg-actions {
-  right: 0;
+  position: absolute;
+  right: 100%;
+  bottom: 0;
+  padding-right: 6px;
 }
 .msg-model:hover > .msg-actions,
-.user-col:hover > .msg-actions,
+.msg-user:hover .user-col > .msg-actions,
 .msg-actions:focus-within {
   opacity: 1;
+  pointer-events: auto;
 }
 
 /* ---------- Find in conversation ---------- */
@@ -3914,13 +3918,14 @@ html[data-highlight="off"] .md .tok {
 .msg-actions.is-open,
 .msg-user.is-rewinding .msg-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 .msg-actions .icon-btn.is-on {
   background: var(--raised);
 }
 .rewind-menu {
   position: absolute;
-  top: calc(100% + 34px);
+  top: calc(100% + 6px);
   right: 0;
   z-index: 30;
   width: 330px;

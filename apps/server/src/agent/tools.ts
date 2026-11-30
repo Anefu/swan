@@ -94,6 +94,13 @@ async function writeText(ctx: ToolContext, file: string, content: string): Promi
   return r.code === 0 ? null : r.stderr.trim() || `write exited ${r.code}`;
 }
 
+/**
+ * `ls -la`, folders first where ls can (GNU, as in the sandbox images); BSD ls (a workspace on a
+ * Mac) has no such flag, so it lists in its own order. Decided by asking ls, not by retrying on
+ * failure, so a missing folder reports its own error.
+ */
+export const LIST_DIR = 'if ls --group-directories-first -d / >/dev/null 2>&1; then exec ls -la --group-directories-first -- "$1"; else exec ls -la -- "$1"; fi';
+
 export function builtinTools(): ToolDef[] {
   return [
     zodTool({
@@ -220,7 +227,7 @@ export function builtinTools(): ToolDef[] {
       preview: (i) => i.path ?? ".",
       primaryArg: (i) => i.path,
       async run(i, ctx) {
-        const r = await ctx.runtime.exec(ctx.container, ["ls", "-la", "--group-directories-first", "--", abs(i.path ?? ".", ctx)], { timeoutMs: 20_000, signal: ctx.signal });
+        const r = await ctx.runtime.exec(ctx.container, ["sh", "-c", LIST_DIR, "list_dir", abs(i.path ?? ".", ctx)], { timeoutMs: 20_000, signal: ctx.signal });
         return { text: truncateMiddle((r.stdout || r.stderr).trimEnd(), ctx.outputLimit), isError: r.code !== 0 };
       },
     }),

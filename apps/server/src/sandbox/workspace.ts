@@ -10,6 +10,12 @@ import { agentHome } from "./layout.js";
 import type { RunResult, SessionContainerSpec } from "./podman.js";
 import type { ExecOpts, OnOutput, SandboxRuntime, ShellOpts } from "./runtime.js";
 
+/** Process groups of the commands running now, all conversations: ended when Swan's process exits. */
+const running = new Set<number>();
+process.once("exit", () => {
+  for (const pid of running) killGroup(pid);
+});
+
 /** Variables from Swan's own environment that commands get as well. */
 const PASS_ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TZ", "TMPDIR"];
 /** Never passed on, whatever passEnv says: Swan's environment may hold the workspace's own tokens. */
@@ -223,7 +229,10 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
       const env = opts.replaceEnv ? opts.env : { ...process.env, ...opts.env };
       const child = spawn(argv[0]!, argv.slice(1), { cwd: opts.cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       const pid = child.pid;
-      if (pid) opts.procs?.add(pid);
+      if (pid) {
+        opts.procs?.add(pid);
+        running.add(pid);
+      }
       let stdout = "";
       let stderr = "";
       let truncated = false;
@@ -259,7 +268,10 @@ export class WorkspaceRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> 
       const done = (code: number, extra = "") => {
         clearTimeout(timer);
         opts.signal?.removeEventListener("abort", kill);
-        if (pid) opts.procs?.delete(pid);
+        if (pid) {
+          opts.procs?.delete(pid);
+          running.delete(pid);
+        }
         resolve({ code, stdout, stderr: stderr + extra, timedOut, truncated });
       };
       child.on("error", (e) => done(127, errMsg(e)));

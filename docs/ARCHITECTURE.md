@@ -371,6 +371,10 @@ playbooks with `run_playbook`, whose rules match the playbook's name. Schedules 
   live output also goes through the proxy's `Redactor` with the session's credential values, holding
   back text that could be the start of one until the rest arrives. The tool result is unchanged:
   the final output, truncated as above, replaces the live tail when the command ends.
+- Closing an exec channel ends its stdin; the dispatcher's EXIT trap then kills its watchers,
+  running commands and background jobs and removes its temporary folder. The client (`podman exec`)
+  runs in a process group of its own, killed if it hasn't exited a second later and whenever Swan's
+  process exits; the workspace runtime likewise kills its commands' process groups on exit.
 - `bash` takes an optional `description` (a few plain words on what the command does, which the
   model is told to always give) that labels its line; `reason` (why) is only for approval cards.
 - Tool calls from commands (`swan-tool`): each `bash` exec gets `SWAN_CALL=<its tool_use id>`, and

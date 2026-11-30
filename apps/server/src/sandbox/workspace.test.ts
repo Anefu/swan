@@ -1,11 +1,12 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CertAuthority } from "../proxy/ca.js";
 import { paths, type Settings } from "../settings.js";
 import { agentHome, defaultMount, skillPath, useWorkspaceLayout } from "./layout.js";
 import { WorkspaceRuntime, passedEnv } from "./workspace.js";
+import { groupMembers, runAndExit } from "./exit-test-helper.js";
 
 const CA = "-----BEGIN CERTIFICATE-----\nU1dBTi1URVNU\n-----END CERTIFICATE-----";
 let dir: string;
@@ -80,6 +81,7 @@ describe("commands in the workspace", () => {
   it("report a timeout as exit 124 and end what the command started", async () => {
     const rt = await started();
     const marker = path.join(dir, "late");
+    await rt.execShell("s1", "true", { timeoutMs: 60_000 }); // reads the login environment once (seconds on a busy Mac), not part of what's timed
     const t0 = Date.now();
     const r = await rt.execShell("s1", `(sleep 2; touch ${marker}) & sleep 30`, { timeoutMs: 500 });
     expect(r.code).toBe(124);
@@ -131,5 +133,23 @@ describe("commands in the workspace", () => {
     await expect(
       rt.startSession({ sessionId: "s2", personaId: "p", folders: [{ hostPath: "/no/such/folder", mountPath: "/no/such/folder", mode: "rw" }], skills: [], env: {}, proxyUrl: "", workdir: "/", cpus: 1, memory: "1g", pidsLimit: 1 }),
     ).rejects.toThrow(/doesn't exist/);
+  });
+});
+
+describe("Swan exiting while commands run in the workspace", () => {
+  it("ends their process groups", async () => {
+    const pgid = Number(
+      await runAndExit(`
+        import { WorkspaceRuntime } from "HERE/workspace.ts";
+        import { useWorkspaceLayout } from "HERE/layout.ts";
+        useWorkspaceLayout(true);
+        const rt = new WorkspaceRuntime({ proxyPort: 1, runtime: { passEnv: [] } } as never, { certPem: "" } as never);
+        (rt as unknown as { status: { available: boolean } }).status.available = true;
+        await rt.startSession({ sessionId: "x", personaId: "p", folders: [], skills: [], env: {}, proxyUrl: "", workdir: process.cwd(), cpus: 1, memory: "1g", pidsLimit: 10 });
+        void rt.exec("x", ["sh", "-c", "sleep 30 & echo $$; sleep 30"], { onStdout: (t) => { process.stdout.write(t); setTimeout(() => process.exit(0), 200); } });
+      `),
+    );
+    expect(pgid).toBeGreaterThan(1);
+    await vi.waitFor(() => expect(groupMembers(pgid)).toEqual([]), { timeout: 5000, interval: 100 });
   });
 });

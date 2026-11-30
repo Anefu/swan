@@ -1,12 +1,13 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CertAuthority } from "../proxy/ca.js";
 import type { Settings } from "../settings.js";
 import { DISPATCHER, ExecChannel } from "./exec-channel.js";
 import { PodmanRuntime } from "./podman.js";
+import { groupMembers, runAndExit } from "./exit-test-helper.js";
 
 // The dispatcher runs here under the local bash, as it would inside a container under `podman exec -i`.
 describe("ExecChannel", () => {
@@ -92,6 +93,24 @@ describe("ExecChannel", () => {
     expect((await c.run(["true"])).code).toBe(125);
   });
 
+  it("leaves nothing running when it closes: writer, watchers, commands; and nothing else is touched", async () => {
+    const group = groupMembers;
+    const bystander = spawn("sleep", ["30"]);
+    const c = new ExecChannel("bash", ["-c", DISPATCHER]);
+    await c.start();
+    const pgid = c.pid!;
+    const running = c.run(["sleep", "30"]);
+    const watched = c.run(["bash", "-c", "while :; do echo x; sleep 0.1; done"], { onOutput: () => {} });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(group(pgid).length).toBeGreaterThan(3); // the dispatcher, its writer, the commands, a watcher
+    c.close();
+    expect((await running).code).toBe(125);
+    expect((await watched).code).toBe(125);
+    await vi.waitFor(() => expect(group(pgid)).toEqual([]), { timeout: 5000, interval: 100 });
+    expect(bystander.exitCode).toBeNull();
+    bystander.kill();
+  });
+
   it("rejects start when the dispatcher cannot run", async () => {
     await expect(new ExecChannel("bash", ["-c", "exit 1"]).start()).rejects.toThrow();
   });
@@ -141,5 +160,23 @@ describe("PodmanRuntime commands", () => {
   it.skipIf(!hasTimeout)("reports a command that outlives its timeout as timed out", async () => {
     const r = await rt.execShell(rt.containerName("c1"), "sleep 30", { timeoutMs: 1000 });
     expect(r).toMatchObject({ timedOut: true });
+  });
+});
+
+describe("Swan exiting with a channel open", () => {
+  it("ends the channel's process group, the command it was running included", async () => {
+    const pgid = Number(
+      await runAndExit(`
+        import { DISPATCHER, ExecChannel } from "HERE/exec-channel.ts";
+        const ch = new ExecChannel("bash", ["-c", DISPATCHER]);
+        await ch.start();
+        void ch.run(["sleep", "30"]);
+        void ch.run(["bash", "-c", "while :; do echo x; sleep 0.1; done"], { onOutput: () => {} });
+        console.log(ch.pid);
+        setTimeout(() => process.exit(0), 500);
+      `),
+    );
+    expect(pgid).toBeGreaterThan(1);
+    await vi.waitFor(() => expect(groupMembers(pgid)).toEqual([]), { timeout: 5000, interval: 100 });
   });
 });
