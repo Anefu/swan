@@ -25,7 +25,7 @@ import type {
   SessionSummary,
   SkillSummary, RunSummary, Suggestion } from "@ph/shared";
 import { api, ApiError, configureApi, probeToken, readToken, uploadAttachment, type ApiHealth, type ConnectionAction } from "./api";
-import { errorMessage, isMissingEndpoint, loadPref, savePref } from "./util";
+import { errorMessage, isMissingEndpoint, loadPref, newerRun, savePref } from "./util";
 import { isEmptyConversation } from "./conversations";
 import { EventSocket, wsUrl, type WsState } from "./ws";
 import type { DraftQuote } from "./quote";
@@ -562,9 +562,9 @@ function reducer(state: State, a: Action): State {
     case "dock":
       return { ...state, ui: { ...state.ui, dock: a.dock } };
     case "runs":
-      return { ...state, runs: { ...state.runs, ...Object.fromEntries(a.runs.map((r) => [r.id, r])) } };
+      return { ...state, runs: { ...state.runs, ...Object.fromEntries(a.runs.map((r) => [r.id, newerRun(state.runs[r.id], r)])) } };
     case "run.upsert":
-      return { ...state, runs: { ...state.runs, [a.run.id]: a.run } };
+      return { ...state, runs: { ...state.runs, [a.run.id]: newerRun(state.runs[a.run.id], a.run) } };
     case "run.page":
       return { ...state, runPage: a.id };
     case "run.step":

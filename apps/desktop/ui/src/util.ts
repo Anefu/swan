@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Effort, RuntimeStatus } from "@ph/shared";
+import type { Effort, RunSummary, RuntimeStatus } from "@ph/shared";
 import { ApiError } from "./api";
 
 export function cls(...parts: Array<string | false | null | undefined>): string {
@@ -48,6 +48,7 @@ export function fmtTokens(n: number | undefined): string {
 
 export function fmtDuration(ms: number | undefined): string {
   if (ms === undefined || ms === null) return "";
+  ms = Math.max(0, ms); // a clock read before the start it is measured from
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const s = ms / 1000;
   if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)}s`;
@@ -123,6 +124,7 @@ export function isEditableTarget(t: EventTarget | null): boolean {
 export function useNow(intervalMs = 30_000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    setNow(Date.now()); // a faster clock starts from the current time, not the last slow tick
     const t = window.setInterval(() => setNow(Date.now()), intervalMs);
     return () => window.clearInterval(t);
   }, [intervalMs]);
@@ -197,4 +199,13 @@ export function exitCode(output: string | undefined): number | null {
   if (!output) return null;
   const m = /\[exit code (-?\d+)\]\s*$/.exec(output.trimEnd());
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * The newer of two copies of a run. A reply to a request (starting a run) can arrive after a live
+ * update that already moved the run on, so the copy with the later updatedAt wins; a tie takes the incoming one.
+ */
+export function newerRun(have: RunSummary | undefined, incoming: RunSummary): RunSummary {
+  if (!have) return incoming;
+  return Date.parse(have.updatedAt) > Date.parse(incoming.updatedAt) ? have : incoming;
 }

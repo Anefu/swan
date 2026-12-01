@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ChatItem, PendingApproval, PlanState, RunSummary } from "@ph/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { waitUntil } from "./host.js";
 import { PlaybookLibrary, personaPlaybookDir } from "./library.js";
 import { RunManager, RunRefused, type RunHosts } from "./manager.js";
@@ -179,8 +179,10 @@ describe("runs", () => {
     });
     await lib.save("p", "steps", `export const meta = { name: "steps" };\nawait run\`one\`; await run\`two\`; await run\`three\`;`);
     const r = await m.start("p", "steps", {}, { kind: "hand", label: "you", sessionId: "conv" });
-    await new Promise((res) => setTimeout(res, 50));
-    expect(plans.get("conv")).toMatchObject({ source: "playbook", title: "steps", steps: [{ text: "one", status: "done" }, { text: "two", status: "done" }, { text: "three", status: "in_progress" }] });
+    // Wait for the third step to start (a fixed delay was too short under a loaded test run).
+    await vi.waitFor(() =>
+      expect(plans.get("conv")).toMatchObject({ source: "playbook", title: "steps", steps: [{ text: "one", status: "done" }, { text: "two", status: "done" }, { text: "three", status: "in_progress" }] }),
+    );
     go();
     await ended(m, r.id);
     expect(plans.get("conv")).toBeUndefined();

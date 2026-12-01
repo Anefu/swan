@@ -108,7 +108,7 @@ function RunRow({ r, now }: { r: RunSummary; now: number }) {
 export function RunsCard({ personaId }: { personaId: string }) {
   const { state, actions } = useStore();
   const runs = useMemo(() => Object.values(state.runs).filter((r) => r.personaId === personaId && live(r)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [state.runs, personaId]);
-  const now = useNow(runs.some((r) => r.status === "running") ? 1000 : 30_000);
+  const now = useNow(runs.some((r) => r.status === "running" || r.status === "queued") ? 1000 : 30_000);
   if (!runs.length && !Object.values(state.runs).some((r) => r.personaId === personaId)) return null;
   return (
     <Card>
