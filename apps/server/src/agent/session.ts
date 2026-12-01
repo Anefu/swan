@@ -1587,6 +1587,9 @@ export class Session {
       this.notice("error", msg);
       this.setStatus("error", msg);
     } finally {
+      // Note the files as this turn left them before the turn counts as over: a rewind right after
+      // must see the agent's last edits as the agent's, not as the user's.
+      await this.deps.snapshots?.endTurn(this.id).catch(() => {});
       this.loopRunning = false;
       this.abort = null;
       if (this.turnHosts.size) {
@@ -1595,7 +1598,6 @@ export class Session {
       }
       this.touch();
       this.checkpointId = null;
-      await this.deps.snapshots?.endTurn(this.id).catch(() => {});
       await this.restartIfDue();
       await this.stopIfTriggerDone();
       await this.persist();

@@ -117,6 +117,31 @@ async function setup(scripts: Record<string, Step[]>) {
 }
 
 describe("rewind", () => {
+  it("treats the agent's last edits as its own even when the end of the turn is slow", async () => {
+    const { s, work, send, users, snapshots, done } = await setup({
+      first: [{ tool: { name: "write_file", input: { path: "a.txt", content: "v1\n" } } }],
+      second: [{ tool: { name: "write_file", input: { path: "a.txt", content: "v2\n" } } }],
+    });
+    // A slow disk: noting the files as the turn left them takes a while (it raced a rewind on CI).
+    const endTurn = snapshots.endTurn.bind(snapshots);
+    let turns = 0;
+    snapshots.endTurn = async (id: string) => {
+      if (++turns === 2) await new Promise((r) => setTimeout(r, 150)); // only the second turn's note is slow
+      return endTurn(id);
+    };
+    await fs.writeFile(path.join(work, "a.txt"), "v0\n");
+    await send(s, "first");
+    await new Promise((r) => setTimeout(r, 50)); // the first turn's note is written
+    await send(s, "second");
+    expect(await fs.readFile(path.join(work, "a.txt"), "utf8")).toBe("v2\n");
+    const second = users(s)[1]!;
+    expect((await s.rewindInfo(second.id)).edited).toEqual([]);
+    const r = await s.rewind(second.id, "files");
+    expect(r.kept ?? []).toEqual([]);
+    expect(await fs.readFile(path.join(work, "a.txt"), "utf8")).toBe("v1\n");
+    await done();
+  });
+
   it("puts files and the conversation back to before a message, and says what changed after it", async () => {
     const { s, work, send, users, epoch, done } = await setup({
       first: [{ tool: { name: "write_file", input: { path: "a.txt", content: "v1\n" } } }],
