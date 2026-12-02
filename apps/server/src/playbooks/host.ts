@@ -167,6 +167,7 @@ export class SessionRunHosts implements RunHosts {
         return this.inbox.add({ runId: s.id, personaId: s.personaId, playbook: s.playbook, key: r.key, kind: r.kind, title: r.title, ...(r.detail ? { detail: r.detail } : {}), actions: r.actions });
       },
       decisions: () => this.inbox.decisions(run().id),
+      redeliver: (ids) => this.inbox.redeliver(run().id, ids),
       playbook: extras.playbook,
       spend: extras.spend,
       now: () => Date.now(),

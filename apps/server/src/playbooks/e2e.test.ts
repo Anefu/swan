@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ChatItem, RunDetail, RunSummary, SessionSummary } from "@ph/shared";
+import type { ChatItem, RunDetail, RunSummary, SessionSummary, Suggestion } from "@ph/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const server = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -54,6 +54,16 @@ try { await agent({ prompt: "pb-step-mute", output: { ok: "boolean" } }); } catc
 const ON = `export const meta = { name: "e2e-on", inputs: { who: "string" }, on: [{ name: "nightly", at: "02:00", inputs: { who: "the night shift" } }] };
 return (await run\`echo hello \${inputs.who}\`.text());
 `;
+const ACCEPT = `export const meta = { name: "e2e-accept", on: [{ name: "nightly", at: "02:00" }] };
+const rm = () => run\`rm -rf /tmp/swan-e2e-nothing\`.then(() => "ran", (e) => e.name);
+const before = await rm();
+await suggest({ title: "Clean up?", actions: ["accept", "dismiss"] });
+for (;;) {
+  const [d] = await decisions();
+  if (d) return { before, after: await rm() };
+  await sleep("4h");
+}
+`;
 const ASKS = `export const meta = { name: "e2e-asks" };
 await run\`rm -rf /tmp/swan-e2e-nothing\`;
 return "ran";
@@ -83,7 +93,7 @@ beforeAll(async () => {
   await until(async () => /API on/.test(log), `the server to start:\n${log}`, 60_000);
   token = (await fs.readFile(path.join(home, "api-token"), "utf8")).trim();
   await until(async () => (await api<{ available: boolean }>("GET", "/api/runtime")).available, "the workspace runtime");
-  for (const [name, src] of [["e2e-demo", DEMO], ["e2e-mute", MUTE], ["e2e-asks", ASKS], ["e2e-on", ON]]) await api("PUT", `/api/personas/e2e/playbooks/${name}`, { source: src });
+  for (const [name, src] of [["e2e-demo", DEMO], ["e2e-mute", MUTE], ["e2e-asks", ASKS], ["e2e-on", ON], ["e2e-accept", ACCEPT]]) await api("PUT", `/api/personas/e2e/playbooks/${name}`, { source: src });
 }, 90_000);
 
 afterAll(() => {
@@ -98,7 +108,7 @@ const finished = (id: string) => until(async () => {
 describe("playbooks end to end", () => {
   it("runs a command and an agent step with typed output, through the persona's rules", async () => {
     const list = await api<{ name: string; trust: string }[]>("GET", "/api/playbooks?personaId=e2e");
-    expect(list.map((p) => [p.name, p.trust])).toEqual([["e2e-asks", "approved"], ["e2e-demo", "approved"], ["e2e-mute", "approved"], ["e2e-on", "approved"]]);
+    expect(list.map((p) => [p.name, p.trust])).toEqual([["e2e-accept", "approved"], ["e2e-asks", "approved"], ["e2e-demo", "approved"], ["e2e-mute", "approved"], ["e2e-on", "approved"]]);
     const r = await api<RunSummary>("POST", "/api/personas/e2e/playbooks/e2e-demo/run", { inputs: { who: "Grace Hopper" } });
     const d = await finished(r.id);
     expect(d.run.status).toBe("done");
@@ -172,5 +182,13 @@ describe("playbooks end to end", () => {
     const after = await api<{ triggers: { name: string }[] }>("GET", "/api/personas/e2e/triggers");
     expect(after.triggers.map((t) => t.name)).not.toContain("e2e-on.sneaky");
   });
-});
 
+  it("refuses what would ask in a schedule's run, and asks once the user accepts its suggestion", async () => {
+    await api("POST", "/api/personas/e2e/triggers/e2e-accept.nightly/run");
+    const card = await until(async () => (await api<Suggestion[]>("GET", "/api/suggestions")).find((s) => s.playbook === "e2e-accept"), "the suggestion");
+    await api("POST", `/api/suggestions/${card.id}`, { action: "accept" });
+    const ask = await until(async () => (await api<RunDetail>("GET", `/api/runs/${card.runId}`)).approvals[0], "the approval card");
+    await api("POST", `/api/sessions/${ask.sessionId}/approvals/${ask.toolUseId}`, { decision: "allow" });
+    expect((await finished(card.runId)).run.result).toEqual({ before: "ApprovalError", after: "ran" });
+  });
+});

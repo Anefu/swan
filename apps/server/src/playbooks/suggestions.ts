@@ -83,6 +83,13 @@ export class SuggestionInbox extends TypedEmitter<{ changed: [Suggestion[], Sugg
     return fresh.map((s) => ({ suggestion: s.id, key: s.key, kind: s.kind, title: s.title, ...s.answer! }));
   }
 
+  /** Answers a run read and then lost in a restart: its next decisions() returns them again. */
+  async redeliver(runId: string, ids: string[]) {
+    await this.load();
+    for (const s of this.all) if (s.runId === runId && ids.includes(s.id)) delete s.read;
+    await this.save();
+  }
+
   /** A run ended: its open cards can't be acted on any more. */
   async dropRun(runId: string) {
     await this.load();

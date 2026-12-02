@@ -332,7 +332,7 @@ Each run gets a session of its own (`SessionSummary.runId`, kept out of the conv
 hosts its steps: a command is a `bash` call on that session, so it runs in the persona's sandbox
 with its proxy and credentials, shows as a command line on the run's page, and is gated by the
 persona's rules (deny always holds; an approval mode only decides what would otherwise ask, and
-unattended runs use the unattended rules). An `agent()` step is a sub-agent there with a `result`
+unattended runs use the unattended rules, except while acting on a suggestion the user accepted). An `agent()` step is a sub-agent there with a `result`
 tool typed by the step's `output`. `${}` values in `run` are shell-quoted by the host. Agents start
 playbooks with `run_playbook`, whose rules match the playbook's name. Schedules and watchers
 (`meta.on`, and the persona's own) start runs; a triggered turn is a run of its own too.

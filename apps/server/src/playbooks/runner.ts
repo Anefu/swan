@@ -72,6 +72,8 @@ export interface RunEnv {
   notify(text: string): Promise<void>;
   suggest(r: SuggestRequest): Promise<string>;
   decisions(): Promise<Decision[]>;
+  /** These answers were read by steps that will run again: decisions() returns them once more. */
+  redeliver?(suggestionIds: string[]): Promise<void>;
   playbook(name: string, inputs: Record<string, unknown>, signal: AbortSignal): Promise<{ status: RunStatus; value?: unknown; reason?: string }>;
   /** Model spend of this run: over the last 7 days and in total (null: some of it has no price). */
   spend(): { week: number | null; total: number | null };
@@ -187,6 +189,7 @@ export class PlaybookRun {
   private wakeEarly: (() => void) | null = null;
   private wakeOnAnswer = false; // in a sleep() (not an until()): an answer ends it
   private unreadAnswer = false; // answered while the run was busy: its next sleep() ends at once
+  private accepted = false; // acting on a suggestion the user accepted: until the next decisions() or checkpoint()
   private pendingWake: { t: number; onAnswer: boolean } | null = null; // a checkpointed run resumed in a wait: finish it first
   private done: Promise<void> | null = null;
   private turnsUsed = 0;
@@ -247,6 +250,9 @@ export class PlaybookRun {
       // Restart from the top after a checkpoint; a wait it was in still counts.
       const last = this.record.at(-1);
       if (last?.kind === "sleep" && !last.done && last.wakeAt) this.pendingWake = { t: Date.parse(last.wakeAt), onAnswer: !(last.input as { until?: string } | undefined)?.until };
+      // Answers read since that checkpoint go back first: the steps acting on them may not have finished.
+      const read = this.record.filter((e) => e.kind === "decisions" && e.done).flatMap((e) => (e.result as Decision[] | undefined) ?? []);
+      if (read.length) await this.env.redeliver?.(read.map((d) => d.suggestion));
       this.record = [];
       await this.files.resetRecord();
     }
@@ -267,6 +273,7 @@ export class PlaybookRun {
       }
       this.set({ status: "running", statusDetail: undefined, wakeAt: undefined });
       this.seq = 0;
+      this.accepted = false;
       this.replaying = this.record.length > 0;
       this.engine = await Engine.create((k, a) => this.call(k, a), (t) => this.logLine(t));
       let r: EngineResult;
@@ -431,6 +438,7 @@ export class PlaybookRun {
       if (rec.kind !== kind || rec.key !== key) throw new FatalError(`On resume the playbook made a different call at step ${seq + 1} (recorded ${rec.kind}, now ${kind}); it can't continue from its record.`);
       if (rec.done) {
         if (seq === this.record.length - 1) this.replaying = false;
+        if (kind === "decisions") this.noteAccepted(rec.result);
         if (rec.error) throw new HostError(rec.error.name as HostError["kind"], rec.error.message, rec.error.extra);
         return rec.result;
       }
@@ -567,6 +575,7 @@ export class PlaybookRun {
         case "decisions": {
           this.unreadAnswer = false;
           const d = await this.env.decisions();
+          this.noteAccepted(d);
           if (d.length) this.addStep("decisions", `${d.length} answer${d.length === 1 ? "" : "s"}: ${d.map((x) => `${x.title} → ${x.action}${x.comment ? ` (“${oneLine(x.comment, 200)}”)` : ""}`).join("; ")}`, undefined, "done");
           return this.settle(entry, d);
         }
@@ -756,8 +765,16 @@ export class PlaybookRun {
     return this.settle(entry, null);
   }
 
+  /**
+   * Accepting a suggestion is the user asking for it, so what the run does about it may ask them, also
+   * in a run a schedule or watcher started. (Away from Swan, the session still applies the unattended rules.)
+   */
+  private noteAccepted(decisions: unknown) {
+    this.accepted = Array.isArray(decisions) && (decisions as Decision[]).some((d) => d.action !== "dismiss");
+  }
+
   private unattended() {
-    return ["schedule", "watcher"].includes(this.summary.origin.kind);
+    return !this.accepted && ["schedule", "watcher"].includes(this.summary.origin.kind);
   }
 
   private async doCheckpoint(entry: RecordEntry, a: { state: Record<string, unknown>; summary?: string }) {
@@ -774,6 +791,7 @@ export class PlaybookRun {
     this.record = [];
     await this.files.resetRecord();
     this.seq = 0;
+    this.accepted = false;
     const cur = this.iterations.at(-1)!;
     cur.steps.push({ id: randomId("st_", 4), kind: "checkpoint", label: "Checkpoint", status: "done", at: nowIso() });
     cur.endedAt = nowIso();

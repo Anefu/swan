@@ -39,7 +39,8 @@ declare function approve(question: string, o?: { timeout?: Duration }): Promise<
 declare function notify(text: string): Promise<void>;
 /** A card in the suggestion inbox; the answers come back through decisions(), and what each one does is up to your code. Returns its id. */
 declare function suggest(s: { title: string; detail?: string; kind?: string; key?: string; actions?: (string | { id: string; label: string })[] }): Promise<string>;
-/** The answers since the last call. The "dismiss" button asks the user why: `comment`, when they say. An answer ends the sleep() the run is in, so call this right after sleeping. */
+/** The answers since the last call. The "dismiss" button asks the user why: `comment`, when they say. An answer ends the sleep() the run is in, so call this right after sleeping.
+ * After an accept, a run a schedule or watcher started may ask the user for approvals until the next decisions() or checkpoint(). */
 declare function decisions(): Promise<{ suggestion: string; key: string; kind: string; title: string; action: string; comment?: string; at: string }[]>;
 /** Durable waits: stored wake-up times that survive restarts. An answered suggestion ends a sleep() early, never an until(). */
 declare function sleep(d: Duration): Promise<void>;

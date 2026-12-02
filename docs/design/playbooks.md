@@ -225,6 +225,11 @@ asked or denied, per playbook name).
 
 `when-present` approvals follow `meta.whenAway` (`deny`, the default, or `proceed`) when nobody is at
 Swan. Steps without an approval mode follow the persona's `unattended` rules, as triggered turns do.
+
+Accepting a suggestion (any answer but `dismiss`) counts as the user being there: from the `decisions()`
+call that returns it to the next `decisions()` or `checkpoint()`, a triggered run asks as one started by
+hand does. Deny rules hold, and if the user is away from Swan the unattended rules still apply.
+
 `approve()` and `.approval("always")` wait for the user however long it takes (within `limits.time`).
 
 ## The suggestion inbox
@@ -365,7 +370,8 @@ Recorded as each stage was built; these override the text above where they diffe
     actions are ids (`"accept"`, `"dismiss"`, shown capitalised) or `{ id, label }` (`{ id: "close",
     label: "Close ticket" }`), at most four. A run's open suggestions go when it ends (nothing could
     act on them). The button with the id `dismiss` asks
-    for an optional comment, which the answer carries as `comment`. `decisions()` returns each answer once. An answer ends at most one `sleep()` (the one
+    for an optional comment, which the answer carries as `comment`. `decisions()` returns each answer once,
+    and again if Swan restarts before the round's `checkpoint()`, when the round's steps run again too. An answer ends at most one `sleep()` (the one
     the run is in, or its next if it is busy), never an `until()`. A new suggestion is an OS notification
     under "Playbook suggestions" (Swan settings › Notifications); a run's `notify()` and its end are
     notifications under "Finished or failed", and a click opens the run's page. A run's own session

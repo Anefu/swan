@@ -368,4 +368,67 @@ describe("an answered suggestion", () => {
       run.stop();
     }
   });
+
+  it("lets a watcher's run ask the user while it acts on what they accepted, and no longer", async () => {
+    const body = "for (;;) { for (const d of await decisions()) { await run`act ${d.action}`; await sleep('1m'); await run`more`; } await checkpoint(); await run`check`; await sleep('4h'); }";
+    const inbox: (typeof answer)[] = [];
+    const asks: [string, boolean][] = [];
+    const h = await harness(await pbOf(body), {
+      decisions: async () => inbox.splice(0),
+      redeliver: async (ids) => void inbox.push(...ids.map(() => answer)),
+      command: async (r) => {
+        r.started();
+        asks.push([r.line, !r.unattended]);
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const make = async () => {
+      const r = await h.make();
+      r.summary.origin = { kind: "watcher", label: "watcher w" };
+      return r;
+    };
+    const first = await make();
+    void first.start();
+    await h.until(() => asks.length === 1 && first.summary.status === "sleeping");
+    inbox.push(answer);
+    first.answered();
+    await h.until(() => asks.length === 2 && first.summary.status === "sleeping");
+    // A restart in the middle of acting on it: the round starts over, with the answer.
+    const second = await make();
+    void second.start();
+    await h.until(() => second.summary.status === "sleeping");
+    await h.settle();
+    second.wake();
+    await h.until(() => asks.length === 3 && second.summary.status === "sleeping");
+    second.wake();
+    await h.until(() => asks.length === 5 && second.summary.status === "sleeping");
+    inbox.push({ ...answer, action: "dismiss" });
+    second.answered();
+    await h.until(() => asks.length === 6);
+    expect(asks).toEqual([["check", false], ["act accept", true], ["act accept", true], ["more", true], ["check", false], ["act dismiss", false]]);
+    first.stop();
+    second.stop();
+  });
+
+  it("keeps asking after a restart that replays the record", async () => {
+    const asks: boolean[] = [];
+    const h = await harness(await pbOf("await decisions(); await sleep('1h'); await run`act`;"), {
+      decisions: async () => [answer],
+      command: async (r) => {
+        r.started();
+        asks.push(!r.unattended);
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const first = await h.make();
+    first.summary.origin = { kind: "schedule", label: "schedule s" };
+    void first.start();
+    await h.until(() => first.summary.status === "sleeping");
+    h.advance(3_600_001);
+    const second = await h.make();
+    second.summary.origin = { kind: "schedule", label: "schedule s" };
+    await second.start();
+    expect(asks).toEqual([true]);
+    first.stop();
+  });
 });
