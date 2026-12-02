@@ -207,6 +207,7 @@ async function main() {
     if (stopping) process.exit(1);
     stopping = true;
     log.info("main", "shutting down: stopping session containers");
+    runs.detachAll(); // first: a command killed below isn't one that failed, and its run resumes on the next start
     await sessions.shutdown().catch(() => {});
     await providers.shutdown().catch(() => {});
     process.exit(0);

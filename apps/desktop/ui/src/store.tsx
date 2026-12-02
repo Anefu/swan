@@ -25,7 +25,7 @@ import type {
   SaveResult,
   ServerEvent,
   SessionSummary,
-  SkillSummary, RunSummary, Suggestion } from "@ph/shared";
+  SkillSummary, PlaybookSummary, RunSummary, Suggestion } from "@ph/shared";
 import { api, ApiError, configureApi, probeToken, readToken, uploadAttachment, type ApiHealth, type ConnectionAction } from "./api";
 import { errorMessage, isMissingEndpoint, loadPref, newerRun, savePref } from "./util";
 import { isEmptyConversation } from "./conversations";
@@ -211,6 +211,10 @@ export interface State {
   runStepRev: Record<string, number>;
   playbooksRev: Record<string, number>;
   suggestions: Suggestion[];
+  /** The list of goals fills the window instead of a conversation. A run's page shows over either. */
+  goalsOpen: boolean;
+  /** Playbooks that can start a goal; null until loaded. Once there is one, Swan opens on the goals. */
+  goalPlaybooks: PlaybookSummary[] | null;
   /** The playbook whose inputs form is open (palette, settings). */
   runDialog: { personaId: string; name: string } | null;
 }
@@ -298,6 +302,8 @@ function initState(): State {
     runStepRev: {},
     playbooksRev: {},
     suggestions: [],
+    goalsOpen: false,
+    goalPlaybooks: null,
     runDialog: null,
   };
 }
@@ -331,7 +337,7 @@ type Action =
   | { type: "sessions"; sessions: SessionSummary[] }
   | { type: "session.upsert"; session: SessionSummary }
   | { type: "session.remove"; id: string }
-  | { type: "conversation"; personaId: string; session: SessionSummary; items: ChatItem[]; rev?: string }
+  | { type: "conversation"; personaId: string; session: SessionSummary; items: ChatItem[]; rev?: string ; keepPage?: boolean }
   | { type: "conversation.show"; personaId: string; sessionId: string }
   | { type: "conversation.error"; personaId: string; error: string | null }
   | { type: "transcript.set"; sessionId: string; items: ChatItem[]; source: "ws" | "rest"; rev?: string }
@@ -367,6 +373,8 @@ type Action =
   | { type: "run.step"; id: string }
   | { type: "playbooks.rev"; personaId: string }
   | { type: "suggestions"; suggestions: Suggestion[] }
+  | { type: "goals.open"; open: boolean }
+  | { type: "goals.playbooks"; playbooks: PlaybookSummary[] }
   | { type: "run.dialog"; dialog: { personaId: string; name: string } | null }
   | { type: "toast.add"; toast: Toast }
   | { type: "toast.remove"; id: number };
@@ -517,8 +525,8 @@ function reducer(state: State, a: Action): State {
         seen: { ...state.seen, [a.session.id]: a.session.updatedAt },
         transcripts,
         conversationError,
-        // Opening a conversation leaves a run's page.
-        runPage: null,
+        // Opening a conversation leaves the goals and a run's page; loading one behind them doesn't.
+        ...(a.keepPage ? {} : { runPage: null, goalsOpen: false }),
       };
     }
     case "conversation.show": {
@@ -531,6 +539,7 @@ function reducer(state: State, a: Action): State {
         seen: { ...state.seen, [a.sessionId]: state.sessions[a.sessionId]!.updatedAt },
         conversationError,
         runPage: null,
+        goalsOpen: false,
       };
     }
     case "conversation.error": {
@@ -591,6 +600,11 @@ function reducer(state: State, a: Action): State {
       return { ...state, runs: { ...state.runs, ...Object.fromEntries(a.runs.map((r) => [r.id, newerRun(state.runs[r.id], r)])) } };
     case "run.upsert":
       return { ...state, runs: { ...state.runs, [a.run.id]: newerRun(state.runs[a.run.id], a.run) } };
+    case "goals.open":
+      return { ...state, goalsOpen: a.open, runPage: null };
+    case "goals.playbooks":
+      // The first time they load, the goals open, unless you are already somewhere.
+      return { ...state, goalPlaybooks: a.playbooks, goalsOpen: a.playbooks.length > 0 && (state.goalsOpen || state.goalPlaybooks === null) };
     case "run.page":
       return { ...state, runPage: a.id };
     case "run.step":
@@ -726,6 +740,13 @@ export interface Actions {
   openConversation(personaId: string, sessionId: string): Promise<void>;
   /** A run's page in place of the conversation (null goes back). */
   openRun(id: string | null): void;
+  openGoals(open: boolean): void;
+  /** Start a goal from what was typed; the list shows it. */
+  startGoal(p: PlaybookSummary, text: string): Promise<boolean>;
+  /** Answer what a run waits for; false when it wasn't taken. */
+  replyToRun(id: string, need: string, reply: { option?: string; comment?: string }): Promise<boolean>;
+  commentOnRun(id: string, text: string): Promise<boolean>;
+  setRunStages(id: string, stages: string[]): Promise<boolean>;
   /** The inputs form for running a playbook (null closes it). */
   openRunDialog(dialog: { personaId: string; name: string } | null): void;
   /** Start a run; its page opens. False when it was refused (the toast says why). */
@@ -813,7 +834,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const toastSeq = useRef(0);
   const loadFailed = useRef(false);
 
-  const { actions, loadAll } = useMemo<{ actions: Actions; loadAll: () => Promise<void> }>(() => {
+  const { actions, loadAll, refreshGoals } = useMemo<{ actions: Actions; loadAll: () => Promise<void>; refreshGoals: () => Promise<void> }>(() => {
     const toast: Actions["toast"] = (kind, text, title, action) => {
       toastSeq.current += 1;
       dispatch({ type: "toast.add", toast: { id: toastSeq.current, kind, text, title, ...(action ? { action } : {}) } });
@@ -891,7 +912,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const session = list[0] ?? (await api.createSession(personaId));
             res = await api.session(session.id);
           }
-          dispatch({ type: "conversation", personaId, session: res.session, items: res.items, rev: res.rev });
+          dispatch({ type: "conversation", personaId, session: res.session, items: res.items, rev: res.rev, keepPage: true });
         } catch (e) {
           if (e instanceof ApiError && e.unreachable) return;
           dispatch({ type: "conversation.error", personaId, error: errorMessage(e) });
@@ -902,6 +923,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       inflight.set(personaId, p);
       return p;
     };
+
+    /** Playbooks that can start a goal now. Servers before goals have none. */
+    const refreshGoals = () =>
+      api.playbooks().then(
+        (list) => dispatch({ type: "goals.playbooks", playbooks: list.filter((p) => p.goal && p.trust === "approved" && !p.errors.length) }),
+        () => {},
+      );
 
     const loadAll = async () => {
       void api
@@ -931,9 +959,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void refreshApprovals();
       // Servers before playbooks have no runs: nothing to show.
       void api.runs(true).then((runs) => dispatch({ type: "runs", runs }), () => {});
+      const goals = refreshGoals();
       void api.suggestions().then((list) => dispatch({ type: "suggestions", suggestions: list }), () => {});
       if (personas.status === "fulfilled") {
         dispatch({ type: "personas", personas: personas.value });
+        await goals; // they decide which screen opens
         dispatch({ type: "loaded" });
         loadFailed.current = false;
         const pid = stateRef.current.selectedPersonaId;
@@ -971,6 +1001,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       selectPersona: (id) => {
         dispatch({ type: "select.persona", id });
+        dispatch({ type: "goals.open", open: false });
         if (!conversationOf(id)) void loadConversation(id);
       },
       toggleDock: (mode) => {
@@ -1071,6 +1102,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           dispatch({ type: "run.page", id: run.id });
           return;
         }
+        dispatch({ type: "goals.open", open: false });
         // It may be waiting in another conversation; focus once that one is on screen.
         const focus = () => dispatch({ type: "focus.approval", sessionId: a.sessionId, toolUseId: a.toolUseId });
         if (a.personaId && s.conversations[a.personaId] !== a.sessionId) void openConversation(a.personaId, a.sessionId).then(focus);
@@ -1081,6 +1113,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (personaId !== s.selectedPersonaId) dispatch({ type: "select.persona", id: personaId });
         const sid = sessionId ?? s.conversations[personaId];
         if (!sid) return;
+        dispatch({ type: "goals.open", open: false });
         const focus = () => dispatch({ type: "focus.item", sessionId: sid, itemId });
         if (s.conversations[personaId] !== sid) void openConversation(personaId, sid).then(focus);
         else focus();
@@ -1094,6 +1127,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (r && r.personaId !== stateRef.current.selectedPersonaId) dispatch({ type: "select.persona", id: r.personaId });
         }
         dispatch({ type: "run.page", id });
+      },
+      openGoals: (open) => dispatch({ type: "goals.open", open }),
+      startGoal: async (p, text) => {
+        try {
+          dispatch({ type: "run.upsert", run: await api.runPlaybook(p.personaId, p.name, { [p.goal!.from]: text }) });
+          return true;
+        } catch (e) {
+          reportError(e, "Could not start the goal");
+          return false;
+        }
+      },
+      replyToRun: async (id, need, reply) => {
+        try {
+          dispatch({ type: "run.upsert", run: await api.replyToRun(id, need, reply) });
+          return true;
+        } catch (e) {
+          reportError(e, "Could not send the answer");
+          return false;
+        }
+      },
+      commentOnRun: async (id, text) => {
+        try {
+          dispatch({ type: "run.upsert", run: await api.commentOnRun(id, text) });
+          return true;
+        } catch (e) {
+          reportError(e, "Could not send the comment");
+          return false;
+        }
+      },
+      setRunStages: async (id, stages) => {
+        try {
+          dispatch({ type: "run.upsert", run: await api.setRunStages(id, stages) });
+          return true;
+        } catch (e) {
+          reportError(e, "Could not change the stages");
+          return false;
+        }
       },
       openRunDialog: (dialog) => dispatch({ type: "run.dialog", dialog }),
       startRun: async (personaId, name, inputs) => {
@@ -1396,7 +1466,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
     };
-    return { actions, loadAll };
+    return { actions, loadAll, refreshGoals };
   }, []);
 
   // Streaming deltas are applied once per animation frame; any other event flushes them first so a
@@ -1503,6 +1573,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         break;
       case "playbooks.updated":
         dispatch({ type: "playbooks.rev", personaId: ev.personaId });
+        void refreshGoals();
         break;
       case "suggestions.updated":
         dispatch({ type: "suggestions", suggestions: ev.suggestions });

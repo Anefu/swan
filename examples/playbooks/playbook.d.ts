@@ -33,9 +33,32 @@ interface Command<T = CommandResult> extends PromiseLike<T> {
 declare function run(strings: TemplateStringsArray, ...values: unknown[]): Command;
 
 /** One agent call in a fresh context: it sees only `sees` (and its tools) and must answer in `output`'s shape. */
-declare function agent<T = any>(o: { prompt: string; sees?: unknown; output: Record<string, unknown>; tools?: string[]; model?: string; limits?: { turns?: number; time?: Duration } }): Promise<T>; // eslint-disable-line @typescript-eslint/no-explicit-any
+declare function agent<T = any>(o: {
+  prompt: string;
+  sees?: unknown;
+  output: Record<string, unknown>;
+  tools?: string[];
+  model?: string;
+  limits?: { turns?: number; time?: Duration };
+  /** What must pass before its work counts, by name. Swan runs them in order once the agent answers; the first that fails goes back to the same agent, then all run again. A failing command, or false, is a failure. */
+  check?: Record<string, Command | (() => unknown)>;
+  /** How often the agent may try (5). */
+  tries?: number;
+  /** After the last try: "wait" for the user, whose comment starts a new round (the default), or "throw" CheckError. */
+  stuck?: "wait" | "throw";
+}): Promise<T>; // eslint-disable-line @typescript-eslint/no-explicit-any
 /** A decision with no command attached; a denial throws ApprovalError. */
 declare function approve(question: string, o?: { timeout?: Duration }): Promise<true>;
+/** Ask the user and wait: they pick an option, write a comment, or both. With a timeout, the question is withdrawn and this returns null. `detail` is markdown. */
+declare function ask(question: string, o?: { detail?: string; options?: string[]; timeout?: Duration }): Promise<{ option?: string; comment?: string } | null>;
+/** What the user said on the run's page since the last call; a new comment ends the sleep() the run is in. A playbook that never calls this leaves them to its next agent step. */
+declare function comments(): Promise<{ text: string; at: string }[]>;
+/** Goals (meta.goal): move to a stage your code runs; also sets the goal's title, and the link to its merge request. */
+declare function stage(name: string, o?: { title?: string; link?: string | { url: string; label?: string } }): Promise<null>;
+/** Goals: move to the next stage the agent set; null when none are left. */
+declare function nextStage(): Promise<string | null>;
+/** Show that the run waits on someone or something else ("Ines to approve"), until its next agent step or stage, or waiting(""). */
+declare function waiting(what: string): Promise<null>;
 declare function notify(text: string): Promise<void>;
 /** A card in the suggestion inbox; the answers come back through decisions(), and what each one does is up to your code. Returns its id. */
 declare function suggest(s: { title: string; detail?: string; kind?: string; key?: string; actions?: (string | { id: string; label: string })[] }): Promise<string>;
@@ -71,3 +94,7 @@ declare class ApprovalError extends PlaybookError {}
 declare class TimeoutError extends PlaybookError {}
 declare class LimitError extends PlaybookError {}
 declare class StopError extends PlaybookError {}
+declare class CheckError extends PlaybookError {
+  check: string;
+  output: string;
+}

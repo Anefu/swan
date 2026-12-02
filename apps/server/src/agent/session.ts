@@ -2805,7 +2805,7 @@ export class Session {
     overBudget: () => string | null;
     /** Go on in the context an earlier try left, with a message; a fresh one when it can't be used. */
     resume?: { context: StepContext | null; message: string };
-    /** Its context once it has answered, for another try. */
+    /** Its context before each turn and once it has answered: for another try, or to go on after a restart. */
     keep?: (c: StepContext) => Promise<void>;
     reachable?: (send: (text: string) => boolean) => void;
     /** In a goal: ask_user reaches the user, and it has the stages tool. */
@@ -2843,7 +2843,7 @@ export class Session {
     const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
     const messages: MessageParam[] = [];
     const fresh = () => {
-      messages.splice(0, messages.length, { role: "user", content: o.resume ? `${o.brief}\n\n# Where this stands\nAn agent already did this task; its work is in the working directory. Look at what is there first.\n\n${o.resume.message}` : o.brief });
+      messages.splice(0, messages.length, { role: "user", content: o.resume ? `${o.brief}\n\n# Where this stands\nAn agent already worked on this task; what it did is in the working directory. Look at what is there first.\n\n${o.resume.message}` : o.brief });
     };
     const kept = o.resume?.context;
     const resumed = !!kept && kept.provider === model.provider && kept.model === model.id && kept.messages.length > 0;
@@ -2864,6 +2864,7 @@ export class Session {
           runTurn: async (r) => {
             limit = o.overBudget();
             if (limit) throw new ProviderError(limit);
+            void o.keep?.({ provider: model.provider, model: model.id, messages });
             const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
             this.recordUsage(res, "subagent", r.model.provider, r.model.id);
             this.persistSoon();

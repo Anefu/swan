@@ -260,6 +260,26 @@ describe("resuming a run", () => {
     expect(run.summary.result).toBe("ticket");
   });
 
+  it("can be stopped while paused, and while a step runs, without hurting other runs", async () => {
+    const h = await harness(await pbOf("await run`deploy`;"), { command: async (r) => (r.started(), new Promise(() => {})) });
+    const run = await h.make();
+    const done = run.start();
+    await h.until(() => run.summary.statusDetail === "deploy");
+    run.pause();
+    run.stop();
+    await done;
+    expect(run.summary.status).toBe("stopped");
+    const failing = await harness(await pbOf("await run`x`;"), { command: async () => Promise.reject(new TemporaryError("offline")) });
+    const paused = await failing.make();
+    const ended = paused.start();
+    await failing.until(() => paused.summary.status === "paused");
+    paused.stop();
+    await ended;
+    expect(paused.summary.status).toBe("stopped");
+    // QuickJS is shared by every run: freeing one with calls still open must not abort it.
+    expect((await runCase(await pbOf("return 1;"), { name: "x" })).result).toBe(1);
+  });
+
   it("refuses to continue when replay takes another path", async () => {
     const a = await pbOf("await run`one`; await sleep('1h'); await run`two`;");
     const h = await harness(a);

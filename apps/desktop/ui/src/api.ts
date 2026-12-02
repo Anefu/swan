@@ -1,5 +1,6 @@
 import type {
   ChangesScope,
+  GoalWaits,
   Mention,
   MentionCandidate,
   RewindInfo,
@@ -207,6 +208,10 @@ export const api = {
   run: (id: string) => request<RunDetail>("GET", `/api/runs/${enc(id)}`),
   controlRun: (id: string, action: "pause" | "resume" | "stop" | "wake") => request<RunSummary>("POST", `/api/runs/${enc(id)}/${action}`),
   editRunState: (id: string, state: Record<string, unknown>) => request<RunDetail>("PUT", `/api/runs/${enc(id)}/state`, { state }),
+  replyToRun: (id: string, need: string, reply: { option?: string; comment?: string }) => request<RunSummary>("POST", `/api/runs/${enc(id)}/reply`, { need, ...reply }),
+  commentOnRun: (id: string, text: string) => request<RunSummary>("POST", `/api/runs/${enc(id)}/comment`, { text }),
+  setRunStages: (id: string, stages: string[]) => request<RunSummary>("PUT", `/api/runs/${enc(id)}/stages`, { stages }),
+  goalWaits: (days: number) => request<GoalWaits>("GET", `/api/goals/waits?days=${days}`),
   suggestions: () => request<Suggestion[]>("GET", "/api/suggestions"),
   answerSuggestion: (id: string, action: string, comment?: string) => request<Suggestion>("POST", `/api/suggestions/${enc(id)}`, { action, comment }),
   triggers: (personaId: string) => request<TriggersInfo>("GET", `/api/personas/${enc(personaId)}/triggers`),

@@ -19,7 +19,7 @@ export interface Fake {
   run?: string; // a glob over the command line
   agent?: string; // a glob over the prompt
   approve?: string; // a glob over the question
-  ask?: string; // a glob over what it asks (ask(), an agent's question, "… still fails after 5 tries"): answered with option and comment
+  ask?: string; // a glob over what it asks (ask(), an agent's question, "… still failing after 5 tries"): answered with option and comment
   option?: string;
   comment?: string;
   unanswered?: boolean; // ask() with a timeout: nobody answers

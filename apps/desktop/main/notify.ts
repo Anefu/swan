@@ -1,4 +1,4 @@
-import type { PendingApproval, PersonaSummary, SessionStatus, SessionSummary, Suggestion } from "@ph/shared";
+import { RUN_LIVE, type PendingApproval, type PersonaSummary, type RunSummary, type SessionStatus, type SessionSummary, type Suggestion } from "@ph/shared";
 
 /** When Swan shows OS notifications. */
 export type NotifyWhen = "off" | "background" | "always";
@@ -75,10 +75,11 @@ export class NotifyState {
   private seeded = false;
   approvals: PendingApproval[] = [];
   suggestions = 0; // open in the inbox
+  private needs = new Map<string, string>(); // run id -> what it waits for you with (approvals are counted on their own)
 
   /** What the Dock icon counts. */
   get waitingCount() {
-    return this.approvals.length + this.suggestions;
+    return this.approvals.length + this.suggestions + this.needs.size;
   }
 
   personasUpdated(list: Pick<PersonaSummary, "id" | "name">[]) {
@@ -90,7 +91,8 @@ export class NotifyState {
   }
 
   /** On (re)connect: everything waiting now is known, not new. */
-  reset(approvals: PendingApproval[] | null, suggestions = 0) {
+  reset(approvals: PendingApproval[] | null, suggestions = 0, runs: RunSummary[] = []) {
+    this.needs = new Map(runs.flatMap((r) => (asks(r) ? [[r.id, r.need!.id] as const] : [])));
     this.suggestions = suggestions;
     this.status.clear();
     this.approvals = approvals ?? [];
@@ -133,6 +135,18 @@ export class NotifyState {
     return (added ?? []).map((s) => ({ kind: "suggestion", title: `${this.personaName(s.personaId)} suggests`, body: s.title, sessionId: s.runId }));
   }
 
+  /** A run asks you something: ask(), its agent's question, or it is stuck. A pause says so itself (runNotified). */
+  runUpdated(r: RunSummary): Note[] {
+    const before = this.needs.get(r.id);
+    if (!asks(r)) {
+      this.needs.delete(r.id);
+      return [];
+    }
+    this.needs.set(r.id, r.need!.id);
+    if (before === r.need!.id || r.need!.kind === "paused") return [];
+    return [{ kind: "needs-you", title: r.goal?.title ?? `${this.personaName(r.personaId)} · ${r.playbook}`, body: r.need!.kind === "stuck" ? `Stuck: ${r.need!.what}` : r.need!.what, sessionId: r.id }];
+  }
+
   /** A run's notify(), or its end. */
   runNotified(ev: { runId: string; personaId: string; playbook: string; text: string; failed?: boolean }): Note[] {
     return [{ kind: ev.failed ? "failed" : "finished", title: `${this.personaName(ev.personaId)} · ${ev.playbook}`, body: ev.text, sessionId: ev.runId }];
@@ -143,6 +157,8 @@ export class NotifyState {
     this.titles.delete(id);
   }
 }
+
+const asks = (r: RunSummary) => !!r.need && r.need.kind !== "approval" && RUN_LIVE.includes(r.status);
 
 const key = (a: PendingApproval) => `${a.sessionId}\u0000${a.toolUseId}`;
 

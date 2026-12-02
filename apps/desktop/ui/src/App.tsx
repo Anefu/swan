@@ -6,6 +6,7 @@ import { Conversation } from "./components/Conversation";
 import { ConversationList } from "./components/ConversationList";
 import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock";
 import { FirstRun } from "./components/FirstRun";
+import { GoalPage, GoalsPage } from "./components/Goals";
 import { Header } from "./components/Header";
 import { Palette } from "./components/Palette";
 import { RunDialog, RunPage } from "./components/Runs";
@@ -111,7 +112,7 @@ export function App() {
           <ConnectionLine />
           <RuntimeLine />
           <RuleOrderLine />
-          {noPersonas ? <FirstRun /> : state.runPage ? <RunPage runId={state.runPage} /> : <Conversation />}
+          {noPersonas ? <FirstRun /> : state.runPage ? state.runs[state.runPage]?.goal ? <GoalPage runId={state.runPage} /> : <RunPage runId={state.runPage} /> : state.goalsOpen ? <GoalsPage /> : <Conversation />}
         </main>
         {dock && <Dock mode={dock} overlay={overlay} />}
       </div>

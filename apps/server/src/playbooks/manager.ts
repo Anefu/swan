@@ -125,6 +125,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     this.runs.delete(r.id);
     this.finished.set(r.id, r);
     void this.hosts.ended(r.sessionId, r.status !== "failed");
+    void this.lib.store.files(r.id).dropContexts();
     void this.suggestions.dropRun(r.id);
     if (r.origin.sessionId) this.hosts.setPlan(r.origin.sessionId, undefined);
     // Waiters hear of the end once it is on disk.

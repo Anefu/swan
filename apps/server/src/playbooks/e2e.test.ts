@@ -258,7 +258,8 @@ describe("playbooks end to end", () => {
 
     // Both tries in one context, with what the user said; the work is on a branch, beside the user's checkout.
     const dir = path.join(home, "playbooks", "runs", id);
-    const ctx = await fs.readFile(path.join(dir, (await fs.readdir(dir)).find((f) => f.startsWith("ctx_"))!), "utf8");
+    const contexts = async () => (await fs.readdir(dir)).filter((f) => f.startsWith("ctx_"));
+    const ctx = (await Promise.all((await contexts()).map((f) => fs.readFile(path.join(dir, f), "utf8")))).find((t) => t.includes("goal-build: do it")) ?? "";
     for (const s of ["goal-build: do it", "The user chose: right.", "keep it short", '\\"content\\" fails']) expect(ctx, s).toContain(s);
     const checkout = mr.goal!.checkout!.path;
     expect(await fs.realpath(checkout)).toBe(path.join(await fs.realpath(repo), ".swan", "goals", "proj-7"));
@@ -268,6 +269,7 @@ describe("playbooks end to end", () => {
     await api("POST", `/api/runs/${id}/comment`, { text: "merged" });
     const d = await finished(id);
     expect(d.run.result).toEqual({ answer: { option: "Approve plan" }, did: [["Word", "fixed"]], said: [] });
+    await until(async () => !(await contexts()).length, "the kept contexts to go");
     await until(async () => fs.access(checkout).then(() => false, () => true), "the checkout to go");
     expect(execFileSync("git", ["-C", repo, "show", "proj-7:out.txt"]).toString()).toBe("right\n");
     const w = await api<GoalWaits>("GET", "/api/goals/waits?days=7");

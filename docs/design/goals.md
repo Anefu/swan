@@ -1,6 +1,7 @@
 # Design: goals
 
-Status: proposed, 2 Dec 2026. Nothing here is built.
+Status: built, 2 Dec 2026, except "What goals replace" (a later release). Where it differs from the text
+below, see "Decisions while building".
 Screens: the "Goals" page of https://claude.ai/artifact/2MTnT3WzcfDybtAfbncp6A.
 
 Swan's home becomes a list of goals, usually tickets, each on its way to a merge request. You start a
@@ -97,13 +98,13 @@ await stage("Review"); // …then stage("MR")
 | `nextStage()` | Moves to the agent's next stage and returns its name, or null when none are left. |
 | `ask(question, { detail?, options?, timeout? })` | Waits for an answer and returns `{ option?, comment? }`. With a timeout, the question is withdrawn and it returns null. `approve()` stays for a plain yes or no. |
 | `comments()` | Your comments since the last call. A new one ends the `sleep()` the run is in. |
-| `agent({ check, tries })` | When the agent says it is done, Swan runs the checks in order and stops at the first failure. The output goes back to **the same agent, with its context**, and all checks run again. After `tries` it throws `CheckError`. |
-| `waiting("others", why)` | Puts the run under "Waiting on others" until its next step. |
+| `agent({ check, tries })` | When the agent says it is done, Swan runs the checks in order and stops at the first failure. The output goes back to **the same agent, with its context**, and all checks run again. After `tries` (5) the run is stuck and waits for you, or throws `CheckError` with `stuck: "throw"`. |
+| `waiting(what)` | Puts the run under "Waiting on others" until its next agent step or stage. |
 
 In a goal, an agent may also ask you a question itself (`ask_user`, refused in playbook steps today).
 
-A goal that runs out of tries doesn't fail: if the playbook doesn't catch `CheckError`, the run pauses as
-"Stuck" and waits for you. Your comment goes to the same agent, with a fresh set of tries.
+A goal that runs out of tries doesn't fail: it shows as "Stuck" and waits for you. Your comment goes to the
+same agent, with a fresh set of tries.
 
 **The checks are the playbook's, not the agent's.** The agent can change its stages, but not which commands
 run. It can still edit test files in the repo, since most tickets need new tests. A playbook that wants to
@@ -152,9 +153,27 @@ repo run one at a time (`meta.concurrency`).
 5. Waiting time.
 6. Remove suggestions and the tracker.
 
-## To decide
+## Decided (2 Dec 2026)
 
-1. **Opening screen.** Proposed: Goals, once a goal playbook exists.
-2. **Every persona in one list.** Proposed: yes, with the persona's name shown only when there are several.
-3. **Who sets up the checkout.** Proposed: Swan, from `meta.goal.repo`, so cleaning up doesn't depend on
-   each playbook.
+1. **Opening screen**: Goals, once a goal playbook exists.
+2. **Every persona in one list**, with the persona's name shown only when there are several.
+3. **The checkout** is Swan's, from `meta.goal.repo`.
+
+## Decisions while building
+
+1. **Stuck waits by default.** A playbook can't be asked whether it will catch an error, so `agent()` takes
+   `stuck: "wait"` (the default) or `"throw"` for `CheckError`.
+2. **`waiting(what)`** has one argument. It holds through polling, until the next agent step or stage.
+3. **Comments without `comments()`** go to the run's next agent step, so a simple playbook needs no code for them.
+4. **After a restart** a goal's agent goes on in its saved context, told to look at what is there first, and a
+   check that was running runs again. Any other command asks first, as in other runs. An `ask()` answered
+   since the last checkpoint isn't asked again.
+5. **Checkouts** are in `<repo>/.swan/goals/<branch>`, kept out of `git status` by `.git/info/exclude`. In the
+   Podman sandbox their paths are the sandbox's, so use the branch, not the folder, from the Mac.
+6. **Other playbooks' questions** are in "Waiting for you" too: one place for everything that needs an answer.
+7. **The last group** says "finished this week": Swan doesn't know that a goal's MR was merged. Failed goals have a
+   group of their own for a week, until they are started again.
+8. **The waiting panel** has no "Always allow…": the approval card already offers it, with the persona's rules.
+9. **Limits** for goals default to 30 days and 2,000 agent turns.
+10. **Found on the way, for every playbook**: stopping a paused run froze the server; stopping one during a step
+    could abort the engine all runs share; quitting Swan made running commands look failed.

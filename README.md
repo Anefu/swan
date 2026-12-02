@@ -252,6 +252,68 @@ for (;;) {
 
 The language, the runtime and the decisions behind them: [docs/design/playbooks.md](docs/design/playbooks.md).
 
+### Goals
+
+A goal goes from a ticket (or a sentence) to a merge request without you in the message box. It is a
+playbook with `meta.goal`; write one that fits how you work, and Swan opens on the **Goals** screen:
+what waits for you (longest first), what is being worked on, and what waits on others.
+
+```ts
+export const meta = {
+  name: "ticket-to-mr",
+  inputs: { ticket: "string" },
+  goal: { from: "ticket", stages: ["Plan", "...", "MR"], repo: "api" },
+};
+
+const t = await run`jira issue view ${inputs.ticket} --raw`.json();
+await stage("Plan", { title: t.fields.summary });
+const notes = [];
+let plan, answer;
+do {
+  plan = await agent({ prompt: "Plan this ticket and set the stages the work needs.", sees: { t, plan, notes }, output: { text: "string" } });
+  answer = await ask("Approve the plan", { detail: plan.text, options: ["Approve plan", "Send back"] });
+  if (answer.comment) notes.push(answer.comment);
+} while (answer.option !== "Approve plan");
+
+let s;
+while ((s = await nextStage())) {
+  await agent({
+    prompt: `Do this stage of the plan, and commit it: ${s}`,
+    sees: { t, plan, notes },
+    output: { summary: "string" },
+    check: { "Unit tests": () => run`./gradlew test`, "e2e": () => run`./gradlew e2eTest` },
+  });
+}
+
+await stage("MR");
+const mr = await agent({ prompt: "Push the branch and open a merge request for the ticket.", sees: { t, plan }, output: { url: "string" } });
+await stage("MR", { link: mr.url });
+for (;;) {
+  const m = await run`glab mr view ${mr.url} --output json`.json();
+  if (m.state !== "opened") return m.state;
+  const said = await comments();
+  if (said.length) await agent({ prompt: "Do what the user asks on this merge request.", sees: { mr, said }, output: { summary: "string" } });
+  await waiting("a review");
+  await sleep("1h"); // a comment wakes it sooner
+}
+```
+
+- **Checks** are your commands, run by Swan, not the agent's word. The first that fails goes back to the
+  same agent with what it printed, then all of them run again. After `tries` (5) the goal is stuck and
+  waits; what you say starts a new round. The agent can't change which checks run.
+- **Stages** belong to the goal. You name the ones your code runs, and `"..."` is where the agent's go; it
+  can add, rename, reorder or drop those that haven't started, and so can you. Without `stages`, all are
+  the agent's.
+- **Comments** on a goal's page reach the agent at work before its next step. A goal's agent may also ask
+  you something itself.
+- **`repo`** (a folder, from the persona's working directory) gives each goal a git worktree and branch of
+  its own, in `<repo>/.swan/goals`, so goals don't touch each other's files or yours. It starts from the
+  remote's default branch (or `base`), is named after the ticket (or `branch`), and goes when the goal ends unless it
+  has uncommitted changes; the branch stays. Swan never merges.
+- **Restarts**: questions keep waiting, an agent goes on where it was, and a check runs again. Any other
+  command that was running waits for you to say Resume.
+- `ask()` replaces `suggest()`; that, its inbox and the tracker still work, and will be removed once goals have settled in.
+
 ## Models
 
 Models are set up in Swan settings → Model providers, or under `providers` in
@@ -345,7 +407,7 @@ Everything is in `~/.swan`:
 | `secrets.yaml`, `secrets.env` | Keys and credential values (readable only by you) |
 | `personas/<id>.yaml` | Personas (also editable in Settings) |
 | `personas/<id>/playbooks/` | A persona's playbooks |
-| `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash, the suggestion inbox |
+| `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash, the suggestion inbox, how long runs waited for you |
 | `skills/` | Skills |
 | `sessions/` | Conversations |
 | `memory/` | Each persona's memory |

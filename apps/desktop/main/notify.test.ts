@@ -1,4 +1,4 @@
-import type { PendingApproval, SessionSummary } from "@ph/shared";
+import type { PendingApproval, RunSummary, SessionSummary } from "@ph/shared";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_NOTIFY, NotifyState, badgeText, canAllowFromNotification, parseNotifySettings, shouldNotify } from "./notify.js";
 
@@ -115,5 +115,20 @@ describe("playbook notifications", () => {
     st.sessionUpdated(session("running", { runId: "run_1" }));
     expect(st.sessionUpdated(session("idle", { runId: "run_1" }))).toEqual([]);
   });
-});
 
+  it("announces a run's question once, counts it until it is answered, and leaves approvals to their cards", () => {
+    const st = new NotifyState();
+    const run = (need?: Partial<NonNullable<RunSummary["need"]>>) => ({ id: "run_1", personaId: "ops", playbook: "ticket-to-mr", status: "waiting", goal: { title: "Show refunds", stages: [], slot: 0 }, ...(need ? { need: { id: "n1", kind: "ask", what: "Approve the plan", since: "", ...need } } : {}) }) as unknown as RunSummary;
+    st.reset([], 0, []);
+    expect(st.runUpdated(run({}))).toMatchObject([{ kind: "needs-you", title: "Show refunds", body: "Approve the plan", sessionId: "run_1" }]);
+    expect(st.runUpdated(run({}))).toEqual([]);
+    expect(st.waitingCount).toBe(1);
+    expect(st.runUpdated(run({ id: "t1", kind: "approval", what: "helm diff" }))).toEqual([]);
+    expect(st.waitingCount).toBe(0);
+    expect(st.runUpdated(run({ id: "n2", kind: "stuck", what: "e2e still failing after 5 tries" }))[0]!.body).toBe("Stuck: e2e still failing after 5 tries");
+    st.runUpdated(run());
+    expect(st.waitingCount).toBe(0);
+    st.reset([], 0, [run({})]); // reconnected: known, not new
+    expect([st.waitingCount, st.runUpdated(run({}))]).toEqual([1, []]);
+  });
+});

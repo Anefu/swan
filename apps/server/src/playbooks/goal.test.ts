@@ -78,10 +78,10 @@ describe("agent() checks", () => {
     const o = await runCase(await pbOf(CHECKED.replace("tries: 3", "tries: 1")), {
       name: "x",
       inputs: { ticket: "x" },
-      fakes: [{ agent: "build", output: { ok: true } }, { agent: "build", fn: (r) => ((told = (r as { followUp: string }).followUp), { ok: true }) }, { run: "unit", code: 2, stderr: "no such module" }, { run: "unit" }, { run: "e2e" }, { ask: "unit still fails after 1 try", comment: "install it first" }],
+      fakes: [{ agent: "build", output: { ok: true } }, { agent: "build", fn: (r) => ((told = (r as { followUp: string }).followUp), { ok: true }) }, { run: "unit", code: 2, stderr: "no such module" }, { run: "unit" }, { run: "e2e" }, { ask: "unit still failing after 1 try", comment: "install it first" }],
     });
     expect(o.status, o.detail).toBe("done");
-    expect(o.calls).toEqual(["agent build", "run unit", "ask unit still fails after 1 try", "fix unit", "run unit", "run e2e"]);
+    expect(o.calls).toEqual(["agent build", "run unit", "ask unit still failing after 1 try", "fix unit", "run unit", "run e2e"]);
     expect(told).toContain("no such module");
     expect(told).toContain("install it first");
   });
@@ -214,6 +214,48 @@ describe("asking the user", () => {
   });
 });
 
+describe("a restart", () => {
+  it("lets a goal's agent go on and a check run again, without asking", async () => {
+    const asked: AgentRequest[] = [];
+    let hang = true;
+    const ran: string[] = [];
+    const h = await harness("const r = await agent({ prompt: 'build', output: { ok: 'boolean' }, check: { e2e: () => run`e2e` } }); return r;", {
+      agent: async (r) => (asked.push(r), asked.length === 1 ? new Promise(() => {}) : { value: { ok: true }, turns: 1 }),
+      command: async (r) => (r.started(), ran.push(r.line), hang ? new Promise(() => {}) : { code: 0, stdout: "", stderr: "" }),
+    });
+    const one = await h.make();
+    void one.start();
+    await h.until(() => asked.length === 1, "the agent");
+    one.detach();
+    const two = await h.make();
+    void two.start();
+    await h.until(() => ran.length === 1, "the check");
+    expect(asked[1]!.keep).toBe(asked[0]!.keep);
+    expect(asked[1]!.followUp).toMatch(/Swan stopped while you were working/);
+    two.detach();
+    hang = false;
+    const three = await h.make();
+    await three.start();
+    expect(three.summary.status, three.summary.statusDetail).toBe("done");
+    expect(three.summary.result).toEqual({ ok: true });
+    expect(ran).toEqual(["e2e", "e2e"]);
+  });
+
+  it("still asks before repeating any other command", async () => {
+    const h = await harness("await run`git push`;", { command: async (r) => (r.started(), new Promise(() => {})) });
+    const one = await h.make();
+    void one.start();
+    await h.until(() => one.working, "the command");
+    await new Promise((r) => setTimeout(r, 30));
+    one.detach();
+    const two = await h.make();
+    void two.start();
+    await h.until(() => two.summary.status === "paused", "it to pause");
+    expect(two.summary.need).toMatchObject({ kind: "paused" });
+    two.stop();
+  });
+});
+
 describe("comments", () => {
   it("reach the agent at work; when it ended first, the next step reads them", async () => {
     const asked: AgentRequest[] = [];
@@ -275,5 +317,29 @@ return did;`;
 
   it("is refused in a playbook that isn't one", async () => {
     expect((await runCase(await pbOf("await stage('x');", `{ name: "t" }`), { name: "x" })).detail).toMatch(/for goals/);
+  });
+
+  it("works as the README shows it", async () => {
+    const readme = await fs.readFile(path.resolve(import.meta.dirname, "../../../../README.md"), "utf8");
+    const src = /```ts\n(export const meta = \{\n  name: "ticket-to-mr"[\s\S]*?)```/.exec(readme)![1]!;
+    const o = await runCase(await parsePlaybook(src), {
+      name: "x",
+      inputs: { ticket: "PROJ-1" },
+      fakes: [
+        { run: "jira *", json: { fields: { summary: "Show refunds" } } },
+        { agent: "Plan this*", output: { text: "v1" }, stages: ["API", "Dashboard"] },
+        { ask: "Approve the plan", option: "Send back", comment: "keep the field" },
+        { agent: "Plan this*", output: { text: "v2" } },
+        { ask: "Approve the plan", option: "Approve plan" },
+        { agent: "Do this stage*", output: { summary: "ok" }, repeat: true },
+        { run: "./gradlew e2eTest", code: 1 },
+        { run: "./gradlew *", repeat: true },
+        { agent: "Push the branch*", output: { url: "https://gitlab.example.com/a/b/-/merge_requests/9" } },
+        { run: "glab mr view *", json: { state: "opened" } },
+        { run: "glab mr view *", json: { state: "merged" } },
+      ],
+      expect: { status: "done", result: "merged", stages: ["Plan: done", "API: done", "Dashboard: done", "MR: done"], calls: ["ask Approve the plan", "agent Plan*", "agent Do this stage of the plan, and commit it: API", "fix e2e", "agent Do*Dashboard"] },
+    });
+    expect(o.failures).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { BrowserWindow, Notification, app } from "electron";
-import type { PendingApproval, PersonaSummary, ServerEvent, Suggestion } from "@ph/shared";
+import type { PendingApproval, PersonaSummary, RunSummary, ServerEvent, Suggestion } from "@ph/shared";
 import { type Note, type NotifySettings, NotifyState, badgeText, canAllowFromNotification, parseNotifySettings, shouldNotify } from "./notify.js";
 
 type Api = { origin: string; token: string };
@@ -82,10 +82,10 @@ export class Notifier {
     this.state.reset(null);
     ws.addEventListener("open", () => {
       this.attempt = 0;
-      void Promise.all([this.get<PendingApproval[]>("/api/approvals"), this.get<PersonaSummary[]>("/api/personas"), this.get<Suggestion[]>("/api/suggestions")]).then(([approvals, personas, suggestions]) => {
+      void Promise.all([this.get<PendingApproval[]>("/api/approvals"), this.get<PersonaSummary[]>("/api/personas"), this.get<Suggestion[]>("/api/suggestions"), this.get<RunSummary[]>("/api/runs")]).then(([approvals, personas, suggestions, runs]) => {
         if (this.ws !== ws) return;
         if (personas) this.state.personasUpdated(personas);
-        this.state.reset(approvals, suggestions?.length);
+        this.state.reset(approvals, suggestions?.length, runs ?? []);
         this.badge();
       });
     });
@@ -128,6 +128,9 @@ export class Notifier {
         return this.state.sessionDeleted(ev.sessionId);
       case "suggestions.updated":
         this.show(this.state.suggestionsUpdated(ev.suggestions, ev.added));
+        return this.badge();
+      case "run.updated":
+        this.show(this.state.runUpdated(ev.run));
         return this.badge();
       case "run.notified":
         return this.show(this.state.runNotified(ev));

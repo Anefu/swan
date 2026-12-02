@@ -18,6 +18,7 @@ export interface RecordEntry {
   phase?: "executing"; // a command or agent step that started its work (not just waiting for approval)
   result?: unknown;
   error?: { name: string; message: string; extra?: Record<string, unknown> };
+  ref?: string; // agent: the name its context is kept under
   wakeAt?: string; // sleep: when it ends, fixed when it starts
 }
 
@@ -190,6 +191,13 @@ export class RunFiles {
     } catch {
       return null;
     }
+  }
+
+  /** The run ended: nothing goes on in its agents' contexts. */
+  dropContexts() {
+    return this.w(this.stateQ, async () => {
+      for (const f of await fs.readdir(this.dir)) if (f.startsWith("ctx_")) await fs.rm(path.join(this.dir, f), { force: true });
+    });
   }
 
   saveSpend(s: { byDay: Record<string, number>; unpriced: boolean }) {

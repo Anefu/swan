@@ -124,6 +124,7 @@ export function Palette() {
       if (personaId !== actions.getState().selectedPersonaId) actions.selectPersona(personaId);
       void actions.openConversation(personaId, sessionId);
     };
+    if (state.goalPlaybooks?.length) out.push({ id: "a:goals", group: "Actions", label: "Goals", keywords: "home tickets start goal", icon: "action", run: () => actions.openGoals(true) });
     if (pid) out.push({ id: "a:new", group: "Actions", label: "New conversation", hint: `${MOD} N`, icon: "plus", run: () => void actions.newConversation(pid) });
     if (sid) out.push({ id: "a:changes", group: "Actions", label: "Show changes", keywords: "diff keep undo review", icon: "diff", run: () => actions.openDock("changes") });
     if (sid && lastMessage) out.push({ id: "a:rewind", group: "Actions", label: "Rewind…", hint: "Esc Esc", keywords: "undo restore checkpoint", icon: "rewind", run: () => actions.askRewind(sid, lastMessage.id) });

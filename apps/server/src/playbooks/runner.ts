@@ -506,7 +506,6 @@ export class PlaybookRun {
     const late = new AbortController();
     this.needs.push({ ...n, id });
     this.showNeed({ status: "waiting", statusDetail: oneLine(n.what, 120), waitingOn: undefined });
-    if (!this.env.reply) void this.notifySafe(n.kind === "stuck" ? `Stuck: ${n.what}` : n.what);
     try {
       const r = await new Promise<Reply | null>((resolve) => {
         this.replies.set(id, resolve);
@@ -706,7 +705,7 @@ export class PlaybookRun {
 
   /** While paused (by the user or a temporary error), calls wait here. */
   private async gateOpen() {
-    while (this.resumeGate) await this.resumeGate.promise;
+    while (this.resumeGate && !this.stopping) await this.resumeGate.promise;
     if (this.stopping) throw new HostError("StopError", "The run was stopped.");
   }
 
@@ -733,7 +732,9 @@ export class PlaybookRun {
 
   /** An entry that was in flight when Swan stopped. */
   private async resumeEntry(entry: RecordEntry, args: unknown): Promise<unknown> {
-    if ((entry.kind === "run" && entry.phase === "executing") || entry.kind === "agent") {
+    // A goal's agent goes on in its kept context and is told to look first; a check is made to run again.
+    const goesOn = entry.kind === "agent" ? !!entry.ref : !!this.summary.checks?.list.some((c) => c.status === "running");
+    if (!goesOn && ((entry.kind === "run" && entry.phase === "executing") || entry.kind === "agent")) {
       // It may have done its work: don't repeat it without the user.
       this.resumeGate ??= gate();
       this.needs.push({ id: "paused", kind: "paused", what: "Swan stopped during a step", since: nowIso() });
@@ -759,7 +760,7 @@ export class PlaybookRun {
           return await this.doAsk(entry, args as AskArgs);
         case "stuck": {
           const a = args as { check: string; output: string; tries: number };
-          const what = `${a.check} still fails after ${a.tries} ${a.tries === 1 ? "try" : "tries"}`;
+          const what = `${a.check} still failing after ${a.tries} ${a.tries === 1 ? "try" : "tries"}`;
           const step = this.addStep("ask", `Stuck: ${what}`, a.output, "waiting");
           const r = (await this.waitReply({ kind: "stuck", what, detail: a.output, since: entry.at })) ?? {};
           this.endStep(step, "done", undefined, { label: oneLine(`Stuck: ${what} → ${r.comment ? `“${r.comment}”` : "try again"}`, 300) });
@@ -905,6 +906,7 @@ export class PlaybookRun {
       const r = await this.retrying(step, () =>
         this.env.command({
           started: () => {
+            this.set({ statusDetail: oneLine(line, 120) });
             entry.phase = "executing";
             void this.files.appendRecord(entry);
           },
@@ -944,10 +946,12 @@ export class PlaybookRun {
     }
     const schema = zodRecord(output);
     const prompt = String(a.prompt);
-    const ref = a.keep ? (a.ref ?? randomId("ctx_", 5)) : undefined;
-    const followUp = a.failed ? followUpText(a.failed, a.said) : undefined;
+    const restarted = !!entry.ref;
+    const ref = a.ref ?? entry.ref ?? (a.keep || this.summary.goal ? randomId("ctx_", 5) : undefined);
+    if (ref) entry.ref = ref;
+    const followUp = [a.failed ? followUpText(a.failed, a.said) : "", restarted ? RESTARTED : ""].filter(Boolean).join("\n\n") || undefined;
     const step = this.addStep("agent", a.failed ? `Fix ${a.failed.name} (try ${this.summary.checks?.try ?? 2} of ${this.summary.checks?.tries ?? 5})` : prompt.split("\n")[0]!);
-    if (this.summary.waitingOn) this.set({ waitingOn: undefined });
+    this.set({ waitingOn: undefined });
     const notes = this.reads("comments") ? [] : this.comments.map((c) => c.text);
     if (notes.length) {
       this.comments = this.comments.map((c) => ({ ...c, steered: true }));
@@ -965,8 +969,9 @@ export class PlaybookRun {
       } catch (e) {
         throw new HostError("PlaybookError", errMsg(e));
       }
-      const r = await this.retrying(step, () =>
-        this.env.agent({
+      const r = await this.retrying(step, () => {
+        this.set({ statusDetail: oneLine(step.label, 120) });
+        return this.env.agent({
           prompt,
           sees: a.sees ?? {},
           output,
@@ -994,8 +999,8 @@ export class PlaybookRun {
                 },
               }
             : {}),
-        }),
-      );
+        });
+      });
       if (this.comments.some((c) => c.steered)) {
         const late = new Set(r.unread);
         this.comments = this.comments.filter((c) => !c.steered || late.has(c.text)).map(({ steered: _s, ...c }) => c);
@@ -1007,7 +1012,7 @@ export class PlaybookRun {
       const why = dl.why();
       if (why) throw new HostError(why === "stopped" ? "StopError" : "LimitError", why);
       this.endStep(step, "done", JSON.stringify(r.value), { itemId: r.itemId });
-      return this.settle(entry, ref ? { value: r.value, ref } : r.value);
+      return this.settle(entry, a.keep ? { value: r.value, ref } : r.value);
     } catch (e) {
       if (e instanceof HostError && step.status === "running") this.endStep(step, "error", e.message);
       throw e;
@@ -1186,6 +1191,7 @@ interface AskArgs {
 }
 
 const MAX_COMMENT = 4000;
+const RESTARTED = "Swan stopped while you were working on this, and has started again. A command that was running may or may not have finished: check what is there, then go on.";
 
 function followUpText(failed: { name: string; output: string }, said?: string): string {
   return [

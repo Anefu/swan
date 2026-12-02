@@ -229,6 +229,7 @@ export class Engine {
   private killed: Error | null = null;
   private cpuHit = false; // stays interrupted: a catch in the body can't carry on
   private disposed = false;
+  private pending = new Set<{ dispose(): void }>(); // calls not answered yet: freed with the engine, or QuickJS aborts for every run
   private fail!: (e: Error) => void;
   private failed = new Promise<never>((_, rej) => (this.fail = rej));
 
@@ -266,11 +267,13 @@ export class Engine {
       const kind = vm.getString(kindH);
       const args = JSON.parse(vm.getString(argsH)) as unknown;
       const d = vm.newPromise();
+      this.pending.add(d);
       const settle = (json: string) => {
         if (this.disposed) return;
         const s = vm.newString(json);
         d.resolve(s);
         s.dispose();
+        this.pending.delete(d);
         d.dispose();
         this.pump();
       };
@@ -379,6 +382,8 @@ export class Engine {
     if (this.disposed) return;
     this.killed ??= new Error("disposed");
     this.disposed = true;
+    for (const d of this.pending) d.dispose();
+    this.pending.clear();
     try {
       this.vm.dispose();
       this.rt.dispose();

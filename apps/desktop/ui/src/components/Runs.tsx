@@ -9,6 +9,7 @@ const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 
 import { Card, CardHead, focusPaneHead, PaneHead } from "./Cards";
 import { renderItems } from "./Conversation";
 import { AgentNames, PersonaName } from "./Items";
+import { NeedCard } from "./Goals";
 import { IconChevronLeft } from "./icons";
 import { useLoad } from "./MemoryUsagePane";
 import { Empty, Fold, Spinner } from "./ui";
@@ -457,6 +458,21 @@ function StateEditor({ detail, onSaved }: { detail: RunDetail; onSaved: (d: RunD
   );
 }
 
+/** A run's state and its steps as a timeline: on its page, and under "Every step" of a goal. */
+export function RunSteps({ detail, items, persona, now, onSaved }: { detail: RunDetail; items: ChatItem[]; persona: ReturnType<typeof useSelectedPersona>; now: number; onSaved: (d: RunDetail) => void }) {
+  const its = detail.iterations;
+  return (
+    <>
+      {detail.state !== null && Object.keys(detail.state).length > 0 && <StateEditor detail={detail} onSaved={onSaved} />}
+      <ol className="run-iters" aria-label={its.length > 1 ? "Check-ins" : "Steps"}>
+        {[...its].reverse().map((it, i) => (
+          <IterationRow key={`${it.n}-${it.startedAt}`} it={it} items={items} sessionId={detail.run.sessionId} persona={persona} defaultOpen={i === 0 || its.length === 1} now={now} />
+        ))}
+      </ol>
+    </>
+  );
+}
+
 /** A run's page: its steps as a timeline (one row per iteration for long runs), its state, and its controls. */
 export function RunPage({ runId }: { runId: string }) {
   const { state, actions } = useStore();
@@ -495,7 +511,7 @@ export function RunPage({ runId }: { runId: string }) {
       </div>
     );
   }
-  const iterations = data?.iterations ?? [];
+  const need = live(r) ? r.need : undefined;
   const spend = r.usdWeek === null ? "spend unknown (no price for this model)" : `${fmtUsd(r.usdWeek)}${r.limits.usdPerWeek ? ` of ${fmtUsd(r.limits.usdPerWeek)}` : ""} this week`;
   const started = new Date(r.startedAt).toLocaleDateString([], { day: "numeric", month: "short" });
   return (
@@ -560,7 +576,7 @@ export function RunPage({ runId }: { runId: string }) {
           </PersonaName.Provider>
         </div>
       )}
-      {data && data.state !== null && <StateEditor detail={data} onSaved={setData} />}
+      {need && (need.kind === "ask" || need.kind === "question" || need.kind === "stuck") && <NeedCard key={need.id} r={r} need={need} />}
       {r.kind === "turn" ? (
         <div className="items">
           <PersonaName.Provider value={persona?.name ?? ""}>
@@ -570,11 +586,7 @@ export function RunPage({ runId }: { runId: string }) {
       ) : (
         <PersonaName.Provider value={persona?.name ?? ""}>
           <AgentNames.Provider value={agentNames}>
-            <ol className="run-iters" aria-label={iterations.length > 1 ? "Check-ins" : "Steps"}>
-              {[...iterations].reverse().map((it, i) => (
-                <IterationRow key={`${it.n}-${it.startedAt}`} it={it} items={items} sessionId={r.sessionId} persona={persona} defaultOpen={i === 0 || iterations.length === 1} now={now} />
-              ))}
-            </ol>
+            {data && <RunSteps detail={data} items={items} persona={persona} now={now} onSaved={setData} />}
           </AgentNames.Provider>
         </PersonaName.Provider>
       )}

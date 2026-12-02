@@ -4553,3 +4553,472 @@ html[data-highlight="off"] .md .tok {
 .outside-change .row {
   margin-top: 8px;
 }
+
+/* ---------- Goals: the list, and a goal's page (docs/design/goals.md) ---------- */
+.goals-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+.goals-btn:hover,
+.goals-btn.is-on {
+  color: var(--ink);
+}
+.goals-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--attention);
+  color: var(--accent-ink);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+/* Rows fit the space left beside the conversation list and the rail. */
+.goals-scroll {
+  container: goals / inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.goals {
+  width: 100%;
+  max-width: 916px;
+  margin: 0 auto;
+  padding: 16px 28px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  font-size: 14px;
+}
+.goal-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+}
+.goal-start:focus-within {
+  outline: 2px solid var(--focus);
+}
+.goal-start input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  outline: none;
+}
+.goal-start input::placeholder {
+  color: var(--ink-2);
+}
+.goal-pick {
+  max-width: 260px;
+  padding: 4px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.goal-sec {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.goals h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.goal-list,
+.goal-checks ul,
+.goal-history ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.goal-row {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 11px 0;
+}
+.goal-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.goal-name {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.goal-open {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.goal-open:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+}
+.goal-key {
+  flex: none;
+  font-size: 12px;
+}
+.goal-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+.goal-acts {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+.goal-track {
+  flex: none;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.goal-track-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  line-height: 1.2;
+  color: var(--ink-2);
+}
+.goal-segs {
+  display: flex;
+  gap: 3px;
+}
+.goal-seg {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.goal-seg.is-done {
+  background: var(--ink-2);
+}
+.goal-seg.is-current {
+  background: var(--accent);
+}
+.goal-track.is-ask .is-current {
+  background: var(--attention);
+}
+.goal-time {
+  flex: none;
+  width: 44px;
+  font-size: 13px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.goal-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 24px;
+}
+.goal-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.goal-foot-btn:hover {
+  color: var(--ink);
+}
+.goal-chev.is-open {
+  transform: rotate(90deg);
+}
+.goal-waited {
+  position: relative;
+}
+.goal-waits {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  width: min(460px, calc(100vw - 56px));
+  padding: 10px 16px;
+  background: var(--raised);
+  border-radius: var(--r-lg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.4);
+}
+.goal-waits table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+.goal-waits th {
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.goal-waits th,
+.goal-waits td {
+  padding: 6px 0 6px 14px;
+  text-align: right;
+  white-space: nowrap;
+}
+.goal-waits th:first-child,
+.goal-waits td:first-child {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 0;
+  text-align: left;
+}
+
+.goal-page {
+  max-width: 816px;
+  flex: 1 0 auto;
+  gap: 20px;
+}
+.goal-page header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.goal-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.goal-head h1 {
+  margin: 0;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.goal-head .btn {
+  flex: none;
+  align-self: center;
+}
+.goal-stages-edit {
+  margin-left: 8px;
+}
+.goal-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  font-size: 13.5px;
+}
+.goal-stages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--ink-2);
+}
+.goal-stages li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.goal-stages li + li:not(.goal-stages-edit)::before {
+  content: "";
+  width: 20px;
+  height: 1px;
+  margin-right: 4px;
+  background: var(--line);
+}
+.goal-stages .is-current {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.goal-stages .is-current.is-ask {
+  color: var(--attention);
+}
+.goal-stage-form {
+  order: 3;
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.goal-need,
+.goal-checks,
+.goal-link {
+  padding: 16px 20px;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+}
+.goal-need {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.goal-need h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.goal-need form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.goal-need .row {
+  flex-wrap: wrap;
+}
+.goal-detail {
+  max-height: 52vh;
+  overflow-y: auto;
+}
+.goal-say {
+  field-sizing: content;
+  min-height: 56px;
+  max-height: 200px;
+  resize: none;
+}
+.goal-paused {
+  margin: 0;
+}
+.goal-link {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.goal-link .btn {
+  text-decoration: none;
+}
+.goal-now {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.goal-checks {
+  padding-top: 12px;
+  padding-bottom: 10px;
+}
+.goal-check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+}
+.goal-check-glyph {
+  flex: none;
+  width: 16px;
+  display: grid;
+  place-items: center;
+}
+.goal-check-glyph.is-passed {
+  color: var(--ok);
+}
+.goal-check-glyph.is-failed {
+  color: var(--error);
+  font-weight: 600;
+}
+.goal-check-glyph.is-todo::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+}
+.goal-check-name {
+  flex: none;
+  width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goal-output {
+  max-height: 220px;
+  margin: 2px 0 8px;
+  padding: 10px 12px;
+  overflow: auto;
+  background: var(--sunken);
+  border-radius: var(--r);
+  color: var(--ink-2);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.goal-checks .goal-output {
+  margin-left: 28px;
+}
+.goal-history ol {
+  margin-top: 4px;
+}
+.goal-history li {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 5px 0;
+}
+.goal-history time {
+  flex: none;
+  width: 76px;
+}
+.goal-history .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.goal-comment-bar {
+  position: sticky;
+  bottom: 0;
+  max-width: 816px;
+  padding-top: 8px;
+  padding-bottom: 20px;
+  background: var(--canvas);
+}
+@container goals (max-width: 680px) {
+  .goal-name {
+    flex-wrap: wrap;
+  }
+  .goal-row {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+  .goal-main {
+    flex-basis: 100%;
+  }
+}
