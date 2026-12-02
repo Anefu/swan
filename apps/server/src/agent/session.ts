@@ -148,6 +148,7 @@ const AWAY_REASON = "\u0000away";
 /** Share of contextLimitTokens past which the next request would likely be refused, so the context rolls over now. */
 const HARD_ROLLOVER = 0.95;
 const DREAM_EVENT_CHARS = 80_000; // events one /dream reads; later ones wait for the next run
+const RUN_START = "it_start"; // id prefix of what the user typed to start a run
 const DREAM_RECHECK = 8; // saved memories one /dream rereads against their sources
 export const IDLE_DREAM_MS = 10 * 60_000; // a conversation the user wrote in dreams once it has been quiet this long
 const DEFAULT_MAX_TOKENS = 64_000;
@@ -889,36 +890,40 @@ export class Session {
 
   /** Build a fresh epoch: current persona model, current tools, memory brief, frozen until the next one. */
   private async openEpoch() {
-    const { personas, skills } = this.deps;
-    const persona = personas.get(this.personaId)!;
-    const cfg = persona.config!;
     const m = this.currentModel();
     const n = (this.epoch?.n ?? 0) + 1;
-    const brief = cfg.memory.autoBrief ? await this.deps.memory.brief(this.personaId, cfg.memory.briefTokens * 4) : "";
-    const tools = [...this.liveTools.values()];
     this.epochs.push({
       n,
       model: { provider: m.provider, id: m.id },
       frozen: {
-        system: systemPrompt({
-          name: cfg.name,
-          instructions: cfg.instructions,
-          folders: persona.folders,
-          workdir: this.workdir,
-          allow: cfg.network.allow,
-          credHosts: this.creds.namedRefs().flatMap((ref) => this.deps.connections.usable(ref)?.hosts ?? []),
-          credentialLines: this.creds.promptLines(),
-          skills: cfg.skills.flatMap((s) => (skills.get(s) ? [{ name: s, description: skills.get(s)!.description }] : [])),
-          brief,
-          epoch: n,
-        }),
-        tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+        system: await this.renderSystem(n),
+        tools: [...this.liveTools.values()].map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
       },
       messages: [],
       startedAt: nowIso(),
     });
     this.summary = { ...this.summary, epoch: n, model: { provider: m.provider, id: m.id } };
     this.touch();
+  }
+
+  /** The system prompt as of now: the persona, what it may reach, and its memory brief. */
+  private async renderSystem(epoch: number): Promise<SystemPrompt> {
+    const { personas, skills } = this.deps;
+    const persona = personas.get(this.personaId)!;
+    const cfg = persona.config!;
+    const brief = cfg.memory.autoBrief ? await this.deps.memory.brief(this.personaId, cfg.memory.briefTokens * 4) : "";
+    return systemPrompt({
+      name: cfg.name,
+      instructions: cfg.instructions,
+      folders: persona.folders,
+      workdir: this.workdir,
+      allow: cfg.network.allow,
+      credHosts: this.creds.namedRefs().flatMap((ref) => this.deps.connections.usable(ref)?.hosts ?? []),
+      credentialLines: this.creds.promptLines(),
+      skills: cfg.skills.flatMap((s) => (skills.get(s) ? [{ name: s, description: skills.get(s)!.description }] : [])),
+      brief,
+      epoch,
+    });
   }
 
   /** Why the next request needs a new epoch, or null. */
@@ -986,13 +991,7 @@ export class Session {
    * only the last request misses a turn whose tool output alone fills the context.
    */
   private projectedTokens(e: Epoch, incoming = 0): number {
-    const fixed = systemText(e.frozen.system).length + JSON.stringify(e.frozen.tools).length;
-    if (e.contextTokens === undefined) return Math.ceil((fixed + messageChars(e.messages) + incoming) / 3.5);
-    // Epochs saved before measuredAt was kept: assume nothing measured, but never less than the last request.
-    if (e.measuredAt === undefined) return Math.max(e.contextTokens, Math.ceil((fixed + messageChars(e.messages) + incoming) / 3.5));
-    const before = messageChars(e.messages.slice(0, e.measuredAt));
-    const perToken = Math.min(5, Math.max(2.5, (fixed + before) / Math.max(1, e.contextTokens)));
-    return e.contextTokens + Math.ceil((messageChars(e.messages.slice(e.measuredAt)) + incoming) / perToken);
+    return projectedTokens({ fixed: systemText(e.frozen.system).length + JSON.stringify(e.frozen.tools).length, messages: e.messages, contextTokens: e.contextTokens, measuredAt: e.measuredAt }, incoming);
   }
 
   /** One model call outside the conversation (checkpoint, /dream), not cached: nothing reads it back. Usage is recorded under its purpose. */
@@ -1047,28 +1046,14 @@ export class Session {
     };
   }
 
-  /**
-   * Context rollover: checkpoint the epoch, then open a new one whose first user message carries
-   * the checkpoint and a recent tail. Original events are never rewritten. A failed checkpoint keeps
-   * the old epoch committed and continues with a mechanical tail instead of losing history.
-   */
-  private async rollover(reason: string) {
-    const old = this.epoch!;
-    const r = this.receipt("rollover", "New context", `Condensing earlier context (${reason})…`);
-    // Alongside the checkpoint, so what it saves is in the new context's memory brief.
-    const dreamt = this.autoDream() ? this.dream("rollover") : Promise.resolve();
-    const own = new Set(this.items.map((it) => it.id));
-    const prev = await this.deps.memory.latestCheckpoint(this.personaId, this.id, (id) => own.has(id));
-    const since = old.startedAt;
-    const epochItems = this.items.filter((it) => it.ts >= since);
-    const transcript = truncateMiddle(epochItems.map(itemLine).filter(Boolean).join("\n\n"), 150_000);
+  /** Ask the model to write down where a piece of work stands, so it can go on in a new context. Null when it can't, or the strategy keeps none. */
+  private async writeCheckpoint(prev: Checkpoint | null, transcript: string, epoch: number): Promise<Checkpoint | null> {
     const strategy = this.deps.settings.rolloverStrategy;
     const ask =
       strategy === "minimal"
         ? `Write a SMALL continuity checkpoint as JSON with exactly these keys: "objective" (the active goal), "constraints" (explicit user constraints, verbatim), "openQuestions" (unfinished work, one line each), "completed" (artifact references only: file paths, commits, URLs), "nextAction" (one concrete next step), "sources" (event ids to retrieve for details). Do not summarise rationale, attempts or tool output: the agent will retrieve those from history. Arrays of strings except objective and nextAction.`
         : `Write the checkpoint for ALL unfinished work as JSON with exactly these keys: "objective" (the user's goal and acceptance criteria), "constraints" (explicit user constraints, verbatim where possible), "decisions" (with rationale), "completed" (work done, with file paths/artifacts), "failures" (what failed and test evidence), "openQuestions", "nextAction" (one concrete next step), "sources" (event ids that support the above). Arrays of strings except objective and nextAction.`;
-    let cp: Checkpoint | null = null;
-    for (let attempt = 0; attempt < 2 && !cp && strategy !== "retrieval"; attempt++) {
+    for (let attempt = 0; attempt < 2 && strategy !== "retrieval"; attempt++) {
       try {
         const { text } = await this.auxCall(
           "You write checkpoints that let an agent continue a long task in a fresh context. Output only one JSON object, no prose.",
@@ -1077,9 +1062,9 @@ export class Session {
         );
         const j = parseJson(text);
         if (j && typeof j.objective === "string" && typeof j.nextAction === "string") {
-          cp = {
+          return {
             sessionId: this.id,
-            epoch: old.n,
+            epoch,
             createdAt: nowIso(),
             objective: j.objective,
             constraints: strs(j.constraints),
@@ -1096,24 +1081,31 @@ export class Session {
         log.warn("session", `checkpoint attempt failed: ${errMsg(e)}`);
       }
     }
+    return null;
+  }
+
+  /**
+   * Context rollover: checkpoint the epoch, then open a new one whose first user message carries
+   * the checkpoint and a recent tail. Original events are never rewritten. A failed checkpoint keeps
+   * the old epoch committed and continues with a mechanical tail instead of losing history.
+   */
+  private async rollover(reason: string) {
+    const old = this.epoch!;
+    const r = this.receipt("rollover", "New context", `Condensing earlier context (${reason})…`);
+    // Alongside the checkpoint, so what it saves is in the new context's memory brief.
+    const dreamt = this.autoDream() ? this.dream("rollover") : Promise.resolve();
+    const own = new Set(this.items.map((it) => it.id));
+    const prev = await this.deps.memory.latestCheckpoint(this.personaId, this.id, (id) => own.has(id));
+    const since = old.startedAt;
+    const epochItems = this.items.filter((it) => it.ts >= since);
+    const transcript = truncateMiddle(epochItems.map(itemLine).filter(Boolean).join("\n\n"), 150_000);
+    const strategy = this.deps.settings.rolloverStrategy;
+    const cp = await this.writeCheckpoint(prev, transcript, old.n);
     if (cp) await this.deps.memory.addCheckpoint(this.personaId, cp);
     else if (strategy !== "retrieval") this.notice("warn", "Could not write a structured checkpoint; the new context carries the recent conversation instead. Earlier turns stay searchable with history_search.");
 
     const parts = [`[Carried over from earlier in this conversation — context ${old.n + 1} starts here (${reason}).]`];
-    if (cp) {
-      const list = (h: string, xs: string[]) => (xs.length ? `${h}:\n${xs.map((x) => `- ${x}`).join("\n")}` : "");
-      parts.push(
-        "## Checkpoint",
-        `Objective: ${cp.objective}`,
-        list("Constraints", cp.constraints),
-        list("Decisions", cp.decisions),
-        list("Completed", cp.completed),
-        list("Failures", cp.failures),
-        list("Open questions", cp.openQuestions),
-        `Next action: ${cp.nextAction}`,
-        cp.sources.length ? `Sources: ${cp.sources.join(", ")}` : "",
-      );
-    }
+    if (cp) parts.push(...checkpointParts(cp));
     if (strategy === "retrieval") {
       const lastUser = [...this.items].reverse().find((it) => it.kind === "user");
       parts.push(
@@ -1830,10 +1822,15 @@ export class Session {
     this.idleDream = t;
   }
 
+  /** The user said something since the last consolidation (what they typed to start a run doesn't count on its own). */
+  private undreamed() {
+    return this.items.slice(this.dreamedFrom()).some((it) => it.kind === "user" && !it.trigger && !it.id.startsWith(RUN_START));
+  }
+
   /** Scheduled runs and messages from other conversations dream only at a rollover, or on /dream. */
   private async dreamIfQuiet() {
     if (this.deleted || this.loopRunning || this.dreaming || this.approvals.size || !this.autoDream()) return;
-    if (!this.items.slice(this.dreamedFrom()).some((it) => it.kind === "user" && !it.trigger)) return;
+    if (!this.undreamed()) return;
     await this.dream("quiet");
   }
 
@@ -1884,7 +1881,10 @@ export class Session {
       let used = 0;
       let upTo = from;
       for (; upTo < this.items.length; upTo++) {
-        const line = dreamLine(this.items[upTo]);
+        const it = this.items[upTo];
+        // A run's steps are many, and what is worth keeping is what the user said about them.
+        if (this.summary.runId && it.kind !== "user" && it.kind !== "assistant_text") continue;
+        const line = dreamLine(it);
         if (!line) continue;
         if (lines.length && used + line.length > DREAM_EVENT_CHARS) break;
         const l = truncateMiddle(line, DREAM_EVENT_CHARS);
@@ -2803,8 +2803,11 @@ export class Session {
     unattended: boolean;
     signal: AbortSignal;
     overBudget: () => string | null;
-    /** Go on in the context an earlier try left, with a message; a fresh one when it can't be used. */
-    resume?: { context: StepContext | null; message: string };
+    /**
+     * Go on in the context an earlier step or try left, with a message; a fresh one when it can't be used.
+     * `next`: the message is a new task for a named agent, which `brief` says in full.
+     */
+    resume?: { context: StepContext | null; message: string; next?: boolean };
     /** Its context before each turn and once it has answered: for another try, or to go on after a restart. */
     keep?: (c: StepContext) => Promise<void>;
     reachable?: (send: (text: string) => boolean) => void;
@@ -2842,43 +2845,108 @@ export class Session {
     const maxTokens = this.deps.personas.get(this.personaId)?.config?.model?.maxTokens ?? DEFAULT_MAX_TOKENS;
     const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
     const messages: MessageParam[] = [];
-    const fresh = () => {
-      messages.splice(0, messages.length, { role: "user", content: o.resume ? `${o.brief}\n\n# Where this stands\nAn agent already worked on this task; what it did is in the working directory. Look at what is there first.\n\n${o.resume.message}` : o.brief });
+    // A fresh context gets the memory brief as it is now; a kept one keeps its prompt (and its cache).
+    let system: SystemPrompt = e.frozen.system;
+    const fresh = async (stands?: string) => {
+      const now = await this.renderSystem(e.n);
+      if (systemText(now) !== systemText(e.frozen.system)) e.frozen.system = now;
+      system = e.frozen.system;
+      const earlier = !o.resume ? "" : `An agent already worked on this; what it did is in the working directory. Look at what is there first.${o.resume.next ? "" : `\n\n${o.resume.message}`}`;
+      messages.splice(0, messages.length, { role: "user", content: [o.brief, ...(earlier || stands ? ["# Where this stands", earlier, stands ?? ""] : [])].filter(Boolean).join("\n\n") });
     };
     const kept = o.resume?.context;
     const resumed = !!kept && kept.provider === model.provider && kept.model === model.id && kept.messages.length > 0;
     if (resumed) {
+      system = kept.system ?? e.frozen.system;
       messages.push(...structuredClone(kept.messages));
       const last = messages.at(-1)!;
       if (last.role === "user") last.content = [...(typeof last.content === "string" ? [{ type: "text" as const, text: last.content }] : last.content), { type: "text", text: o.resume!.message }];
       else messages.push({ role: "user", content: o.resume!.message });
-    } else fresh();
+    } else if (o.resume && !kept) {
+      // Nothing was kept: a named agent's first task, or a try cut off before its first turn.
+      const { next, message } = o.resume;
+      o = { ...o, resume: undefined };
+      await fresh(next ? undefined : message);
+    } else await fresh();
+    await this.learnBudget();
+    const sameModel = model.provider === e.model.provider && model.id === e.model.id;
+    let cap = sameModel ? this.contextLimit() : this.deps.settings.contextLimitTokens;
+    let full: string | null = null; // why the context must be condensed before the next turn
+    let lost = false; // the provider dropped part of it
+    let contextTokens: number | undefined;
+    let measuredAt: number | undefined;
+    const endsAt = o.timeMs ? Date.now() + o.timeMs : 0;
     const unread: string[] = [];
     let limit: string | null = null;
     let turns = 0;
     const id = randomId("ag_", 3);
+    /** Work until it answers, ends or fails; a context that fills up is condensed and the work goes on. */
     const attempt = async (): Promise<Outcome> => {
+      for (;;) {
+        full = null;
+        const out = await work();
+        if (!full || out.kind !== "error" || o.hasResult() || limit || o.signal.aborted || turns >= o.maxTurns) return out;
+        const receipt = this.receipt("rollover", "New context", `${o.label}: condensing its context (${full})…`);
+        const text = messages.map(messageLine).filter(Boolean).join("\n\n");
+        const cp = await this.writeCheckpoint(null, truncateMiddle(text, 150_000), e.n);
+        const tail = truncateMiddle(messages.slice(-8).map(messageLine).filter(Boolean).join("\n\n"), Math.min(16_000, Math.round(cap * 0.2)));
+        const said = unread.splice(0);
+        await fresh(
+          [
+            "You have worked on this for a while; this is a new context that carries on from there.",
+            ...(cp ? checkpointParts(cp) : []),
+            `## Most recent events\n${tail}`,
+            ...(said.length ? [`## The user said, and you haven't read yet\n${said.join("\n")}`] : []),
+            "Earlier details are in history: use history_search / history_read rather than guessing. Go on from the next action.",
+          ].join("\n\n"),
+        );
+        contextTokens = measuredAt = undefined;
+        lost = false;
+        receipt.done(cp ? `${o.label}: went on from a summary (${full})` : `${o.label}: went on from its most recent events (${full})`, cp ? "done" : "error");
+        if (o.signal.aborted) return { kind: "stopped" };
+      }
+    };
+    const work = async (): Promise<Outcome> => {
       const sub = new SubAgent(
         { id, name: "playbook", model, auto: false, context: "brief", background: false, maxTurns: Math.max(1, o.maxTurns - turns), brief: o.label },
         {
           runTurn: async (r) => {
             limit = o.overBudget();
             if (limit) throw new ProviderError(limit);
-            void o.keep?.({ provider: model.provider, model: model.id, messages });
-            const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
+            const replies = messages.filter((m) => m.role === "assistant").length;
+            const fixed = systemText(system).length + JSON.stringify(r.tools.map((d) => [d.name, d.description, d.inputSchema])).length;
+            const used = projectedTokens({ fixed, messages, contextTokens, measuredAt });
+            // As in a conversation: a young context must do some work before it is condensed again.
+            if (lost) full = "the provider dropped part of it";
+            else if (replies && used > cap * (replies < 2 ? HARD_ROLLOVER : this.deps.settings.rolloverAt)) full = `it reached ${Math.round((used / cap) * 100)}% of ${Math.round(cap / 1000)}k tokens`;
+            if (full) throw new ProviderError("the context is full");
+            void o.keep?.({ provider: model.provider, model: model.id, system, messages });
+            const res = await this.deps.providers
+              .runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop)
+              .catch((err: unknown) => {
+                if (isContextOverflow(err) && replies) {
+                  cap = Math.min(cap, overflowLimit(err) ?? cap);
+                  full = "the provider said the request was too long";
+                }
+                throw err;
+              });
             this.recordUsage(res, "subagent", r.model.provider, r.model.id);
+            const u = res.usage;
+            const reported = this.providerType(r.model.provider) === "anthropic" ? u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens : u.inputTokens;
+            if (reported > 0) {
+              contextTokens = reported;
+              measuredAt = messages.length;
+            }
+            lost = !!res.contextLost;
             this.persistSoon();
             return res;
           },
-          runTools: async (uses, signal, tools) => {
-            const out = await this.runTools(uses, signal, it.id, tools, origin);
-            if (o.hasResult()) setTimeout(() => sub.stop(), 0); // answered: no need for another turn
-            return out;
-          },
+          runTools: (uses, signal, tools) => this.runTools(uses, signal, it.id, tools, origin),
+          answered: () => o.hasResult(),
           release: (key) => this.deps.providers.releaseSession(key),
           outputLimit: this.deps.settings.toolOutputLimit,
         },
-        e.frozen.system,
+        system,
         defs,
         messages,
         `${this.id}:step:${id}`,
@@ -2890,7 +2958,7 @@ export class Session {
       };
       const onAbort = () => sub.stop();
       o.signal.addEventListener("abort", onAbort, { once: true });
-      const timer = o.timeMs ? setTimeout(() => ((limit = `the step's time limit (${Math.round(o.timeMs! / 60_000)}m) is reached`), sub.stop()), o.timeMs) : undefined;
+      const timer = endsAt ? setTimeout(() => ((limit = `the step's time limit (${Math.round(o.timeMs! / 60_000)}m) is reached`), sub.stop()), Math.max(0, endsAt - Date.now())) : undefined;
       sub.steeredBy = "the user";
       o.reachable?.((text) => sub.message(text) === "queued");
       sub.start();
@@ -2908,8 +2976,8 @@ export class Session {
     };
     let out = await attempt();
     if (resumed && out.kind === "error" && !o.hasResult() && !limit && !o.signal.aborted && !TEMPORARY_MODEL.test(out.text)) {
-      // The kept context can't go on (too long, or refused): a fresh one is told where things stand.
-      fresh();
+      // The kept context can't go on (refused): a fresh one is told where things stand.
+      await fresh();
       out = await attempt();
     }
     if (!o.hasResult() && !limit && !o.signal.aborted && (out.kind === "report" || out.kind === "error") && turns < o.maxTurns) {
@@ -2918,10 +2986,9 @@ export class Session {
       out = await attempt();
     }
     if (o.hasResult()) {
-      // Stopped once it answered: that is the step done.
       if (it.agent) it.agent = { ...it.agent, state: "done" };
       finish("done", out.kind === "report" ? out.text : "Answered");
-      await o.keep?.({ provider: model.provider, model: model.id, messages });
+      await o.keep?.({ provider: model.provider, model: model.id, system, messages });
       return { ok: true, turns, itemId: it.id, unread };
     }
     if (limit) {
@@ -2935,6 +3002,29 @@ export class Session {
     const text = out.kind === "error" ? out.text : "The agent ended twice without a valid answer.";
     finish("error", text);
     return { ok: false, error: text, temporary: out.kind === "error" && TEMPORARY_MODEL.test(text), turns, itemId: it.id };
+  }
+
+  /**
+   * What the user said to a run, in their own words, with what it answers kept apart: only their words
+   * may be saved to memory as theirs. A while after the last of it, the run consolidates memory as a
+   * conversation that went quiet does, and again when it ends.
+   */
+  stepSaid(o: { asked?: string; detail?: string; chose?: string; text?: string; start?: boolean }) {
+    if (o.asked) this.addItem({ kind: "assistant_text", id: randomId("it_", 6), ts: nowIso(), text: [`Asked the user: ${o.asked}`, o.detail ? truncateMiddle(o.detail, 4000) : "", o.chose ? `They chose: ${o.chose}` : ""].filter(Boolean).join("\n") });
+    if (!o.text?.trim()) return;
+    this.addItem({ kind: "user", id: randomId(o.start ? RUN_START : "it_", 6), ts: nowIso(), text: o.text.trim() });
+    if (!o.start) this.scheduleIdleDream();
+  }
+
+  /** Swan started again: a run the user spoke to may not have consolidated that yet. */
+  stepRemember() {
+    if (this.undreamed()) this.scheduleIdleDream();
+  }
+
+  /** The run ended: consolidate what the user said to it, if that isn't done yet. */
+  async stepEndDream() {
+    this.cancelIdleDream();
+    if (!this.deleted && !this.dreaming && this.autoDream() && this.undreamed()) await this.dream("quiet");
   }
 
   /** A playbook's notify(), or a line from its run, on the run's page or in the conversation it reports to. */
@@ -2957,12 +3047,57 @@ export class Session {
   }
 }
 
+/** A message of an agent's context as text, for the summary that replaces it. */
+function messageLine(m: MessageParam): string {
+  const who = m.role === "assistant" ? "Agent" : "To the agent";
+  if (typeof m.content === "string") return `${who}: ${truncateMiddle(m.content, 12_000)}`;
+  return (m.content ?? [])
+    .flatMap((b) => {
+      if (b.type === "text") return [`${who}: ${truncateMiddle(b.text, 12_000)}`];
+      if (b.type === "tool_use") return [`Tool ${b.name}: ${truncateMiddle(JSON.stringify(b.input), 800)}`];
+      if (b.type !== "tool_result") return [];
+      const out = typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
+      return [`Result${b.is_error ? " (error)" : ""}: ${truncateMiddle(out, 1200)}`];
+    })
+    .join("\n");
+}
+
+function checkpointParts(cp: Checkpoint): string[] {
+  const list = (h: string, xs: string[]) => (xs.length ? `${h}:\n${xs.map((x) => `- ${x}`).join("\n")}` : "");
+  return [
+    "## Checkpoint",
+    `Objective: ${cp.objective}`,
+    list("Constraints", cp.constraints),
+    list("Decisions", cp.decisions),
+    list("Completed", cp.completed),
+    list("Failures", cp.failures),
+    list("Open questions", cp.openQuestions),
+    `Next action: ${cp.nextAction}`,
+    cp.sources.length ? `Sources: ${cp.sources.join(", ")}` : "",
+  ].filter(Boolean);
+}
+
+/**
+ * Tokens the next request would carry: what the provider measured for the last one, plus an estimate
+ * of everything appended since.
+ */
+function projectedTokens(c: { fixed: number; messages: MessageParam[]; contextTokens?: number; measuredAt?: number }, incoming = 0): number {
+  const all = Math.ceil((c.fixed + messageChars(c.messages) + incoming) / 3.5);
+  if (c.contextTokens === undefined) return all;
+  // Epochs saved before measuredAt was kept: assume nothing measured, but never less than the last request.
+  if (c.measuredAt === undefined) return Math.max(c.contextTokens, all);
+  const before = messageChars(c.messages.slice(0, c.measuredAt));
+  const perToken = Math.min(5, Math.max(2.5, (c.fixed + before) / Math.max(1, c.contextTokens)));
+  return c.contextTokens + Math.ceil((messageChars(c.messages.slice(c.measuredAt)) + incoming) / perToken);
+}
+
 const TEMPORARY_MODEL = /\b(overloaded|rate.?limit|429|5\d\d|timed? ?out|ECONNRESET|network|fetch failed)\b/i;
 
 /** An agent step's context, kept so a later try goes on in it (with the same model only: reasoning doesn't move). */
 export interface StepContext {
   provider: string;
   model: string;
+  system?: SystemPrompt; // as it was when the context began
   messages: MessageParam[];
 }
 

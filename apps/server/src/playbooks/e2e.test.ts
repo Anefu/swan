@@ -73,16 +73,17 @@ const a = await ask("Approve the plan", { detail: plan.text, options: ["Approve 
 let s;
 const did = [];
 while ((s = await nextStage())) {
-  const r = await agent({ prompt: "goal-build: do it", sees: { s }, output: { summary: "string" }, check: { content: () => run\`grep -x right out.txt\` }, tries: 3 });
+  const r = await agent({ prompt: "goal-build: do it", sees: { s }, output: { summary: "string" }, as: "builder", check: { content: () => run\`grep -x right out.txt\` }, tries: 3 });
   did.push([s, r.summary]);
 }
+const again = await agent({ as: "builder", prompt: "pb-step-check: look it over", output: { healthy: "boolean", summary: "string" } });
 await run\`git add -A\`;
 await run\`git -c user.name=a -c user.email=a@b.c commit -qm done\`;
 await stage("MR", { link: "https://gitlab.example.com/a/b/-/merge_requests/7" });
 const said = await comments();
 await waiting("Ines to approve");
 while (!(await comments()).length) await sleep("4h");
-return { answer: a, did, said };
+return { answer: a, did, said, again: again.summary };
 `;
 const ASKS = `export const meta = { name: "e2e-asks" };
 await run\`rm -rf /tmp/swan-e2e-nothing\`;
@@ -110,7 +111,7 @@ beforeAll(async () => {
   git("commit", "-qm", "first");
   await fs.writeFile(
     path.join(home, "personas", "goals.yaml"),
-    `name: Goals\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: false }\nfolders:\n  - { path: ${JSON.stringify(repo)}, mode: rw }\npermissions:\n  default: ask\n  allow: [write_file, "bash(grep *)", "bash(git *)"]\n`,
+    `name: Goals\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: true }\nfolders:\n  - { path: ${JSON.stringify(repo)}, mode: rw }\npermissions:\n  default: ask\n  allow: [write_file, "bash(grep *)", "bash(git *)", "bash(echo *)"]\n`,
   );
   const env = { ...process.env, PH_HOME: home, FAKE_MODEL_PORT: String(modelPort) };
   procs.push(spawn(tsx, ["scripts/fake-model.ts"], { cwd: server, env, stdio: "ignore" }));
@@ -260,7 +261,7 @@ describe("playbooks end to end", () => {
     const dir = path.join(home, "playbooks", "runs", id);
     const contexts = async () => (await fs.readdir(dir)).filter((f) => f.startsWith("ctx_"));
     const ctx = (await Promise.all((await contexts()).map((f) => fs.readFile(path.join(dir, f), "utf8")))).find((t) => t.includes("goal-build: do it")) ?? "";
-    for (const s of ["goal-build: do it", "The user chose: right.", "keep it short", '\\"content\\" fails']) expect(ctx, s).toContain(s);
+    for (const s of ["goal-build: do it", "The user chose: right.", "keep it short", '\\"content\\" fails', "pb-step-check: look it over"]) expect(ctx, s).toContain(s);
     const checkout = mr.goal!.checkout!.path;
     expect(await fs.realpath(checkout)).toBe(path.join(await fs.realpath(repo), ".swan", "goals", "proj-7"));
     await expect(fs.access(path.join(repo, "out.txt"))).rejects.toThrow();
@@ -268,10 +269,12 @@ describe("playbooks end to end", () => {
 
     await api("POST", `/api/runs/${id}/comment`, { text: "merged" });
     const d = await finished(id);
-    expect(d.run.result).toEqual({ answer: { option: "Approve plan" }, did: [["Word", "fixed"]], said: [] });
+    expect(d.run.result).toEqual({ answer: { option: "Approve plan" }, did: [["Word", "fixed"]], said: [], again: "all good" });
     await until(async () => !(await contexts()).length, "the kept contexts to go");
     await until(async () => fs.access(checkout).then(() => false, () => true), "the checkout to go");
     expect(execFileSync("git", ["-C", repo, "show", "proj-7:out.txt"]).toString()).toBe("right\n");
+    // What the user said is consolidated into the persona's memory once the goal is over.
+    await until(async () => (await api<unknown[]>("GET", "/api/personas/goals/memory")).length > 0, "the memory");
     const w = await api<GoalWaits>("GET", "/api/goals/waits?days=7");
     expect(w.rows.map((r) => [r.what, r.times])).toEqual(expect.arrayContaining([["Approve the plan", 1], ["Questions", 1]]));
   }, 60_000);

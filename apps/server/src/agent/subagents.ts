@@ -17,6 +17,8 @@ export interface SubAgentHost {
   runTurn(req: { model: { provider: string; id: string; effort?: Effort }; system: SystemPrompt; tools: ToolDef[]; messages: MessageParam[]; signal: AbortSignal; sessionId: string }): Promise<TurnResult>;
   /** Run tool calls through the parent's permission rules, nested under the agent's call. */
   runTools(toolUses: ToolUse[], signal: AbortSignal, tools: Map<string, ToolDef>): Promise<ContentBlockParam[]>;
+  /** It has handed in its answer with a tool: its work is done, without another model call. */
+  answered?(): boolean;
   release(sessionId: string): void;
   outputLimit: number;
 }
@@ -184,6 +186,10 @@ export class SubAgent {
           return this.finish({ kind: "report", text: this.report || "(the sub-agent finished without a report)" }, "done");
         }
         const results = await this.host.runTools(result.toolUses, signal, tools);
+        if (this.host.answered?.()) {
+          this.messages.push({ role: "user", content: results });
+          return this.finish({ kind: "report", text: this.report || "Answered" }, "done");
+        }
         if (this.steering.length) results.push(...this.takeSteering());
         this.messages.push({ role: "user", content: results });
       }

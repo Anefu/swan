@@ -54,6 +54,8 @@ export interface AgentRequest {
   keep?: string;
   /** Another try: go on in the context kept as `keep`, with this message. */
   followUp?: string;
+  /** A named agent (`as`): `keep` is its context from its earlier steps, and this is its next task. */
+  next?: boolean;
   /** What the user said that no step has read yet. */
   notes: string[];
   /** Hands back a way to reach the agent while it works: false once it has ended. */
@@ -117,6 +119,8 @@ export interface RunEnv {
   plan?(steps: RunStep[]): void;
   /** A git worktree of the goal's own, where its commands and agents work from then on. */
   checkout?(o: { repo: string; base?: string; branch: string; signal: AbortSignal }): Promise<NonNullable<GoalState["checkout"]>>;
+  /** Something the user said, for the run's history and the persona's memory. */
+  said?(o: { asked?: string; detail?: string; chose?: string; text?: string }): void;
   /** Tests answer here instead of a user. */
   reply?(need: Omit<RunNeed, "id">): Promise<Reply | null>;
 }
@@ -242,6 +246,7 @@ export class PlaybookRun {
   private given = new Map<string, Reply[]>(); // answers from before a restart, by question: not asked twice
   private claimed = false; // this pass of the body has called nextStage()
   private checkStarted = 0;
+  private busyAgents = new Set<string>(); // named agents at work
 
   constructor(
     summary: RunSummary,
@@ -454,6 +459,7 @@ export class PlaybookRun {
     if (stuck) return this.reply(stuck.id, { comment: said });
     this.addStep("comment", `You: ${oneLine(said, 280)}`, said.length > 280 ? said : undefined, "done");
     const steered = this.steer?.(said) ?? false;
+    this.env.said?.({ text: said });
     this.comments.push({ text: said, at: nowIso(), ...(steered ? { steered } : {}) });
     await this.files.saveComments(this.comments);
     if (!steered) this.answered("comments");
@@ -518,6 +524,8 @@ export class PlaybookRun {
       });
       const why = dl.why();
       if (why) throw new HostError(why === "stopped" ? "StopError" : "LimitError", why);
+      // Picking an answer to ask() is the playbook's own flow; answering the agent's question is a decision.
+      if (r?.comment || (r?.option && n.kind === "question")) this.env.said?.({ asked: n.what, detail: n.kind === "stuck" ? undefined : n.detail, chose: n.kind === "question" ? undefined : r.option, text: [n.kind === "question" ? r.option : "", r.comment].filter(Boolean).join(". ") });
       return r;
     } finally {
       this.replies.delete(id);
@@ -947,7 +955,9 @@ export class PlaybookRun {
     const schema = zodRecord(output);
     const prompt = String(a.prompt);
     const restarted = !!entry.ref;
-    const ref = a.ref ?? entry.ref ?? (a.keep || this.summary.goal ? randomId("ctx_", 5) : undefined);
+    const named = typeof a.as === "string" ? a.as : undefined;
+    if (named && this.busyAgents.has(named)) throw new HostError("PlaybookError", `agent() as: "${named}" is already working. Give agents that work at the same time different names.`);
+    const ref = a.ref ?? entry.ref ?? (named ? `ctx_${stableHash({ as: named })}` : undefined) ?? (a.keep || this.summary.goal ? randomId("ctx_", 5) : undefined);
     if (ref) entry.ref = ref;
     const followUp = [a.failed ? followUpText(a.failed, a.said) : "", restarted ? RESTARTED : ""].filter(Boolean).join("\n\n") || undefined;
     const step = this.addStep("agent", a.failed ? `Fix ${a.failed.name} (try ${this.summary.checks?.try ?? 2} of ${this.summary.checks?.tries ?? 5})` : prompt.split("\n")[0]!);
@@ -957,6 +967,7 @@ export class PlaybookRun {
       this.comments = this.comments.map((c) => ({ ...c, steered: true }));
       await this.files.saveComments(this.comments);
     }
+    if (named) this.busyAgents.add(named);
     const dl = this.deadline();
     const limits = (a.limits ?? {}) as { turns?: number; time?: string | number };
     const left = this.summary.limits.turns - this.turnsUsed;
@@ -988,6 +999,7 @@ export class PlaybookRun {
           overBudget: () => this.overSpend() ?? (this.env.now() - Date.parse(this.summary.startedAt) > this.summary.limits.timeMs ? "the run's time limit is reached" : null),
           ...(ref ? { keep: ref } : {}),
           ...(followUp ? { followUp } : {}),
+          ...(named && !a.failed ? { next: true } : {}),
           notes,
           reachable: (send) => (this.steer = send),
           ...(this.summary.goal
@@ -1018,6 +1030,7 @@ export class PlaybookRun {
       throw e;
     } finally {
       this.steer = null;
+      if (named) this.busyAgents.delete(named);
       dl.clear();
     }
   }
@@ -1169,6 +1182,7 @@ interface AgentArgs {
   tools?: unknown[];
   model?: unknown;
   limits?: unknown;
+  as?: string;
   // Set by the prelude for a step with checks: keep its context, and go on in it after one failed.
   keep?: boolean;
   ref?: string;

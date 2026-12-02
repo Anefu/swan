@@ -306,6 +306,12 @@ for (;;) {
   the agent's.
 - **Comments** on a goal's page reach the agent at work before its next step. A goal's agent may also ask
   you something itself.
+- **Memory and context**: each agent step starts fresh, with the persona's memory as it is then, the step's
+  prompt and what you pass in `sees`. Give steps the same name, `as: "builder"`, to go on in one
+  context: the agent remembers its earlier stages, at the price of a longer history on every turn. Leave a
+  reviewer unnamed, so it looks with fresh eyes. A context that fills up is summarised and the step goes on.
+  What you say in a goal (comments, what you write with an answer) is consolidated into the persona's memory ten minutes
+  after the last of it and when the goal ends, unless `memory.autoDream` is off. Nothing is done when you said nothing.
 - **`repo`** (a folder, from the persona's working directory) gives each goal a git worktree and branch of
   its own, in `<repo>/.swan/goals`, so goals don't touch each other's files or yours. It starts from the
   remote's default branch (or `base`), is named after the ticket (or `branch`), and goes when the goal ends unless it

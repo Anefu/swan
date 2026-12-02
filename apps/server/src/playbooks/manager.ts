@@ -34,6 +34,10 @@ export interface RunHosts {
   idle(sessionId: string): void;
   /** The run ended; `clean`: a checkout of its own goes too. */
   ended(sessionId: string, clean: boolean): Promise<void>;
+  /** What the user typed to start a goal. */
+  started(sessionId: string, text: string): void;
+  /** After a restart: what the user said to this run may still have to be consolidated into memory. */
+  remember(sessionId: string): void;
 }
 
 export class RunRefused extends Error {}
@@ -44,6 +48,7 @@ interface Spend {
 }
 
 const LONG_SLEEP_MS = 5 * 60_000; // longer than this, the run's sandbox stops until it wakes
+const REMEMBER_MS = 7 * 86_400_000; // how far back a restart looks for runs whose memory isn't consolidated
 const TURN_LIMITS = { timeMs: 0, iterations: 0, turns: 0 };
 
 export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [string] }> {
@@ -72,6 +77,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       this.bySession.set(s.sessionId, s.id);
       const files = this.lib.store.files(s.id);
       this.spend.set(s.id, await files.loadSpend());
+      if (s.kind === "playbook" && Date.now() - Date.parse(s.endedAt ?? s.updatedAt) < REMEMBER_MS) this.hosts.remember(s.sessionId);
       if (!RUN_LIVE.includes(s.status)) {
         this.finished.set(s.id, s);
         continue;
@@ -269,6 +275,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       void files.saveSummary(run.summary);
       this.emit("updated", run.summary);
     } else void run.start();
+    if (summary.goal && origin.kind === "hand") this.hosts.started(sessionId, String(inputs[pb.meta.goal!.from]));
     log.info("playbooks", `started ${id}: ${personaId}/${name} (${origin.label})`);
     return this.withSpend(run.summary);
   }

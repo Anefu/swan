@@ -67,6 +67,21 @@ export function stagesTool(goal: NonNullable<AgentRequest["goal"]>): ToolDef {
   });
 }
 
+/** A named agent's next step, in the context it already has. */
+function nextTask(prompt: string, sees: unknown, notes: string[], restarted?: string): string {
+  return [
+    restarted ? `${restarted}\n\n# The task you are on` : "# Your next task",
+    ...(restarted ? [] : [`Your last answer was taken. The playbook goes on with you, so use what you already know. Call \`${STEP_RESULT}\` once when this task is done: its shape may have changed, so look at it again.`, ""]),
+    prompt,
+    "",
+    ...(notes.length ? ["# What the user said since the last step", ...notes, ""] : []),
+    "# What you are given",
+    "```json",
+    JSON.stringify(sees ?? {}, null, 1).slice(0, 200_000),
+    "```",
+  ].join("\n");
+}
+
 function brief(playbook: string, prompt: string, sees: unknown, goal: AgentRequest["goal"], notes: string[]): string {
   return [
     `# You are one step of the playbook "${playbook}"`,
@@ -180,7 +195,7 @@ export class SessionRunHosts implements RunHosts {
           signal: r.signal,
           overBudget: r.overBudget,
           reachable: r.reachable,
-          ...(r.followUp && r.keep ? { resume: { context: await extras.context.load(r.keep), message: [r.followUp, ...(r.notes.length ? ["", "The user also said:", ...r.notes] : [])].join("\n") } } : {}),
+          ...(r.next && r.keep ? { resume: { context: await extras.context.load(r.keep), message: nextTask(r.prompt, r.sees, r.notes, r.followUp), next: true } } : r.followUp && r.keep ? { resume: { context: await extras.context.load(r.keep), message: [r.followUp, ...(r.notes.length ? ["", "The user also said:", ...r.notes] : [])].join("\n") } } : {}),
           ...(r.keep ? { keep: (c: StepContext) => extras.context.save(r.keep!, c) } : {}),
           ...(r.goal
             ? {
@@ -218,6 +233,7 @@ export class SessionRunHosts implements RunHosts {
       wait: waitUntil,
       timer: waitUntil,
       plan: extras.plan,
+      said: (o) => session().stepSaid(o),
       checkout: async (o) => {
         try {
           return await session().stepCheckout(o);
@@ -252,8 +268,17 @@ export class SessionRunHosts implements RunHosts {
   /** The run ended: `clean`, its checkout goes too, unless it holds uncommitted changes. */
   async ended(sessionId: string, clean: boolean) {
     const s = this.sessions.get(sessionId);
+    await s?.stepEndDream().catch((e) => log.warn("playbooks", `could not consolidate memory: ${errMsg(e)}`));
     if (clean && s?.summary.checkout) await s.stepReleaseCheckout().catch((e) => log.warn("playbooks", `could not remove a goal's checkout: ${errMsg(e)}`));
     this.idle(sessionId);
+  }
+
+  started(sessionId: string, text: string) {
+    this.sessions.get(sessionId)?.stepSaid({ text, start: true });
+  }
+
+  remember(sessionId: string) {
+    this.sessions.get(sessionId)?.stepRemember();
   }
 
   idle(sessionId: string) {

@@ -179,3 +179,19 @@ repo run one at a time (`meta.concurrency`).
 9. **Limits** for goals default to 30 days and 2,000 agent turns.
 10. **Found on the way, for every playbook**: stopping a paused run froze the server; stopping one during a step
     could abort the engine all runs share; quitting Swan made running commands look failed.
+
+## Memory and context (2 Dec 2026, after 0.7.0)
+
+1. **Memory is the persona's**, so a goal consolidates what was said in it itself. Handing it to a conversation first
+   would fill that conversation with a ticket's details, and there is no single main conversation.
+2. **What counts as your words**: a comment, what you write with an answer, and your answer to an agent's own
+   question. Picking an `ask()` option isn't (approving a plan says nothing lasting). The question and the plan
+   are kept beside them as the agent's, so a memory can only cite what you wrote as yours.
+3. **When**: ten minutes after the last thing you said, and when the goal ends; also after a restart, for runs of the
+   last week. Only your words and what they answer are read, not the goal's steps.
+4. **Fresh steps get the memory brief as it is then**, and today's date. A kept context keeps its prompt, so its
+   cache and reasoning stay valid.
+5. **A full context** (`rolloverAt`, or the provider refusing it) is summarised as in a conversation, and the step goes on
+   with its task in full, the summary, its most recent events and comments it hadn't read. Before, the step failed.
+6. **Named agents** (`as`) are opt-in. Whether one context across stages costs less than rereading the code
+   each time hasn't been measured.

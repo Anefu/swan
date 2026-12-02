@@ -40,6 +40,8 @@ declare function agent<T = any>(o: {
   tools?: string[];
   model?: string;
   limits?: { turns?: number; time?: Duration };
+  /** A named agent: steps with the same name go on in one context, so it remembers its earlier ones. Without a name, every step starts fresh. One step at a time per name. */
+  as?: string;
   /** What must pass before its work counts, by name. Swan runs them in order once the agent answers; the first that fails goes back to the same agent, then all run again. A failing command, or false, is a failure. */
   check?: Record<string, Command | (() => unknown)>;
   /** How often the agent may try (5). */

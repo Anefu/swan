@@ -128,6 +128,7 @@ function until(date) {
 async function agent(o) {
   if (!o || typeof o.prompt !== "string" || !o.prompt.trim()) throw new PlaybookError("agent() needs a prompt");
   if (!o.output || typeof o.output !== "object") throw new PlaybookError("agent() needs output: the shape of its answer, e.g. { healthy: \"boolean\" }");
+  if (o.as !== undefined && !/^[a-z0-9][a-z0-9-]{0,40}$/.test(String(o.as))) throw new PlaybookError("agent() as: a short name in lowercase letters, digits and dashes, e.g. \"builder\"");
   const { check, tries, stuck, ...rest } = o;
   if (check === undefined) return call("agent", rest);
   if (!check || typeof check !== "object" || !Object.keys(check).length) throw new PlaybookError("agent() check: an object of named checks, e.g. { tests: () => run\x60npm test\x60 }");

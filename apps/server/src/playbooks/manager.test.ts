@@ -48,6 +48,8 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
     notify: (_r: RunSummary, t: string) => void notes.push(t),
     idle: () => {},
     ended: async () => {},
+    started: () => {},
+    remember: () => {},
   };
   return { hosts, plans, reports, notes };
 }

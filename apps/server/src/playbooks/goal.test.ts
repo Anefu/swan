@@ -214,6 +214,43 @@ describe("asking the user", () => {
   });
 });
 
+describe("a named agent", () => {
+  it("keeps one context across its steps, and works on one at a time", async () => {
+    const asked: AgentRequest[] = [];
+    const h = await harness(
+      `const go = (as, prompt) => agent({ as, prompt, output: { ok: "boolean" } });
+await go("builder", "one"); await go(undefined, "fresh"); await go("builder", "two"); await go("docs", "three");
+try { await Promise.all([go("builder", "a"), go("builder", "b")]); } catch (e) { return e.message; }`,
+      { agent: async (r) => (asked.push(r), { value: { ok: true }, turns: 1 }) },
+    );
+    const run = await h.make();
+    await run.start();
+    expect(run.summary.result).toMatch(/"builder" is already working/);
+    const [one, fresh, two, three] = asked;
+    expect(two!.keep).toBe(one!.keep);
+    expect([one!.next, two!.next, fresh!.next]).toEqual([true, true, undefined]);
+    expect(new Set([one!.keep, fresh!.keep, three!.keep]).size).toBe(3);
+    expect((await runCase(await pbOf("await agent({ as: 'The Builder', prompt: 'x', output: { ok: 'boolean' } });"), { name: "x", inputs: { ticket: "x" } })).detail).toMatch(/lowercase/);
+  });
+});
+
+describe("what the user says", () => {
+  it("is passed on as theirs, apart from what it answers; picking an answer alone isn't", async () => {
+    const said: unknown[] = [];
+    let n = 0;
+    const h = await harness("await ask('Approve the plan', { options: ['Approve', 'Send back'] }); await ask('Approve the plan', { options: ['Approve', 'Send back'] }); await agent({ prompt: 'x', output: { ok: 'boolean' } });", {
+      said: (o) => said.push(o),
+      reply: async (q) => (q.kind === "question" ? { option: "UTC" } : ++n === 1 ? { option: "Send back", comment: "Never change the public API" } : { option: "Approve" }),
+      agent: async (r) => (await r.goal!.ask({ question: "Which time zone?", options: ["UTC", "Local"] }), { value: { ok: true }, turns: 1 }),
+    });
+    await (await h.make()).start();
+    expect(said).toEqual([
+      { asked: "Approve the plan", detail: undefined, chose: "Send back", text: "Never change the public API" },
+      { asked: "Which time zone?", detail: undefined, chose: undefined, text: "UTC" },
+    ]);
+  });
+});
+
 describe("a restart", () => {
   it("lets a goal's agent go on and a check run again, without asking", async () => {
     const asked: AgentRequest[] = [];
