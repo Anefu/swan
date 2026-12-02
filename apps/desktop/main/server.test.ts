@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServerProcess, nodeLauncher, rotateLog } from "./server.js";
 
 let dir: string;
@@ -21,9 +21,9 @@ async function fakeServer(behaviour: string): Promise<ServerProcess> {
 const mode = ${JSON.stringify(behaviour)};
 const send = (m) => process.send(m);
 if (mode === "ready") {
-  send({ type: "ready", url: "http://127.0.0.1:1234/", port: 1234, proxyPort: 1235, home: "/h", version: "t" });
   process.on("SIGTERM", () => { console.log("stopping"); setTimeout(() => process.exit(0), 50); });
   process.on("disconnect", () => process.exit(0));
+  send({ type: "ready", url: "http://127.0.0.1:1234/", port: 1234, proxyPort: 1235, home: "/h", version: "t" });
   setInterval(() => {}, 1000);
 } else if (mode === "in-use") {
   send({ type: "home-in-use", home: "/h", url: "http://127.0.0.1:4317/", pid: 42 }, () => process.exit(3));
@@ -31,8 +31,8 @@ if (mode === "ready") {
   console.error("boom");
   process.exit(1);
 } else if (mode === "stubborn") {
-  send({ type: "ready", url: "http://127.0.0.1:1234/", port: 1234, proxyPort: 1235, home: "/h", version: "t" });
   process.on("SIGTERM", () => {});
+  send({ type: "ready", url: "http://127.0.0.1:1234/", port: 1234, proxyPort: 1235, home: "/h", version: "t" });
   setInterval(() => {}, 1000);
 } else if (mode === "silent") {
   setInterval(() => {}, 1000);
@@ -52,9 +52,10 @@ describe("ServerProcess", () => {
     await s.stop();
     expect(s.running).toBe(false);
     expect(crashed).toBe(false);
-    const log = await fs.readFile(path.join(dir, "logs", "server.log"), "utf8");
-    expect(log).toContain("starting");
-    expect(log).toContain("stopping");
+    // Its last output can arrive after it has exited.
+    const log = () => fs.readFile(path.join(dir, "logs", "server.log"), "utf8");
+    await vi.waitFor(async () => expect(await log()).toContain("stopping"), { timeout: 5000 });
+    expect(await log()).toContain("starting");
     expect((await fs.stat(path.join(dir, "logs", "server.log"))).mode & 0o777).toBe(0o600);
   });
 
