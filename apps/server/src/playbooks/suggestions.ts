@@ -1,5 +1,5 @@
 // The suggestion inbox: cards a run posts with suggest(), answered by the user, read back by the run
-// with decisions() on its next iteration. Answering runs nothing by itself.
+// with decisions(). Answering wakes the run (RunManager.answer); what an answer does is the run's code.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -12,6 +12,7 @@ interface Stored extends Suggestion {
 }
 
 const KEEP_ANSWERED = 500;
+const MAX_COMMENT = 4000;
 
 export class SuggestionInbox extends TypedEmitter<{ changed: [Suggestion[], Suggestion[]] }> {
   private all: Stored[] = [];
@@ -59,13 +60,14 @@ export class SuggestionInbox extends TypedEmitter<{ changed: [Suggestion[], Sugg
     return sug.id;
   }
 
-  async answer(id: string, action: string): Promise<Suggestion> {
+  async answer(id: string, action: string, comment?: string): Promise<Suggestion> {
     await this.load();
     const s = this.all.find((x) => x.id === id);
     if (!s) throw new Error("That suggestion is gone.");
     if (s.answer) throw new Error("That suggestion was already answered.");
     if (!s.actions.some((a) => a.id === action)) throw new Error(`"${action}" isn't one of this suggestion's actions.`);
-    s.answer = { action, at: nowIso() };
+    const said = comment?.trim().slice(0, MAX_COMMENT);
+    s.answer = { action, ...(said ? { comment: said } : {}), at: nowIso() };
     await this.save();
     const { read: _r, ...out } = s;
     return out;
@@ -78,7 +80,7 @@ export class SuggestionInbox extends TypedEmitter<{ changed: [Suggestion[], Sugg
     if (!fresh.length) return [];
     for (const s of fresh) s.read = true;
     await this.save();
-    return fresh.map((s) => ({ suggestion: s.id, key: s.key, kind: s.kind, title: s.title, action: s.answer!.action, at: s.answer!.at }));
+    return fresh.map((s) => ({ suggestion: s.id, key: s.key, kind: s.kind, title: s.title, ...s.answer! }));
   }
 
   /** A run ended: its open cards can't be acted on any more. */

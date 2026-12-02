@@ -296,3 +296,76 @@ describe("resuming a run", () => {
     expect(run.summary.status).toBe("done");
   });
 });
+
+describe("an answered suggestion", () => {
+  const answer = { suggestion: "sg_1", key: "k", kind: "fix", title: "Fix it?", action: "accept", at: "2026-01-05T09:00:00Z" };
+  const reads = "for (;;) { for (const d of await decisions()) await run`do ${d.action}`; await run`check`; await checkpoint(); await sleep('4h'); }";
+
+  it("wakes a sleeping run, which reads it, and then it sleeps again", async () => {
+    const inbox: (typeof answer)[] = [];
+    const h = await harness(await pbOf(reads), { decisions: async () => inbox.splice(0) });
+    const run = await h.make();
+    void run.start();
+    await h.until(() => run.summary.status === "sleeping");
+    inbox.push(answer);
+    run.answered();
+    await h.until(() => h.ran.length === 3 && run.summary.status === "sleeping");
+    await h.settle();
+    expect(h.ran).toEqual(["check", "do accept", "check"]);
+    run.stop();
+  });
+
+  it("wakes a run resumed in its sleep after a restart", async () => {
+    const inbox: (typeof answer)[] = [];
+    const h = await harness(await pbOf(reads), { decisions: async () => inbox.splice(0) });
+    const first = await h.make();
+    void first.start();
+    await h.until(() => first.summary.status === "sleeping");
+    const second = await h.make();
+    void second.start();
+    await h.settle();
+    inbox.push(answer);
+    second.answered();
+    await h.until(() => h.ran.length === 3);
+    expect(h.ran).toEqual(["check", "do accept", "check"]);
+    first.stop();
+    second.stop();
+  });
+
+  it("given while the run is busy ends its next sleep, once", async () => {
+    let release = () => {};
+    const ran: string[] = [];
+    // Never reads the answer: it must not spin.
+    const h = await harness(await pbOf("for (;;) { await run`check`; await checkpoint(); await sleep('4h'); if (false) await decisions(); }"), {
+      command: async (r) => {
+        r.started();
+        ran.push(r.line);
+        if (ran.length === 1) await new Promise<void>((res) => (release = res));
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const run = await h.make();
+    void run.start();
+    await h.until(() => ran.length === 1);
+    run.answered();
+    release();
+    await h.until(() => ran.length === 2 && run.summary.status === "sleeping");
+    await h.settle();
+    expect(ran).toEqual(["check", "check"]);
+    run.stop();
+  });
+
+  it("doesn't end an until(), or the sleep of a run that never reads answers", async () => {
+    for (const body of ["await until('2026-01-06T09:00:00Z'); await decisions(); await run`late`;", "await sleep('4h'); await run`late`;"]) {
+      const h = await harness(await pbOf(body));
+      const run = await h.make();
+      void run.start();
+      await h.until(() => run.summary.status === "sleeping");
+      run.answered();
+      await h.settle();
+      expect(run.summary.status, body).toBe("sleeping");
+      expect(h.ran).toEqual([]);
+      run.stop();
+    }
+  });
+});

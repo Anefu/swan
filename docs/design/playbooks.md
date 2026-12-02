@@ -66,19 +66,33 @@ Shepherd a ticket until it closes:
 export const meta = {
   name: "ticket-shepherd",
   inputs: { ticket: "string" },
-  state: { seen: "string = ''", suggested: "string[] = []" },
+  state: { seen: "string = ''", suggested: "string[] = []", answers: "string[] = []" },
   limits: { time: "60d", usdPerWeek: 5 },
 };
 
 for (;;) {
+  for (const d of await decisions()) {
+    // Answering a suggestion wakes the run, so an accepted one is carried out right away.
+    let outcome = "";
+    if (d.action === "accept") {
+      const r = await agent({
+        prompt: `The user accepted the suggestion below for ${inputs.ticket}. Check that it still applies, then carry it out and nothing more. Say what you did, or why you couldn't.`,
+        sees: { ticket: inputs.ticket, suggestion: d.title, kind: d.kind },
+        output: { done: "boolean", text: "string" },
+      });
+      outcome = `: ${r.done ? "done" : "not done"}, ${r.text}`;
+      await notify(`${r.done ? "Done" : "Not done"}: ${r.text}`);
+    }
+    state.answers = [...state.answers, `${d.action} "${d.title}"${d.comment ? ` (the user: ${d.comment})` : ""}${outcome}`].slice(-10);
+  }
   const t = await run`jira issue view ${inputs.ticket} --raw`.json();
   if (t.fields.status.statusCategory.key === "done") break;
   const related = await run`./scripts/ticket-context.sh ${inputs.ticket}`.json(); // MRs, pipelines, alerts
   const fp = hash({ updated: t.fields.updated, related });
   if (fp !== state.seen) {
     const a = await agent({
-      prompt: "Review this ticket and everything linked to it. Is it done, blocked, or what would move it forward?",
-      sees: { t, related, decisions: await decisions(), previous: state.suggested.slice(-5) },
+      prompt: "Review this ticket and everything linked to it. Is it done, blocked, or what would move it forward? Respect the user's answers to earlier suggestions, and don't repeat one they dismissed.",
+      sees: { t, related, answers: state.answers, previous: state.suggested.slice(-5) },
       output: { kind: "close|fix|nudge|nothing", key: "string", text: "string" },
     });
     if (a.kind !== "nothing" && !state.suggested.includes(a.key)) {
@@ -110,8 +124,8 @@ Everything that touches the world goes through these, so it is checked, recorded
 | `.approval(mode, { timeout })` | `always` waits for the user; `when-present` asks if they are at Swan, otherwise follows `whenAway` (below); `never` is pre-approved. Without it, the persona's rules apply as for an agent. |
 | `agent({ prompt, sees, output, tools?, model?, limits? })` | One agent call in a fresh context. It is given only `sees` (plus its tools, which include history and memory); it must return `output`'s shape (one retry, then it throws). |
 | `approve(question, { timeout })` | A decision point with no command attached. |
-| `suggest({ title, kind, actions })` | Posts a card to the inbox and returns at once. The answers come back through `decisions()`. |
-| `decisions()` | The user's answers to this run's suggestions since the last call. |
+| `suggest({ title, kind, actions })` | Posts a card to the inbox and returns at once. The answers come back through `decisions()`; what each one does is the playbook's code. |
+| `decisions()` | The user's answers to this run's suggestions since the last call. An answer ends the `sleep()` the run is in, so call it first after sleeping. |
 | `notify(text)` | A message to the user (receipt, and the persona's conversation if the run has one). |
 | `sleep(d)`, `until(date)` | Durable waits (stored wake-up times, not timers). |
 | `checkpoint()` | Saves `state` and starts a fresh record (below). |
@@ -216,8 +230,8 @@ Swan. Steps without an approval mode follow the persona's `unattended` rules, as
 ## The suggestion inbox
 
 `suggest()` cards collect in one inbox (a rail card: "Suggestions · 3"), grouped by run, each with the
-run's actions ("Close ticket", "Apply fix", "Dismiss"). Answering doesn't run anything by itself: the
-run reads the answers with `decisions()` on its next iteration and acts in code. A suggestion the run
+run's actions ("Close ticket", "Apply fix", "Dismiss"). Answering wakes a sleeping run, which
+reads the answer with `decisions()` and acts in code; a run that never calls it is left asleep. A suggestion the run
 already made isn't shown again unless the run changes its `key`.
 
 ## What you see
@@ -350,7 +364,9 @@ Recorded as each stage was built; these override the text above where they diffe
 14. **Suggestions.** `suggest({ title, detail?, kind, key?, actions })`: `key` defaults to the title;
     actions are ids (`"accept"`, `"dismiss"`, shown capitalised) or `{ id, label }` (`{ id: "close",
     label: "Close ticket" }`), at most four. A run's open suggestions go when it ends (nothing could
-    act on them). `decisions()` returns each answer once. A new suggestion is an OS notification
+    act on them). The button with the id `dismiss` asks
+    for an optional comment, which the answer carries as `comment`. `decisions()` returns each answer once. An answer ends at most one `sleep()` (the one
+    the run is in, or its next if it is busy), never an `until()`. A new suggestion is an OS notification
     under "Playbook suggestions" (Swan settings › Notifications); a run's `notify()` and its end are
     notifications under "Finished or failed", and a click opens the run's page. A run's own session
     never raises "finished" notifications of its own.

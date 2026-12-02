@@ -409,10 +409,12 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     await d.runs.suggestions.load();
     return d.runs.suggestions.open();
   });
-  app.post("/api/suggestions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { action?: unknown } }>) => {
-    if (typeof req.body?.action !== "string") throw new HttpError(400, "action: one of the suggestion's actions");
+  app.post("/api/suggestions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { action?: unknown; comment?: unknown } }>) => {
+    const { action, comment } = req.body ?? {};
+    if (typeof action !== "string") throw new HttpError(400, "action: one of the suggestion's actions");
+    if (comment !== undefined && typeof comment !== "string") throw new HttpError(400, "comment must be text");
     try {
-      return await d.runs.suggestions.answer(req.params.id, req.body.action);
+      return await d.runs.answer(req.params.id, action, comment);
     } catch (e) {
       throw new HttpError(409, errMsg(e));
     }

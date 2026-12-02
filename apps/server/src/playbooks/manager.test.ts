@@ -233,4 +233,17 @@ describe("durable runs", () => {
     expect(ran).toEqual(["have 1", "have 0"]);
     m.control(r.id, "stop");
   });
+
+  it("wake when you answer their suggestion", async () => {
+    const ran: string[] = [];
+    const { lib, m } = await setup(async (r) => (ran.push(r.line), { code: 0, stdout: "", stderr: "" }));
+    await lib.save("p", "asks", `export const meta = { name: "asks" };\nfor (;;) { await decisions(); await run\`check\`; await checkpoint(); await sleep("4h"); }`);
+    const r = await m.start("p", "asks", {}, { kind: "hand", label: "you" });
+    await vi.waitFor(() => expect(m.get(r.id)?.summary.status).toBe("sleeping"));
+    const id = await m.suggestions.add({ runId: r.id, personaId: "p", playbook: "asks", key: "k", kind: "fix", title: "Fix it?", actions: [{ id: "dismiss", label: "Dismiss" }] });
+    expect((await m.answer(id, "dismiss", "  not before QA \n")).answer).toMatchObject({ action: "dismiss", comment: "not before QA" });
+    await vi.waitFor(() => expect(ran).toEqual(["check", "check"]));
+    expect(await m.suggestions.decisions(r.id)).toMatchObject([{ key: "k", action: "dismiss", comment: "not before QA" }]); // the fake environment left it unread
+    m.control(r.id, "stop");
+  });
 });

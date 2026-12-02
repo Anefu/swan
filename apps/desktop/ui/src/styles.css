@@ -4353,6 +4353,17 @@ html[data-highlight="off"] .md .tok {
   flex-direction: column;
   gap: 6px;
 }
+.suggestion-why {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.suggestion-why textarea {
+  field-sizing: content;
+  min-height: 52px;
+  max-height: 160px;
+  resize: none;
+}
 .suggestion-text {
   display: flex;
   flex-direction: column;

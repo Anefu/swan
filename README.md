@@ -214,6 +214,9 @@ export const meta = {
 };
 
 for (;;) {
+  for (const d of await decisions()) {  // your answers; answering wakes the run
+    if (d.action === "accept") await agent({ prompt: `Carry out this accepted suggestion for ${inputs.ticket}`, sees: { suggestion: d.title }, output: { done: "boolean", text: "string" } });
+  }
   const t = await run`jira issue view ${inputs.ticket} --raw`.json();  // every ${} is shell-quoted
   if (t.fields.status.statusCategory.key === "done") break;
   if (hash(t.fields.updated) !== state.seen) {
@@ -242,7 +245,7 @@ for (;;) {
   `meta.whenAway` (`deny` by default).
 - **What you see**: the Runs card and pane, a page per run (its steps, one row per check-in for long
   runs, its state, which you can edit, Pause, Resume and Stop), a Suggestions card for what runs
-  suggest (answers go back to the run, which decides in code), and notifications.
+  suggest (an answer wakes the run, and its code decides what accepting does), and notifications.
 - **Testing**: `swan playbook test deploy-snapshot.ts` runs one against fakes for its commands and
   agent steps, with virtual time (`pnpm swan playbook test …` in this repository). Two examples
   with tests: [examples/playbooks/](examples/playbooks/).

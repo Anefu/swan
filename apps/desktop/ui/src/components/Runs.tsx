@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunIteration, type RunStep, type RunSummary, type Suggestion } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
@@ -132,12 +133,17 @@ export function RunsCard({ personaId }: { personaId: string }) {
   );
 }
 
-/** One suggestion: its title and why, cut short until expanded, and the run's actions. Answering runs nothing by itself. */
+const DISMISS = "dismiss"; // the action id whose button asks for a comment
+
+/** One suggestion: its title and why, cut short until expanded, and the run's actions. Dismissing asks why first (optional). */
 function SuggestionItem({ s }: { s: Suggestion }) {
   const { actions } = useStore();
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState(false); // something is hidden, so there is something to expand
+  const [dismissing, setDismissing] = useState(false);
+  const [comment, setComment] = useState("");
+  const dismissRef = useRef<HTMLButtonElement>(null);
   const textId = useId();
   const textRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -149,10 +155,15 @@ function SuggestionItem({ s }: { s: Suggestion }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [open, s.title, s.detail]);
-  const answer = async (a: string) => {
+  const answer = async (a: string, why?: string) => {
+    if (busy) return;
     setBusy(true);
-    await actions.answerSuggestion(s.id, a);
+    await actions.answerSuggestion(s.id, a, why?.trim() || undefined);
     setBusy(false);
+  };
+  const keep = () => {
+    flushSync(() => setDismissing(false));
+    dismissRef.current?.focus();
   };
   return (
     <div className="suggestion">
@@ -170,13 +181,60 @@ function SuggestionItem({ s }: { s: Suggestion }) {
           </button>
         )}
       </div>
-      <div className="row gap">
-        {s.actions.map((a, i) => (
-          <button key={a.id} type="button" className={cls("btn sm", i === 0 && s.actions.length > 1 ? "primary" : "ghost")} disabled={busy} onClick={() => void answer(a.id)}>
-            {a.label}
-          </button>
-        ))}
-      </div>
+      {dismissing ? (
+        <form
+          className="suggestion-why"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void answer(DISMISS, comment);
+          }}
+        >
+          <textarea
+            className="input"
+            autoFocus
+            rows={2}
+            maxLength={4000}
+            value={comment}
+            placeholder="Why? (optional)"
+            aria-label={`Why dismiss “${s.title.slice(0, 80)}”? Optional`}
+            onChange={(e) => setComment(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void answer(DISMISS, comment);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                keep();
+              }
+            }}
+          />
+          <div className="row gap">
+            <button type="submit" className="btn sm primary" disabled={busy}>
+              {s.actions.find((a) => a.id === DISMISS)?.label}
+            </button>
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={keep}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="row gap">
+          {s.actions.map((a, i) => (
+            <button
+              key={a.id}
+              ref={a.id === DISMISS ? dismissRef : undefined}
+              type="button"
+              className={cls("btn sm", i === 0 && s.actions.length > 1 ? "primary" : "ghost")}
+              disabled={busy}
+              onClick={() => (a.id === DISMISS ? setDismissing(true) : void answer(a.id))}
+            >
+              {a.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

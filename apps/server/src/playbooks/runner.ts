@@ -185,7 +185,9 @@ export class PlaybookRun {
   private callsAfterLimit = 0;
   private resumeGate: { promise: Promise<void>; resolve: () => void } | null = null;
   private wakeEarly: (() => void) | null = null;
-  private pendingWake: number | null = null; // a checkpointed run resumed in a wait: finish it first
+  private wakeOnAnswer = false; // in a sleep() (not an until()): an answer ends it
+  private unreadAnswer = false; // answered while the run was busy: its next sleep() ends at once
+  private pendingWake: { t: number; onAnswer: boolean } | null = null; // a checkpointed run resumed in a wait: finish it first
   private done: Promise<void> | null = null;
   private turnsUsed = 0;
   /** True while the record is being fed back: nothing is shown or executed again. */
@@ -244,7 +246,7 @@ export class PlaybookRun {
     if (this.saved?.n) {
       // Restart from the top after a checkpoint; a wait it was in still counts.
       const last = this.record.at(-1);
-      if (last?.kind === "sleep" && !last.done && last.wakeAt) this.pendingWake = Date.parse(last.wakeAt);
+      if (last?.kind === "sleep" && !last.done && last.wakeAt) this.pendingWake = { t: Date.parse(last.wakeAt), onAnswer: !(last.input as { until?: string } | undefined)?.until };
       this.record = [];
       await this.files.resetRecord();
     }
@@ -256,9 +258,9 @@ export class PlaybookRun {
     for (;;) {
       if (this.stopping) return this.finish("stopped", "Stopped by you");
       if (this.pendingWake !== null) {
-        const t = this.pendingWake;
+        const { t, onAnswer } = this.pendingWake;
         this.pendingWake = null;
-        await this.sleepUntil(t).catch((e) => {
+        await this.sleepUntil(t, onAnswer).catch((e) => {
           if (!(e instanceof HostError)) throw e;
         });
         if (this.stopping) return this.finish("stopped", "Stopped by you");
@@ -322,6 +324,16 @@ export class PlaybookRun {
   /** A sleeping run wakes now ("Run now" on its page). */
   wake() {
     this.wakeEarly?.();
+  }
+
+  /**
+   * The user answered one of its suggestions: a run that reads answers wakes to act on it. Each answer
+   * ends at most one sleep, so a body that skips decisions() on some rounds can't spin.
+   */
+  answered() {
+    if (!this.pb || !/\bdecisions\s*\(/.test(this.pb.body)) return;
+    if (this.wakeEarly && this.wakeOnAnswer) this.wakeEarly();
+    else this.unreadAnswer = true;
   }
 
   stop() {
@@ -553,8 +565,9 @@ export class PlaybookRun {
         case "suggest":
           return await this.doSuggest(entry, args as Record<string, unknown>);
         case "decisions": {
+          this.unreadAnswer = false;
           const d = await this.env.decisions();
-          if (d.length) this.addStep("decisions", `${d.length} answer${d.length === 1 ? "" : "s"}: ${d.map((x) => `${x.title} → ${x.action}`).join("; ")}`, undefined, "done");
+          if (d.length) this.addStep("decisions", `${d.length} answer${d.length === 1 ? "" : "s"}: ${d.map((x) => `${x.title} → ${x.action}${x.comment ? ` (“${oneLine(x.comment, 200)}”)` : ""}`).join("; ")}`, undefined, "done");
           return this.settle(entry, d);
         }
         case "sleep":
@@ -704,7 +717,11 @@ export class PlaybookRun {
     return this.settle(entry, id);
   }
 
-  private async sleepUntil(t: number): Promise<void> {
+  private async sleepUntil(t: number, onAnswer: boolean): Promise<void> {
+    if (onAnswer && this.unreadAnswer) {
+      this.unreadAnswer = false;
+      t = this.env.now();
+    }
     const end = Date.parse(this.summary.startedAt) + this.summary.limits.timeMs;
     const target = Math.min(t, end);
     this.set({ status: "sleeping", wakeAt: new Date(target).toISOString(), statusDetail: undefined });
@@ -712,6 +729,7 @@ export class PlaybookRun {
     const onStop = () => ac.abort();
     this.abort.signal.addEventListener("abort", onStop, { once: true });
     this.wakeEarly = () => ac.abort();
+    this.wakeOnAnswer = onAnswer;
     try {
       await this.env.wait(target, ac.signal).catch(() => {});
     } finally {
@@ -733,7 +751,7 @@ export class PlaybookRun {
     }
     const t = Date.parse(entry.wakeAt);
     const step = this.addStep("sleep", a.until ? `Until ${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC` : `Sleep ${a.label}`, undefined, "waiting");
-    await this.sleepUntil(t);
+    await this.sleepUntil(t, !a.until);
     this.endStep(step, "done");
     return this.settle(entry, null);
   }

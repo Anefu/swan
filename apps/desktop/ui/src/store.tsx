@@ -730,7 +730,7 @@ export interface Actions {
   openRunDialog(dialog: { personaId: string; name: string } | null): void;
   /** Start a run; its page opens. False when it was refused (the toast says why). */
   startRun(personaId: string, name: string, inputs: Record<string, unknown>): Promise<boolean>;
-  answerSuggestion(id: string, action: string): Promise<void>;
+  answerSuggestion(id: string, action: string, comment?: string): Promise<void>;
   /** Opens an empty conversation of the persona, starting one only if it has none. */
   newConversation(personaId: string): Promise<void>;
   renameConversation(sessionId: string, title: string): Promise<boolean>;
@@ -1108,9 +1108,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return false;
         }
       },
-      answerSuggestion: async (id, action) => {
+      answerSuggestion: async (id, action, comment) => {
         try {
-          await api.answerSuggestion(id, action);
+          await api.answerSuggestion(id, action, comment);
           dispatch({ type: "suggestions", suggestions: stateRef.current.suggestions.filter((x) => x.id !== id) });
         } catch (e) {
           reportError(e, "Could not answer the suggestion");

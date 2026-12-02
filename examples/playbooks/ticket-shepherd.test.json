@@ -14,13 +14,31 @@
         { "agent": "Review this ticket*", "output": { "kind": "close", "key": "close-512", "text": "Close PROJ-1432?" } },
         { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-29T12:00", "status": { "statusCategory": { "key": "done" } } } } }
       ],
-      "decisions": [[], [{ "suggestion": "sg_1", "key": "close-512", "kind": "close", "title": "Close PROJ-1432?", "action": "dismiss", "at": "2026-11-29T09:00:00Z" }]],
+      "decisions": [[], [{ "suggestion": "sg_1", "key": "close-512", "kind": "close", "title": "Close PROJ-1432?", "action": "dismiss", "comment": "QA first", "at": "2026-11-29T09:00:00Z" }]],
       "expect": {
         "status": "done",
         "suggest": ["Close PROJ-1432? MR !512*"],
         "notify": ["PROJ-1432 is closed; stopping."],
         "iterations": 3,
-        "state": { "suggested": ["close-512"] }
+        "state": { "suggested": ["close-512"], "answers": ["dismiss \"Close PROJ-1432?\" (the user: QA first)"] }
+      }
+    },
+    {
+      "name": "carries out an accepted suggestion before checking the ticket again",
+      "inputs": { "ticket": "PROJ-1432" },
+      "fakes": [
+        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "a", "status": { "statusCategory": { "key": "indeterminate" } } } } },
+        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": {} },
+        { "agent": "Review this ticket*", "output": { "kind": "close", "key": "close-512", "text": "Close PROJ-1432?" } },
+        { "agent": "The user accepted*PROJ-1432*", "output": { "done": true, "text": "closed PROJ-1432" } },
+        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "b", "status": { "statusCategory": { "key": "done" } } } } }
+      ],
+      "decisions": [[], [{ "suggestion": "sg_1", "key": "close-512", "kind": "close", "title": "Close PROJ-1432?", "action": "accept", "at": "2026-11-29T09:00:00Z" }]],
+      "expect": {
+        "status": "done",
+        "calls": ["agent Review*", "agent The user accepted*", "run jira issue view*"],
+        "notify": ["Done: closed PROJ-1432", "PROJ-1432 is closed; stopping."],
+        "iterations": 1
       }
     },
     {

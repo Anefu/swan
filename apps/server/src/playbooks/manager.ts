@@ -1,7 +1,7 @@
 // Every run of every persona: starting (by hand, from an agent, from a trigger), concurrency keys,
 // resuming after a restart, pause / resume / stop, spend, and what the app sees.
 
-import type { ChatItem, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary, SessionSummary } from "@ph/shared";
+import type { ChatItem, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary, SessionSummary, Suggestion } from "@ph/shared";
 import { RUN_LIVE } from "@ph/shared";
 import { debounce, errMsg, log, nowIso, randomId, TypedEmitter } from "../util.js";
 import { PlaybookNotRunnable, type PlaybookLibrary } from "./library.js";
@@ -390,6 +390,13 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     else if (action === "wake") r.wake();
     else throw new Error(`unknown action ${action}`);
     return this.withSpend(r.summary);
+  }
+
+  /** Answer a suggestion; its run wakes to read it. */
+  async answer(id: string, action: string, comment?: string): Promise<Suggestion> {
+    const s = await this.suggestions.answer(id, action, comment);
+    this.runs.get(s.runId)?.answered();
+    return s;
   }
 
   async editState(id: string, state: Record<string, unknown>): Promise<RunDetail> {

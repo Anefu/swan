@@ -960,7 +960,7 @@ export * from "./fuzzy.js";
 // POST   /api/runs/:id/:action                     (pause|resume|stop|wake) -> RunSummary
 // PUT    /api/runs/:id/state {state}               -> RunDetail (recorded as an edit)
 // GET    /api/suggestions                          -> Suggestion[] (open ones)
-// POST   /api/suggestions/:id {action}             -> Suggestion (the answer; the run reads it with decisions())
+// POST   /api/suggestions/:id {action, comment?}   -> Suggestion (the answer; the run reads it with decisions())
 
 export type PlaybookTrust =
   | "approved" // this exact version was saved or approved in Swan
@@ -1090,7 +1090,7 @@ export interface Suggestion {
   detail?: string;
   actions: { id: string; label: string }[];
   createdAt: string;
-  answer?: { action: string; at: string }; // set once answered; the run reads it with decisions()
+  answer?: { action: string; comment?: string; at: string }; // set once answered; the run reads it with decisions()
 }
 
 export interface Decision {
@@ -1099,5 +1099,6 @@ export interface Decision {
   kind: string;
   title: string;
   action: string;
+  comment?: string; // what the user wrote with it (the card asks for one on "dismiss")
   at: string;
 }
