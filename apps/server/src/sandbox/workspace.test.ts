@@ -60,7 +60,7 @@ describe("commands in the workspace", () => {
     const rt = await started("s-live");
     const seen: { stream: string; text: string; at: number }[] = [];
     const t0 = Date.now();
-    const r = await rt.execShell("s-live", "echo first; sleep 0.5; printf '\\xc3'; printf '\\xbc\\n'; echo oops >&2", { timeoutMs: 10_000, onOutput: (stream, text) => seen.push({ stream, text, at: Date.now() - t0 }) });
+    const r = await rt.execShell("s-live", "echo first; sleep 0.5; printf '\\xc3'; sleep 0.1; printf '\\xbc\\n'; echo oops >&2", { timeoutMs: 10_000, onOutput: (stream, text) => seen.push({ stream, text, at: Date.now() - t0 }) });
     expect(r).toMatchObject({ code: 0, stdout: "first\nü\n", stderr: "oops\n" });
     expect(seen[0]).toMatchObject({ stream: "stdout", text: "first\n" });
     expect(Date.now() - t0 - seen[0]!.at).toBeGreaterThan(400); // before the sleep ended, not with the result

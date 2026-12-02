@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import type { FolderMount, RuntimeStatus } from "@ph/shared";
 import type { CertAuthority } from "../proxy/ca.js";
 import { paths, type Settings } from "../settings.js";
@@ -94,24 +93,25 @@ export class PodmanRuntime extends TypedEmitter<{ status: [RuntimeStatus] }> imp
       let stderr = "";
       let truncated = false;
       let timedOut = false;
-      const append = (cur: string, chunk: Buffer) => {
+      const append = (cur: string, chunk: string) => {
         if (cur.length >= max) {
           truncated = true;
           return cur;
         }
-        const s = chunk.toString("utf8");
-        if (cur.length + s.length > max) truncated = true;
-        return cur + s.slice(0, max - cur.length);
+        if (cur.length + chunk.length > max) truncated = true;
+        return cur + chunk.slice(0, max - cur.length);
       };
-      const live = opts.onOutput ? { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") } : null;
-      child.stdout.on("data", (c: Buffer) => {
+      // Decoded by the stream: a character split across two chunks stays whole.
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (c: string) => {
         stdout = append(stdout, c);
-        opts.onStdout?.(c.toString("utf8"));
-        if (live) opts.onOutput!("stdout", live.stdout.write(c));
+        opts.onStdout?.(c);
+        opts.onOutput?.("stdout", c);
       });
-      child.stderr.on("data", (c: Buffer) => {
+      child.stderr.on("data", (c: string) => {
         stderr = append(stderr, c);
-        if (live) opts.onOutput!("stderr", live.stderr.write(c));
+        opts.onOutput?.("stderr", c);
       });
       const timer = opts.timeoutMs
         ? setTimeout(() => {
