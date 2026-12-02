@@ -130,6 +130,7 @@ export class PlaybookLibrary extends TypedEmitter<{ changed: [string] }> {
       inputs,
       on: (pb?.meta.on ?? []).map((t) => `${isWatcherTrigger(t) ? "watcher" : "schedule"} ${t.name}`),
       errors,
+      ...(pb?.meta.goal ? { goal: { from: pb.meta.goal.from } } : {}),
       whenAway: pb?.meta.whenAway ?? "deny",
     };
   }

@@ -1,12 +1,13 @@
 // End to end: the real server (workspace runtime, so no Podman; a temporary PH_HOME and free ports)
 // with the scripted fake model. A playbook runs a command and an agent step whose tool calls go
 // through the persona's rules, and an agent starts a playbook with run_playbook.
-import { spawn, type ChildProcess } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { promises as fs, rmSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ChatItem, RunDetail, RunSummary, SessionSummary, Suggestion } from "@ph/shared";
+import type { ChatItem, GoalWaits, RunDetail, RunSummary, SessionSummary, Suggestion } from "@ph/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const server = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -15,6 +16,7 @@ const home = process.env.PH_HOME!;
 const procs: ChildProcess[] = [];
 let base = "";
 let token = "";
+let repo = "";
 
 const freePort = () =>
   new Promise<number>((res) => {
@@ -64,6 +66,24 @@ for (;;) {
   await sleep("4h");
 }
 `;
+const GOAL = `export const meta = { name: "ticket-to-mr", inputs: { ticket: "string" }, goal: { from: "ticket", stages: ["Plan", "...", "MR"], repo: "." } };
+await stage("Plan", { title: "Write the word" });
+const plan = await agent({ prompt: "goal-plan: plan it", output: { text: "string" } });
+const a = await ask("Approve the plan", { detail: plan.text, options: ["Approve plan", "Send back"] });
+let s;
+const did = [];
+while ((s = await nextStage())) {
+  const r = await agent({ prompt: "goal-build: do it", sees: { s }, output: { summary: "string" }, check: { content: () => run\`grep -x right out.txt\` }, tries: 3 });
+  did.push([s, r.summary]);
+}
+await run\`git add -A\`;
+await run\`git -c user.name=a -c user.email=a@b.c commit -qm done\`;
+await stage("MR", { link: "https://gitlab.example.com/a/b/-/merge_requests/7" });
+const said = await comments();
+await waiting("Ines to approve");
+while (!(await comments()).length) await sleep("4h");
+return { answer: a, did, said };
+`;
 const ASKS = `export const meta = { name: "e2e-asks" };
 await run\`rm -rf /tmp/swan-e2e-nothing\`;
 return "ran";
@@ -82,6 +102,16 @@ beforeAll(async () => {
     path.join(home, "personas", "e2e.yaml"),
     `name: E2E\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: false }\nschedules:\n  - { name: morning, every: 1d, prompt: "codeblock please" }\npermissions:\n  default: ask\n  allow: ["bash(echo *)", "run_playbook(e2e-*)"]\n  deny: ["run_playbook(forbidden)"]\n`,
   );
+  repo = await fs.mkdtemp(path.join(os.tmpdir(), "swan-goal-repo-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=a", "-c", "user.email=a@b.c", ...args]);
+  git("init", "-q", "-b", "main");
+  await fs.writeFile(path.join(repo, "README"), "hi\n");
+  git("add", "-A");
+  git("commit", "-qm", "first");
+  await fs.writeFile(
+    path.join(home, "personas", "goals.yaml"),
+    `name: Goals\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: false }\nfolders:\n  - { path: ${JSON.stringify(repo)}, mode: rw }\npermissions:\n  default: ask\n  allow: [write_file, "bash(grep *)", "bash(git *)"]\n`,
+  );
   const env = { ...process.env, PH_HOME: home, FAKE_MODEL_PORT: String(modelPort) };
   procs.push(spawn(tsx, ["scripts/fake-model.ts"], { cwd: server, env, stdio: "ignore" }));
   const srv = spawn(tsx, ["src/index.ts"], { cwd: server, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -94,10 +124,12 @@ beforeAll(async () => {
   token = (await fs.readFile(path.join(home, "api-token"), "utf8")).trim();
   await until(async () => (await api<{ available: boolean }>("GET", "/api/runtime")).available, "the workspace runtime");
   for (const [name, src] of [["e2e-demo", DEMO], ["e2e-mute", MUTE], ["e2e-asks", ASKS], ["e2e-on", ON], ["e2e-accept", ACCEPT]]) await api("PUT", `/api/personas/e2e/playbooks/${name}`, { source: src });
+  await api("PUT", "/api/personas/goals/playbooks/ticket-to-mr", { source: GOAL });
 }, 90_000);
 
 afterAll(() => {
   for (const p of procs) p.kill("SIGTERM");
+  if (repo) rmSync(repo, { recursive: true, force: true });
 });
 
 const finished = (id: string) => until(async () => {
@@ -191,4 +223,54 @@ describe("playbooks end to end", () => {
     await api("POST", `/api/sessions/${ask.sessionId}/approvals/${ask.toolUseId}`, { decision: "allow" });
     expect((await finished(card.runId)).run.result).toEqual({ before: "ApprovalError", after: "ran" });
   });
+
+  it("takes a goal from its ticket to the end: plan, the agent's stages, checks, a checkout of its own", async () => {
+    const [pb] = await api<{ goal?: { from: string } }[]>("GET", "/api/playbooks?personaId=goals");
+    expect(pb!.goal).toEqual({ from: "ticket" });
+    const { id } = await api<RunSummary>("POST", "/api/personas/goals/playbooks/ticket-to-mr/run", { inputs: { ticket: "PROJ-7" } });
+    const run = async () => (await api<RunDetail>("GET", `/api/runs/${id}`)).run;
+    const when = async (ok: (r: RunSummary) => unknown, what: string) => {
+      for (let i = 0; i < 120; i++) {
+        const r = await run();
+        if (ok(r)) return r;
+        if (["failed", "done"].includes(r.status)) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      throw new Error(`no ${what}: ${JSON.stringify(await api<RunDetail>("GET", `/api/runs/${id}`)).slice(-6000)}`);
+    };
+    const need = (kind: string) => when((r) => r.need?.kind === kind, `need of kind ${kind}`);
+
+    const plan = await need("ask");
+    expect(plan.goal).toMatchObject({ title: "Write the word", checkout: { branch: "proj-7" } });
+    expect(plan.goal!.stages.map((s) => `${s.name}:${s.status}`)).toEqual(["Plan:current", "Word:todo", "MR:todo"]);
+    expect(plan.need).toMatchObject({ what: "Approve the plan", detail: "Write **right** into `out.txt`.", options: ["Approve plan", "Send back"] });
+    await api("POST", `/api/runs/${id}/reply`, { need: plan.need!.id, option: "Approve plan" });
+
+    // The agent's own question, then a check that fails once.
+    const q = await need("question");
+    expect(q.need).toMatchObject({ what: "Which word?", options: ["right", "wrong"] });
+    await api("POST", `/api/runs/${id}/comment`, { text: "keep it short" });
+    await api("POST", `/api/runs/${id}/reply`, { need: q.need!.id, option: "right" });
+    const mr = await when((r) => r.waitingOn, "waiting for the MR");
+    expect(mr).toMatchObject({ waitingOn: { what: "Ines to approve" }, goal: { link: { label: "!7" } } });
+    const steps = (await api<RunDetail>("GET", `/api/runs/${id}`)).iterations.flatMap((i) => i.steps);
+    expect(steps.some((s) => s.kind === "agent" && s.label === "Fix content (try 2 of 3)")).toBe(true);
+
+    // Both tries in one context, with what the user said; the work is on a branch, beside the user's checkout.
+    const dir = path.join(home, "playbooks", "runs", id);
+    const ctx = await fs.readFile(path.join(dir, (await fs.readdir(dir)).find((f) => f.startsWith("ctx_"))!), "utf8");
+    for (const s of ["goal-build: do it", "The user chose: right.", "keep it short", '\\"content\\" fails']) expect(ctx, s).toContain(s);
+    const checkout = mr.goal!.checkout!.path;
+    expect(await fs.realpath(checkout)).toBe(path.join(await fs.realpath(repo), ".swan", "goals", "proj-7"));
+    await expect(fs.access(path.join(repo, "out.txt"))).rejects.toThrow();
+    expect(execFileSync("git", ["-C", repo, "status", "--porcelain"]).toString()).toBe("");
+
+    await api("POST", `/api/runs/${id}/comment`, { text: "merged" });
+    const d = await finished(id);
+    expect(d.run.result).toEqual({ answer: { option: "Approve plan" }, did: [["Word", "fixed"]], said: [] });
+    await until(async () => fs.access(checkout).then(() => false, () => true), "the checkout to go");
+    expect(execFileSync("git", ["-C", repo, "show", "proj-7:out.txt"]).toString()).toBe("right\n");
+    const w = await api<GoalWaits>("GET", "/api/goals/waits?days=7");
+    expect(w.rows.map((r) => [r.what, r.times])).toEqual(expect.arrayContaining([["Approve the plan", 1], ["Questions", 1]]));
+  }, 60_000);
 });

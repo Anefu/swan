@@ -186,6 +186,25 @@ const SCRIPTS: Record<string, Step[]> = {
     { tool: "result", args: { kind: "close", key: "close-512", text: "Close PROJ-1432? MR !512 merged and its pipeline passed." } },
     { text: "Answered." },
   ],
+  // A goal: its plan sets the stages; the work gets a check wrong, then right once told what failed.
+  "goal-plan": [
+    { tool: "stages", args: { stages: ["Word"] } },
+    { tool: "result", args: { text: "Write **right** into `out.txt`." } },
+  ],
+  '"content" fails': [
+    { tool: "write_file", args: { path: "out.txt", content: "right\n" } },
+    { tool: "result", args: { summary: "fixed" } },
+  ],
+  // A comment read mid-step starts this script: the model only looks at the last user message.
+  "keep it short": [
+    { tool: "write_file", args: { path: "out.txt", content: "wrong\n" } },
+    { tool: "result", args: { summary: "written" } },
+  ],
+  "goal-build": [
+    { tool: "ask_user", args: { question: "Which word?", options: [{ label: "right" }, { label: "wrong" }] } },
+    { tool: "write_file", args: { path: "out.txt", content: "wrong\n" } },
+    { tool: "result", args: { summary: "written" } },
+  ],
   "pb-run-demo": [
     { tool: "run_playbook", args: { name: "e2e-demo", inputs: { who: "Ada" }, wait: true } },
     { text: "The playbook finished." },

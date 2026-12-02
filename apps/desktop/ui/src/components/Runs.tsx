@@ -328,6 +328,9 @@ export function RunsPane({ onBack }: { onBack: () => void }) {
 const STEP_VERB: Record<RunStep["kind"], string> = {
   run: "run",
   agent: "agent",
+  ask: "ask",
+  comment: "comment",
+  stage: "stage",
   approve: "approve",
   notify: "notify",
   suggest: "suggest",

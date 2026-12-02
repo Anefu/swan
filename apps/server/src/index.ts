@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import type { LauncherMessage } from "@ph/shared";
+import type { LauncherMessage, PendingApproval } from "@ph/shared";
 import { ProviderRegistry } from "./agent/providers.js";
 import { SessionManager, type Presence } from "./agent/session.js";
 import { Hub, startApi } from "./api.js";
@@ -110,10 +110,15 @@ async function main() {
   // eslint-disable-next-line prefer-const
   let sessions: SessionManager;
   const presence: Presence = { away: false };
+  let tellRuns: (approvals: PendingApproval[]) => void = () => {}; // set once runs exist
   sessions = new SessionManager({
     settings, runtime, presence, proxy, connections, personas, skills, providers, memory, tracker, diffs, snapshots, usage, attachments, catalog,
     broadcast: hub.broadcast,
-    onApprovalsChanged: () => hub.broadcast({ type: "approvals.updated", approvals: sessions.pendingApprovals() }),
+    onApprovalsChanged: () => {
+      const approvals = sessions.pendingApprovals();
+      hub.broadcast({ type: "approvals.updated", approvals });
+      tellRuns(approvals);
+    },
   });
   memory.on("changed", (personaId) => hub.broadcast({ type: "memory.updated", personaId }));
   await sessions.loadAll();
@@ -133,6 +138,7 @@ async function main() {
   const inbox = new SuggestionInbox();
   await inbox.load();
   const runs = new RunManager(playbooks, new SessionRunHosts(sessions, inbox, (run, text, failed) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text, ...(failed ? { failed } : {}) })), inbox);
+  tellRuns = (approvals) => runs.approvalsChanged(approvals);
   playbooks.on("changed", (personaId) => hub.broadcast({ type: "playbooks.updated", personaId }));
   runs.on("updated", (run) => hub.broadcast({ type: "run.updated", run }));
   runs.on("step", (runId) => hub.broadcast({ type: "run.step", runId }));

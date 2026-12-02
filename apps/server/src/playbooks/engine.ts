@@ -13,7 +13,7 @@ export const quickjs = () => (loaded ??= newQuickJSWASMModuleFromVariant(variant
 /** An error a host call returns to the body, as one of the classes the body can catch. */
 export class HostError extends Error {
   constructor(
-    readonly kind: "RunError" | "LimitError" | "ApprovalError" | "OutputError" | "TimeoutError" | "PlaybookError" | "StopError",
+    readonly kind: "RunError" | "LimitError" | "ApprovalError" | "OutputError" | "TimeoutError" | "PlaybookError" | "StopError" | "CheckError",
     message: string,
     readonly extra?: Record<string, unknown>,
   ) {
@@ -49,8 +49,8 @@ delete globalThis.__host; delete globalThis.__hash; delete globalThis.__ms; dele
 class PlaybookError extends Error { constructor(message, extra) { super(message); this.name = "PlaybookError"; if (extra) Object.assign(this, extra); } }
 const named = (n) => class extends PlaybookError { constructor(m, e) { super(m, e); this.name = n; } };
 const RunError = named("RunError"), LimitError = named("LimitError"), ApprovalError = named("ApprovalError");
-const OutputError = named("OutputError"), TimeoutError = named("TimeoutError"), StopError = named("StopError");
-const ERRORS = { PlaybookError, RunError, LimitError, ApprovalError, OutputError, TimeoutError, StopError };
+const OutputError = named("OutputError"), TimeoutError = named("TimeoutError"), StopError = named("StopError"), CheckError = named("CheckError");
+const ERRORS = { PlaybookError, RunError, LimitError, ApprovalError, OutputError, TimeoutError, StopError, CheckError };
 class EndSignal { constructor(reason) { this.reason = reason; } }
 
 async function call(kind, args) {
@@ -125,11 +125,67 @@ function until(date) {
   if (isNaN(new RealDate(t).getTime())) throw new PlaybookError("until() takes a Date or an ISO date string");
   return call("sleep", { until: t, label: t });
 }
-function agent(o) {
+async function agent(o) {
   if (!o || typeof o.prompt !== "string" || !o.prompt.trim()) throw new PlaybookError("agent() needs a prompt");
   if (!o.output || typeof o.output !== "object") throw new PlaybookError("agent() needs output: the shape of its answer, e.g. { healthy: \"boolean\" }");
-  return call("agent", o);
+  const { check, tries, stuck, ...rest } = o;
+  if (check === undefined) return call("agent", rest);
+  if (!check || typeof check !== "object" || !Object.keys(check).length) throw new PlaybookError("agent() check: an object of named checks, e.g. { tests: () => run\x60npm test\x60 }");
+  const names = Object.keys(check);
+  for (const n of names) if (!(typeof check[n] === "function" || check[n] instanceof Command)) throw new PlaybookError("agent() check " + JSON.stringify(n) + ": a function or a run\x60…\x60");
+  if (tries !== undefined && !(Number.isInteger(tries) && tries > 0)) throw new PlaybookError("agent() tries: a whole number of 1 or more");
+  if (stuck !== undefined && stuck !== "wait" && stuck !== "throw") throw new PlaybookError("agent() stuck: \"wait\" (the default) or \"throw\"");
+  const max = tries === undefined ? 5 : tries;
+  await call("checks", { names, tries: max });
+  let r = await call("agent", { ...rest, keep: true });
+  for (let n = 1; ; n++) {
+    let bad = null;
+    for (const name of names) {
+      await call("checks", { name, status: "running" });
+      const why = await failed(check[name]);
+      await call("checks", { name, status: why === null ? "passed" : "failed", output: why === null ? undefined : why });
+      if (why !== null) { bad = { name, output: why }; break; }
+    }
+    if (!bad) return r.value;
+    let said;
+    if (n >= max) {
+      if (stuck === "throw") throw new CheckError(bad.name + " still fails after " + max + (max === 1 ? " try" : " tries"), { check: bad.name, output: bad.output });
+      said = (await call("stuck", { check: bad.name, output: bad.output, tries: max })).comment;
+      n = 0;
+    }
+    await call("checks", { names, tries: max, try: n + 1 });
+    r = await call("agent", { ...rest, keep: true, ref: r.ref, failed: bad, said });
+  }
 }
+// What a check found wrong, or null. A command that fails, false and a thrown OutputError or TimeoutError are failures; anything else thrown is the playbook's own mistake.
+async function failed(c) {
+  const last = (s) => { s = String(s || "").trim(); return s.length > 12000 ? "…" + s.slice(-12000) : s; };
+  try {
+    const v = typeof c === "function" ? await c() : await c;
+    if (v === false) return "The check returned false.";
+    if (v && typeof v === "object" && typeof v.code === "number" && v.code !== 0) return last(v.stdout + "\n" + v.stderr) || "exit code " + v.code;
+    return null;
+  } catch (e) {
+    if (e instanceof RunError) return last((e.stdout || "") + "\n" + (e.stderr || "")) || e.message;
+    if (e instanceof OutputError || e instanceof TimeoutError) return e.message;
+    throw e;
+  }
+}
+function ask(question, o) {
+  if (!question || typeof question !== "string") throw new PlaybookError("ask() needs a question");
+  o = o || {};
+  if (o.options !== undefined && !Array.isArray(o.options)) throw new PlaybookError("ask() options: a list of answers");
+  return call("ask", { question, detail: o.detail === undefined ? undefined : String(o.detail), options: (o.options || []).map(String), timeout: o.timeout === undefined ? undefined : ms(o.timeout) });
+}
+function comments() { return call("comments"); }
+function stage(name, o) {
+  if (!name || typeof name !== "string") throw new PlaybookError("stage() needs a name");
+  o = o || {};
+  const link = o.link === undefined ? undefined : typeof o.link === "string" ? { url: o.link } : { url: String(o.link.url), label: o.link.label === undefined ? undefined : String(o.link.label) };
+  return call("stage", { name, title: o.title === undefined ? undefined : String(o.title), link });
+}
+function nextStage() { return call("nextStage"); }
+function waiting(what) { return call("waiting", { what: what ? String(what) : "" }); }
 function approve(question, o) { return call("approve", { question: String(question), timeout: o && o.timeout !== undefined ? ms(o.timeout) : undefined }); }
 function notify(text) { return call("notify", { text: String(text) }); }
 function suggest(s) {
@@ -146,8 +202,8 @@ const log = (...a) => logOut(a.map(show).join(" "));
 globalThis.console = { log, info: log, warn: log, error: log, debug: log };
 
 const deepFreeze = (o) => { if (o && typeof o === "object") { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
-Object.assign(globalThis, { run, now, sleep, until, agent, approve, notify, suggest, decisions, checkpoint, end, playbook, hash, log,
-  PlaybookError, RunError, LimitError, ApprovalError, OutputError, TimeoutError, StopError, __EndSignal: EndSignal, __deepFreeze: deepFreeze });
+Object.assign(globalThis, { run, now, sleep, until, agent, ask, comments, stage, nextStage, waiting, approve, notify, suggest, decisions, checkpoint, end, playbook, hash, log,
+  PlaybookError, RunError, LimitError, ApprovalError, OutputError, TimeoutError, StopError, CheckError, __EndSignal: EndSignal, __deepFreeze: deepFreeze });
 })();
 `;
 

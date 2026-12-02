@@ -52,6 +52,7 @@ export class SubAgent {
   private steering: string[] = [];
   private ended = false;
   report = "";
+  steeredBy = "the agent that started you";
   /** Called whenever `run` changes. */
   onChange: () => void = () => {};
 
@@ -192,9 +193,14 @@ export class SubAgent {
     }
   }
 
+  /** Messages it ended without reading. */
+  unread(): string[] {
+    return this.steering.splice(0);
+  }
+
   private takeSteering(): ContentBlockParam[] {
     const msgs = this.steering.splice(0);
-    return [{ type: "text", text: "Message from the agent that started you:" }, ...msgs.map((m) => ({ type: "text" as const, text: m }))];
+    return [{ type: "text", text: `Message from ${this.steeredBy}:` }, ...msgs.map((m) => ({ type: "text" as const, text: m }))];
   }
 
   /** What the parent sees as a tool result or notification. */

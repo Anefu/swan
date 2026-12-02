@@ -44,6 +44,10 @@ const OnWatcher = z.strictObject({
   inputs: z.record(z.string(), z.unknown()).default({}),
 });
 
+export const STAGE_MAX = 40;
+export const AGENT_STAGES = "..."; // in meta.goal.stages: where the agent's own stages go
+const REF = /^[A-Za-z0-9_][A-Za-z0-9_./@{}^~-]*$/;
+
 export const MetaSchema = z.strictObject({
   name: z.string().regex(PLAYBOOK_NAME, "expected lowercase letters, digits and dashes"),
   description: z.string().default(""),
@@ -61,6 +65,15 @@ export const MetaSchema = z.strictObject({
     .default({}),
   whenAway: z.enum(["deny", "proceed"]).default("deny"),
   on: z.array(z.union([OnWatcher, OnSchedule])).default([]),
+  goal: z
+    .strictObject({
+      from: z.string().min(1),
+      stages: z.array(z.string().trim().min(1).max(STAGE_MAX)).max(20).default([]),
+      repo: z.string().min(1).optional(),
+      base: z.string().regex(REF, "expected a branch, tag or commit").optional(),
+      branch: z.string().min(1).max(200).optional(),
+    })
+    .optional(),
   key: z.string().optional(), // the input that names a run in lists ("ticket"); default: the first string input
 });
 export type Meta = z.infer<typeof MetaSchema>;
@@ -165,6 +178,16 @@ export async function parsePlaybook(source: string): Promise<Playbook> {
     const state = parseFields(meta.state, "meta.state");
     for (const [k, f] of Object.entries(state)) if (!f.hasDefault && !f.optional) throw new SpecError(`meta.state.${k}: state needs a default (or ?), so a run can start`);
     if (meta.key && !inputs[meta.key]) throw new SpecError(`meta.key: no input "${meta.key}"`);
+    if (meta.goal) {
+      const g = meta.goal;
+      const f = inputs[g.from];
+      if (!f) throw new SpecError(`meta.goal.from: no input "${g.from}"`);
+      if (f.base !== "string" || f.array) throw new SpecError(`meta.goal.from: "${g.from}" must be a string input`);
+      const also = Object.entries(inputs).find(([k, x]) => k !== g.from && !x.hasDefault && !x.optional);
+      if (also) throw new SpecError(`meta.inputs.${also[0]}: a goal starts from "${g.from}" alone, so its other inputs need a default (or ?)`);
+      if (new Set(g.stages).size !== g.stages.length) throw new SpecError("meta.goal.stages: each stage once");
+      if (!g.repo && (g.base || g.branch)) throw new SpecError("meta.goal: base and branch need repo, the folder of the repository");
+    }
     return { meta, inputs, state, body, hash: hashSource(source), source };
   } catch (e) {
     if (e instanceof SpecError) throw new PlaybookError(e.message);
@@ -172,7 +195,7 @@ export async function parsePlaybook(source: string): Promise<Playbook> {
   }
 }
 
-/** `${inputs.name}` (or `${name}`) in a concurrency key, from the run's inputs. */
+/** `${inputs.name}` (or `${name}`) filled in from the run's inputs: a concurrency key, a goal's repo or branch. */
 export function concurrencyKey(template: string, inputs: Record<string, unknown>): string {
   return template.replace(/\$\{\s*(?:inputs\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\}/g, (_, k: string) => String(inputs[k] ?? ""));
 }

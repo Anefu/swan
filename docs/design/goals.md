@@ -1,0 +1,160 @@
+# Design: goals
+
+Status: proposed, 2 Dec 2026. Nothing here is built.
+Screens: the "Goals" page of https://claude.ai/artifact/2MTnT3WzcfDybtAfbncp6A.
+
+Swan's home becomes a list of goals, usually tickets, each on its way to a merge request. You start a
+goal, answer what it asks, and get an MR. Conversations stay for side questions.
+
+A goal is a playbook run (docs/design/playbooks.md), shown differently. **The playbook is yours**: it
+decides the prompts and the checks (unit tests, the repo's e2e tests, lint). Swan ships no ticket-to-MR
+playbook; it shows any playbook that declares itself one. The stages belong to the goal, and its agent
+can change them.
+
+## The home screen
+
+- **Start**: one line, "Ticket or goal", and which playbook to use (the last one used is preselected).
+  Watchers and schedules start goals too, as they start playbooks today.
+- **Waiting for you**: goals that can't go on without you, the longest wait first. Each says what it
+  needs. Short answers are given in the row; a plan opens the goal. The Dock icon counts these.
+- **Working**: what each one is doing now, in a few words.
+- **Waiting on others**: a pipeline, a reviewer. Nothing for you to do.
+- **Merged this week**, folded, and how long goals waited for you.
+
+Each row shows the goal's own stages: the current one's name, over one segment per stage.
+
+Goals of every persona are in one list. Swan opens here once a goal playbook exists; until then it opens
+on the conversation, as today. The conversation list button and ⌘N still lead to conversations.
+
+## A goal's page
+
+The run page, with what matters first: the stages, what it needs from you, the checks, then what happened so
+far, newest first. Steps, state and commands are still there under "Watch the agent".
+
+- **A plan**: what changes, what it assumes, what must pass, and the stages it set. Approve it, or send
+  it back with a comment.
+- **Work**: each check with its result and tries; a failing one shows its last output.
+- **The MR**: its pipeline and approval, and a way to GitLab. Swan never merges.
+- **Comment**: the agent that is working reads it before its next step. If none is, the run wakes and
+  the playbook gets it from `comments()`.
+
+## Stages
+
+Stages are data on the goal, not fixed by Swan.
+
+- Every agent step in a goal has a `stages` tool: add, rename, reorder or drop stages that haven't started.
+  Finished stages and the current one stay as they are. A small fix may have two stages, a migration eight.
+- The playbook may name stages its own code runs, and where the agent's go:
+  `stages: ["Plan", "...", "Review", "MR"]`. The agent can't drop the named ones, because the code will run
+  them anyway. Leave `stages` out and the whole list is the agent's.
+- The playbook walks the agent's stages with `nextStage()`, so a stage the agent adds is really worked on,
+  with the playbook's checks.
+- You can edit the list on the goal's page, under the same rules.
+- Changes are listed under "So far". They don't need a new approval. The goal's limits (time, turns, spend)
+  hold however many stages there are.
+
+## What a playbook needs to say
+
+```ts
+export const meta = {
+  name: "ticket-to-mr",
+  inputs: { ticket: "string" },
+  goal: { from: "ticket", stages: ["Plan", "...", "Review", "MR"] },
+};
+
+const t = await run`jira issue view ${inputs.ticket} --raw`.json();
+await stage("Plan", { title: t.fields.summary });
+
+let plan, answer;
+const notes = [];
+do {
+  plan = await agent({ prompt: "Plan this ticket and set the stages the work needs.", sees: { t, plan, notes }, output: { text: "string" } });
+  answer = await ask("Approve the plan", { detail: plan.text, options: ["Approve plan", "Send back"] });
+  if (answer.comment) notes.push(answer.comment);
+} while (answer.option !== "Approve plan");
+
+let s;
+while ((s = await nextStage())) {
+  await agent({
+    prompt: `Do this stage of the plan: ${s}`,
+    sees: { t, plan, notes },
+    output: { summary: "string" },
+    check: {
+      "Unit tests": () => run`./gradlew test`,
+      "Payouts e2e": () => run`./gradlew :payouts:e2eTest`,
+      "Lint": () => run`./gradlew lint`,
+    },
+    tries: 5,
+  });
+}
+await stage("Review"); // …then stage("MR")
+```
+
+| New | Does |
+|---|---|
+| `meta.goal` | Lists the playbook's runs on the home screen. `from` is the input the typed text fills; `stages` is the starting list (optional). |
+| `stage(name, { title?, link? })` | Moves to a stage the code runs; also sets the goal's title and the MR's link. |
+| `nextStage()` | Moves to the agent's next stage and returns its name, or null when none are left. |
+| `ask(question, { detail?, options?, timeout? })` | Waits for an answer and returns `{ option?, comment? }`. With a timeout, the question is withdrawn and it returns null. `approve()` stays for a plain yes or no. |
+| `comments()` | Your comments since the last call. A new one ends the `sleep()` the run is in. |
+| `agent({ check, tries })` | When the agent says it is done, Swan runs the checks in order and stops at the first failure. The output goes back to **the same agent, with its context**, and all checks run again. After `tries` it throws `CheckError`. |
+| `waiting("others", why)` | Puts the run under "Waiting on others" until its next step. |
+
+In a goal, an agent may also ask you a question itself (`ask_user`, refused in playbook steps today).
+
+A goal that runs out of tries doesn't fail: if the playbook doesn't catch `CheckError`, the run pauses as
+"Stuck" and waits for you. Your comment goes to the same agent, with a fresh set of tries.
+
+**The checks are the playbook's, not the agent's.** The agent can change its stages, but not which commands
+run. It can still edit test files in the repo, since most tickets need new tests. A playbook that wants to
+protect some adds a check for it: `` run`git diff --exit-code origin/main -- e2e/` ``.
+
+## What goals replace
+
+**Suggestions** (the Overview card and its count, `suggest()` and `decisions()`). `ask()` covers them, and the
+question is in the goal's row instead of a second inbox. A playbook that shouldn't stop for an answer,
+such as `ticket-shepherd`, uses a timeout: `ask("Close PROJ-1432?", { options: ["Close", "Leave it"], timeout: "4h" })`,
+then looks at the ticket again. What was built for suggestions moves to `ask()`: the comment, waking the run,
+the Dock count, and letting a watcher's run ask for approvals once you have answered.
+
+**The tracker** (the Overview card, its pane, the `track` and `tracker_list` tools). A goal already holds its
+ticket, its MR and its status. Two things use the tracker today and need an answer first:
+
+- Watchers can repeat over tracked items (`forEach: { tracker: { kind: mr } }`, for new MR comments). This
+  becomes `forEach: { goals: mr }`. A goal's own playbook can also watch its MR itself.
+- The tracker can follow things no goal made, such as a colleague's MR. That becomes a goal of its own, with a
+  playbook that only watches.
+
+Order matters: goals ship first, then both are removed in a later release. That release updates
+`ticket-shepherd`. Live runs that still call `suggest()` pause and say what to change, watchers that still use
+the tracker show an error with the new form, and the tracker's files stay on disk.
+
+The Overview keeps the cards about the conversation, and Runs for schedules and watchers that aren't goals.
+
+## Waiting time
+
+Swan records when a run starts waiting for you and when you answer. The home screen shows the week's total;
+clicking it opens a small panel over the list that splits it by what was asked. A command you keep approving
+offers "Always allow…", which opens the usual rule dialog. Time while a goal waits on others isn't counted.
+
+## One checkout per goal
+
+Two goals in one repo would overwrite each other, so each needs its own git worktree and branch, removed
+once the MR is merged or the goal is stopped. Swan has nothing for this yet. Until it does, goals in the same
+repo run one at a time (`meta.concurrency`).
+
+## Build order
+
+1. `check` and `tries` on `agent()`, continuing in the same context, also after a restart.
+2. `meta.goal`, stages and the `stages` tool, `ask()`, `comments()`, `waiting()`.
+3. The home screen and the goal page.
+4. A checkout per goal.
+5. Waiting time.
+6. Remove suggestions and the tracker.
+
+## To decide
+
+1. **Opening screen.** Proposed: Goals, once a goal playbook exists.
+2. **Every persona in one list.** Proposed: yes, with the persona's name shown only when there are several.
+3. **Who sets up the checkout.** Proposed: Swan, from `meta.goal.repo`, so cleaning up doesn't depend on
+   each playbook.

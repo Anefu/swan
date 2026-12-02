@@ -8,7 +8,8 @@ import path from "node:path";
 import type { Decision, RunStatus, RunSummary } from "@ph/shared";
 import { nowIso, randomId, wildcardMatch } from "../util.js";
 import { HostError } from "./engine.js";
-import { limitsOf, PlaybookRun, TemporaryError, type AgentRequest, type CommandRequest, type RunEnv } from "./runner.js";
+import { goalOf } from "./goal.js";
+import { limitsOf, PlaybookRun, TemporaryError, type AgentRequest, type CommandRequest, type Reply, type RunEnv } from "./runner.js";
 import { parsePlaybook, runKey, type Playbook } from "./source.js";
 import { withDefaults } from "./spec.js";
 import { RunFiles, type RecordEntry } from "./store.js";
@@ -18,6 +19,12 @@ export interface Fake {
   run?: string; // a glob over the command line
   agent?: string; // a glob over the prompt
   approve?: string; // a glob over the question
+  ask?: string; // a glob over what it asks (ask(), an agent's question, "… still fails after 5 tries"): answered with option and comment
+  option?: string;
+  comment?: string;
+  unanswered?: boolean; // ask() with a timeout: nobody answers
+  stages?: string[]; // agent: the stages it sets
+  asks?: { question: string; options: string[] }; // agent: what it asks the user before it answers
   playbook?: string; // a name
   stdout?: string;
   json?: unknown; // stdout as JSON
@@ -41,6 +48,7 @@ export interface TestCase {
   fakes?: Fake[];
   record?: RecordEntry[]; // a real run's record: answers in order, exactly
   decisions?: Decision[][]; // what decisions() returns, call by call
+  comments?: string[]; // what the user said on the run's page before it started
   away?: boolean; // nobody at Swan: when-present approvals follow whenAway
   origin?: RunSummary["origin"]["kind"];
   spend?: { week: number | null; total: number | null };
@@ -54,6 +62,7 @@ export interface TestCase {
     suggest?: string[];
     state?: Record<string, unknown>;
     iterations?: number;
+    stages?: string[]; // a goal's stages at the end, as "name: status"
   };
 }
 
@@ -62,11 +71,12 @@ export interface TestOutcome {
   status: RunStatus;
   detail: string;
   result: unknown;
-  calls: string[]; // "run <line>", "agent <prompt>", "approve <question>", "playbook <name>"
+  calls: string[]; // "run <line>", "agent <prompt>", "fix <check>", "ask <question>", "approve <question>", "playbook <name>"
   notifications: string[];
   suggestions: string[];
   state: Record<string, unknown> | null;
   iterations: number;
+  stages: string[];
   failures: string[]; // expectations that didn't hold
 }
 
@@ -89,7 +99,7 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
   const recorded = c.record ? [...c.record].filter((e) => e.done) : null;
   let decisionCalls = 0;
 
-  const take = (kind: "run" | "agent" | "approve" | "playbook", text: string): Fake | null => {
+  const take = (kind: "run" | "agent" | "ask" | "approve" | "playbook", text: string): Fake | null => {
     for (const f of c.fakes ?? []) {
       const pat = f[kind];
       if (pat === undefined || (used.has(f) && !f.repeat)) continue;
@@ -127,15 +137,17 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
       return { code: computed?.code ?? f.code ?? 0, stdout, stderr: computed?.stderr ?? f.stderr ?? "" };
     },
     async agent(r: AgentRequest) {
-      calls.push(`agent ${firstLine(r.prompt)}`);
+      calls.push(r.followUp ? `fix ${/and "(.*?)" fails/.exec(r.followUp)?.[1] ?? ""}` : `agent ${firstLine(r.prompt)}`);
       const rec = fromRecord("agent");
       let value: unknown;
-      if (rec) value = rec.value;
+      if (rec) value = r.keep ? (rec.value as { value: unknown }).value : rec.value;
       else {
         const f = take("agent", r.prompt);
         if (!f) throw new Error(`no fake for agent "${firstLine(r.prompt)}"`);
         if (f.temporary) throw new TemporaryError(f.temporary);
-        value = f.fn ? await f.fn({ prompt: r.prompt, sees: r.sees }) : f.output;
+        if (f.stages) r.goal?.setStages(f.stages);
+        const said = f.asks ? await r.goal?.ask(f.asks) : undefined;
+        value = f.fn ? await f.fn({ prompt: r.prompt, sees: r.sees, followUp: r.followUp, notes: r.notes, said }) : f.output;
       }
       const bad = r.validate(value);
       if (bad) throw new HostError("OutputError", `the agent's answer doesn't match output: ${bad}`);
@@ -148,6 +160,16 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
       const f = take("approve", r.question);
       if (!f) throw new Error(`no fake for approve "${firstLine(r.question)}"`);
       return f.answer ?? true;
+    },
+    async reply(n) {
+      calls.push(`ask ${firstLine(n.what)}`);
+      const rec = n.kind === "ask" ? fromRecord("ask") : undefined;
+      if (rec) return rec.value as Reply | null;
+      const f = take("ask", n.what);
+      if (!f) throw new Error(`no fake for ask "${firstLine(n.what)}"`);
+      if (f.unanswered) return null;
+      const computed = (await answer(f, n)) as Reply | undefined;
+      return computed ?? { ...(f.option !== undefined ? { option: f.option } : {}), ...(f.comment !== undefined ? { comment: f.comment } : {}) };
     },
     async notify(text) {
       notifications.push(text);
@@ -209,6 +231,7 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
     usdWeek: 0,
     usdTotal: 0,
     limits: limitsOf(pb),
+    ...(pb.meta.goal ? { goal: goalOf(pb, inputs) } : {}),
   };
   const files = new RunFiles(dir);
   await files.ensure();
@@ -219,6 +242,7 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
     latest: async () => null,
     version: async () => pb,
   });
+  if (c.comments) await files.saveComments(c.comments.map((text) => ({ text, at: started })));
   try {
     await run.start();
   } finally {
@@ -236,6 +260,7 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
     suggestions,
     state: d.state,
     iterations: run.summary.iterations,
+    stages: run.summary.goal?.stages.map((s) => `${s.name}: ${s.status}`) ?? [],
     failures,
   };
   const e = c.expect ?? {};
@@ -258,6 +283,7 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
   inOrder("notify", notifications, e.notify);
   inOrder("suggest", suggestions, e.suggest);
   if (e.state && !equal(out.state, { ...out.state, ...e.state })) failures.push(`state: expected ${JSON.stringify(e.state)} in ${JSON.stringify(out.state)}`);
+  if (e.stages && !equal(out.stages, e.stages)) failures.push(`stages: expected ${JSON.stringify(e.stages)}, got ${JSON.stringify(out.stages)}`);
   if (e.iterations !== undefined && out.iterations !== e.iterations) failures.push(`iterations: expected ${e.iterations}, got ${out.iterations}`);
   return out;
 }

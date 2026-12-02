@@ -21,6 +21,13 @@ export interface RecordEntry {
   wakeAt?: string; // sleep: when it ends, fixed when it starts
 }
 
+/** Something the user said on the run's page. */
+export interface Comment {
+  text: string;
+  at: string;
+  steered?: boolean; // the agent at work has it; dropped once that step ends
+}
+
 export interface SavedState {
   n: number; // checkpoints so far
   state: Record<string, unknown>;
@@ -28,6 +35,11 @@ export interface SavedState {
   hash: string; // the version that saved it
   edits: { at: string; by: "user" }[];
 }
+
+const contextName = (ref: string) => {
+  if (!/^ctx_[A-Za-z0-9]+$/.test(ref)) throw new Error("bad context name");
+  return ref;
+};
 
 export const playbookDirs = {
   root: () => path.join(paths.home, "playbooks"),
@@ -150,6 +162,33 @@ export class RunFiles {
       return JSON.parse(await fs.readFile(this.f("steps.json"), "utf8")) as RunIteration[];
     } catch {
       return [];
+    }
+  }
+
+  saveComments(c: Comment[]) {
+    const text = JSON.stringify(c);
+    return this.w(this.stateQ, () => writeFileAtomic(this.f("comments.json"), text, 0o600));
+  }
+
+  async loadComments(): Promise<Comment[]> {
+    try {
+      return JSON.parse(await fs.readFile(this.f("comments.json"), "utf8")) as Comment[];
+    } catch {
+      return [];
+    }
+  }
+
+  /** An agent step's context, kept for another try after a failed check. */
+  saveContext(ref: string, messages: unknown) {
+    const text = JSON.stringify(messages);
+    return this.w(this.stateQ, () => writeFileAtomic(this.f(`${contextName(ref)}.json`), text, 0o600));
+  }
+
+  async loadContext<T>(ref: string): Promise<T | null> {
+    try {
+      return JSON.parse(await fs.readFile(this.f(`${contextName(ref)}.json`), "utf8")) as T;
+    } catch {
+      return null;
     }
   }
 

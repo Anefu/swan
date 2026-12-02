@@ -1,15 +1,18 @@
 // Every run of every persona: starting (by hand, from an agent, from a trigger), concurrency keys,
 // resuming after a restart, pause / resume / stop, spend, and what the app sees.
 
-import type { ChatItem, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary, SessionSummary, Suggestion } from "@ph/shared";
+import type { ChatItem, GoalWaits, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary, SessionSummary, Suggestion } from "@ph/shared";
 import { RUN_LIVE } from "@ph/shared";
 import { debounce, errMsg, log, nowIso, randomId, TypedEmitter } from "../util.js";
+import type { StepContext } from "../agent/session.js";
+import { goalOf } from "./goal.js";
 import { PlaybookNotRunnable, type PlaybookLibrary } from "./library.js";
-import { limitsOf, PlaybookRun, type RunEnv } from "./runner.js";
+import { limitsOf, PlaybookRun, type Reply, type RunEnv } from "./runner.js";
 import { concurrencyKey, runKey, type Playbook } from "./source.js";
 import { withDefaults } from "./spec.js";
 import type { RunFiles } from "./store.js";
 import type { SuggestionInbox } from "./suggestions.js";
+import { WaitLog } from "./waits.js";
 
 /** What the manager needs from Swan's sessions for each run. */
 export interface RunHosts {
@@ -20,7 +23,7 @@ export interface RunHosts {
   /** What the turn's agent said last, for the end of a turn run. */
   lastText(sessionId: string): string;
   interrupt(sessionId: string): void;
-  env(run: () => RunSummary, extras: { playbook: (name: string, inputs: Record<string, unknown>, signal: AbortSignal) => ReturnType<RunEnv["playbook"]>; spend: RunEnv["spend"]; plan: (steps: RunStep[]) => void }): RunEnv;
+  env(run: () => RunSummary, extras: { playbook: (name: string, inputs: Record<string, unknown>, signal: AbortSignal) => ReturnType<RunEnv["playbook"]>; spend: RunEnv["spend"]; plan: (steps: RunStep[]) => void; context: { load: (ref: string) => Promise<StepContext | null>; save: (ref: string, c: StepContext) => Promise<void> } }): RunEnv;
   items(sessionId: string): ChatItem[];
   approvals(sessionId: string): PendingApproval[];
   /** The conversation a run reports to, and the plan list there. */
@@ -29,6 +32,8 @@ export interface RunHosts {
   notify(run: RunSummary, text: string, failed?: boolean): void;
   /** The run sleeps for a while or ended: its sandbox can go. */
   idle(sessionId: string): void;
+  /** The run ended; `clean`: a checkout of its own goes too. */
+  ended(sessionId: string, clean: boolean): Promise<void>;
 }
 
 export class RunRefused extends Error {}
@@ -56,6 +61,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     private lib: PlaybookLibrary,
     private hosts: RunHosts,
     readonly suggestions: SuggestionInbox,
+    readonly waits = new WaitLog(),
   ) {
     super();
   }
@@ -88,12 +94,14 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       playbook: (name, inputs, signal) => this.child(run.summary, name, inputs, signal),
       spend: () => this.spendOf(run.summary.id),
       plan: (steps) => this.plan(run.summary, steps),
+      context: { load: (ref) => files.loadContext<StepContext>(ref), save: (ref, c) => files.saveContext(ref, c) },
     });
     const run: PlaybookRun = new PlaybookRun(s, files, env, {
       changed: (r) => this.changed(r),
       stepsChanged: () => this.stepped(r.id),
       latest: () => this.lib.latestApproved(r.personaId, r.playbook),
       version: (h) => this.lib.version(h),
+      waited: (w) => void this.waits.add(w),
     });
     const r = s;
     this.runs.set(s.id, run);
@@ -109,13 +117,14 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   private changed(r: RunSummary) {
     this.emit("updated", this.withSpend(r));
     if (r.status === "sleeping" && r.wakeAt && Date.parse(r.wakeAt) - Date.now() > LONG_SLEEP_MS) this.hosts.idle(r.sessionId);
+    this.idleWhileAsking(r);
     if (RUN_LIVE.includes(r.status)) return;
     // Ended.
     const run = this.runs.get(r.id);
     if (!run) return;
     this.runs.delete(r.id);
     this.finished.set(r.id, r);
-    this.hosts.idle(r.sessionId);
+    void this.hosts.ended(r.sessionId, r.status !== "failed");
     void this.suggestions.dropRun(r.id);
     if (r.origin.sessionId) this.hosts.setPlan(r.origin.sessionId, undefined);
     // Waiters hear of the end once it is on disk.
@@ -131,6 +140,24 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     // The next run waiting for the same key.
     const key = this.keyOf(r);
     if (key) for (const q of this.runs.values()) if (q.summary.status === "queued" && this.keyOf(q.summary) === key) return this.startQueued(q);
+  }
+
+  private asking = new Map<string, NodeJS.Timeout>();
+
+  /** A question may wait for days: between steps, the sandbox stops after a while, as in a long sleep. */
+  private idleWhileAsking(r: RunSummary) {
+    const id = r.need && (r.need.kind === "ask" || r.need.kind === "stuck") ? r.need.id : null;
+    const key = `${r.id}/${id}`;
+    if (id && this.asking.has(key)) return;
+    for (const [k, t] of this.asking) {
+      if (!k.startsWith(`${r.id}/`)) continue;
+      clearTimeout(t);
+      this.asking.delete(k);
+    }
+    if (!id) return;
+    const t = setTimeout(() => !this.runs.get(r.id)?.working && this.hosts.idle(r.sessionId), LONG_SLEEP_MS);
+    t.unref();
+    this.asking.set(key, t);
   }
 
   private waitedFor = new Set<string>(); // runs whose result goes back as a tool result, not a message
@@ -228,6 +255,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       usdWeek: 0,
       usdTotal: 0,
       limits: limitsOf(pb),
+      ...(pb.meta.goal ? { goal: goalOf(pb, inputs) } : {}),
       ...(key ? { concurrencyKey: key } : {}),
     };
     const files = this.lib.store.files(id);
@@ -390,6 +418,40 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     else if (action === "wake") r.wake();
     else throw new Error(`unknown action ${action}`);
     return this.withSpend(r.summary);
+  }
+
+  private live(id: string): PlaybookRun {
+    const r = this.runs.get(id);
+    if (!r) throw new Error(`run ${id} isn't running`);
+    return r;
+  }
+
+  /** Answer ask(), an agent's question, or a run that is stuck. */
+  reply(id: string, needId: string, r: Reply): RunSummary {
+    const run = this.live(id);
+    run.reply(needId, r);
+    return this.withSpend(run.summary);
+  }
+
+  async comment(id: string, text: string): Promise<RunSummary> {
+    const run = this.live(id);
+    await run.comment(text);
+    return this.withSpend(run.summary);
+  }
+
+  setStages(id: string, names: string[]): RunSummary {
+    const run = this.live(id);
+    run.setStages(names, "user");
+    return this.withSpend(run.summary);
+  }
+
+  /** Approval cards changed: each run hears of its own. */
+  approvalsChanged(list: PendingApproval[]) {
+    for (const r of this.runs.values()) r.approvalsChanged(list.filter((a) => a.sessionId === r.summary.sessionId));
+  }
+
+  waited(days: number): Promise<GoalWaits> {
+    return this.waits.summary(days);
   }
 
   /** Answer a suggestion; its run wakes to read it. */

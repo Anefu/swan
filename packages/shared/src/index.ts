@@ -174,6 +174,7 @@ export interface SessionSummary {
   title: string;
   trigger?: string; // started by this schedule or watcher, not by the user
   runId?: string; // hosts a run (a playbook's, or a schedule's or watcher's turn): shown on the run's page, not in the list
+  checkout?: string; // the goal's own git worktree, in the sandbox: its commands and agents work there
   status: SessionStatus;
   statusDetail?: string; // e.g. the error text, or "starting MCP server github"
   createdAt: string;
@@ -986,6 +987,7 @@ export interface PlaybookSummary {
   inputs: PlaybookInput[];
   on: string[]; // "schedule nightly", "watcher open-mrs": what starts it besides you
   errors: string[]; // the file can't be read as a playbook
+  goal?: { from: string }; // it can be started from the Goals screen; what is typed there goes to this input
   whenAway: "deny" | "proceed";
 }
 
@@ -1039,6 +1041,52 @@ export interface RunSummary {
   lastSuggestion?: string;
   result?: unknown; // what the body returned, or end()'s reason
   concurrencyKey?: string; // meta.concurrency.key with the inputs filled in
+  goal?: GoalState; // meta.goal: it is listed on the Goals screen
+  need?: RunNeed; // it can't go on without the user
+  waitingOn?: { what: string; since: string }; // waiting(): on a pipeline, a reviewer
+  checks?: RunChecks; // of the agent step it is in, or was in last
+}
+
+// ---------- Goals ----------
+// A goal is a playbook run whose meta has `goal` (docs/design/goals.md). Its stages belong to the goal:
+// the playbook names the ones its code runs, the agent sets the rest.
+
+export type GoalStageStatus = "todo" | "current" | "done" | "skipped";
+export interface GoalStage {
+  name: string;
+  status: GoalStageStatus;
+  code?: boolean; // named by the playbook, whose code runs it: the agent and the user can't change it
+}
+export interface GoalState {
+  title: string;
+  link?: { label: string; url: string }; // the merge request, once there is one
+  stages: GoalStage[];
+  slot: number; // where the agent's stages go: after this many of the playbook's
+  checkout?: { path: string; branch: string }; // in the sandbox
+}
+
+/** What a run waits for the user with. */
+export interface RunNeed {
+  id: string; // a reply names it, so an answer never reaches a later question
+  kind: "ask" | "question" | "stuck" | "approval" | "paused"; // ask(); the agent's own question; out of tries; a command; an error
+  what: string;
+  detail?: string; // markdown
+  options?: string[];
+  tool?: string; // approval: what it wants to use; the card is in the run's session
+  since: string;
+}
+
+export interface RunChecks {
+  try: number;
+  tries: number;
+  list: { name: string; status: "todo" | "running" | "passed" | "failed"; failures: number; durationMs?: number; output?: string }[];
+}
+
+/** How long runs waited for the user, by what they asked for. */
+export interface GoalWaits {
+  days: number;
+  totalMs: number;
+  rows: { what: string; kind: RunNeed["kind"]; command?: boolean; times: number; typicalMs: number; totalMs: number }[];
 }
 
 export interface RunLimits {
@@ -1049,7 +1097,7 @@ export interface RunLimits {
   usdPerWeek?: number;
 }
 
-export type RunStepKind = "run" | "agent" | "approve" | "notify" | "suggest" | "decisions" | "sleep" | "checkpoint" | "end" | "playbook" | "log" | "error";
+export type RunStepKind = "run" | "agent" | "ask" | "comment" | "stage" | "approve" | "notify" | "suggest" | "decisions" | "sleep" | "checkpoint" | "end" | "playbook" | "log" | "error";
 
 export interface RunStep {
   id: string;

@@ -1,0 +1,279 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { RunSummary } from "@ph/shared";
+import { describe, expect, it } from "vitest";
+import { checkoutOf, enterStage, goalOf, nextStage, openStages, setStages } from "./goal.js";
+import { limitsOf, PlaybookRun, type AgentRequest, type RunEnv, type Wait } from "./runner.js";
+import { parsePlaybook } from "./source.js";
+import { RunFiles } from "./store.js";
+import { runCase } from "./testing.js";
+
+const GOAL = `{ name: "t", inputs: { ticket: "string" }, goal: { from: "ticket", stages: ["Plan", "...", "Review", "MR"] } }`;
+const pbOf = (body: string, meta = GOAL) => parsePlaybook(`export const meta = ${meta};\n${body}`);
+const show = (g: { stages: { name: string; status: string }[] }) => g.stages.map((s) => `${s.name}:${s.status}`).join(" ");
+
+describe("a goal's stages", () => {
+  it("start with the playbook's, and the agent's go where it says", async () => {
+    let g = goalOf(await pbOf(""), { ticket: "PROJ-1" })!;
+    expect(g.title).toBe("PROJ-1");
+    g = enterStage(g, "Plan");
+    g = setStages(g, ["API", "Dashboard"]);
+    expect(show(g)).toBe("Plan:current API:todo Dashboard:todo Review:todo MR:todo");
+    const a = nextStage(g, false);
+    expect(a.name).toBe("API");
+    // What has begun stays; the rest is the agent's to change.
+    g = setStages(a.goal, ["Docs", "Dashboard"]);
+    expect(show(g)).toBe("Plan:done API:current Docs:todo Dashboard:todo Review:todo MR:todo");
+    expect(openStages(g)).toEqual(["Docs", "Dashboard"]);
+    expect(() => setStages(g, ["review"])).toThrow(/already a stage "review"/);
+    expect(() => setStages(g, ["x".repeat(60)])).toThrow(/too long/);
+    expect(() => setStages(g, Array.from({ length: 30 }, (_, i) => `s${i}`))).toThrow(/at most 20/);
+    g = nextStage(nextStage(g, false).goal, false).goal;
+    const last = nextStage(g, false);
+    expect(last.name).toBeNull();
+    expect(show(enterStage(last.goal, "Review"))).toBe("Plan:done API:done Docs:done Dashboard:done Review:current MR:todo");
+  });
+
+  it("are all the agent's when the playbook names none, and grow at the end", async () => {
+    let g = goalOf(await pbOf("", `{ name: "t", inputs: { x: "string" }, goal: { from: "x" } }`), { x: "Tidy up" })!;
+    g = nextStage(setStages(g, ["One"]), false).goal;
+    g = setStages(nextStage(g, false).goal, ["Two"]);
+    expect(show(g)).toBe("One:done Two:todo");
+  });
+
+  it("give the agent's stage again after a restart from the top, and mark what was never reached", async () => {
+    let g = setStages(enterStage(goalOf(await pbOf(""), { ticket: "x" })!, "Plan"), ["A", "B"]);
+    g = nextStage(g, false).goal;
+    expect(nextStage(g, true).name).toBe("A");
+    expect(show(enterStage(g, "MR"))).toBe("Plan:done A:done B:skipped Review:skipped MR:current");
+  });
+
+  it("a goal starts from one input, and names its branch after it", async () => {
+    await expect(pbOf("", `{ name: "t", inputs: { a: "string", b: "string" }, goal: { from: "a" } }`)).rejects.toThrow(/starts from "a" alone/);
+    await expect(pbOf("", `{ name: "t", goal: { from: "a" } }`)).rejects.toThrow(/no input "a"/);
+    const pb = await pbOf("", `{ name: "t", inputs: { ticket: "string", repo: "string = api" }, goal: { from: "ticket", repo: "\${inputs.repo}" } }`);
+    expect(checkoutOf(pb, { ticket: "PROJ-12", repo: "api" }, "run_abcdef123")).toEqual({ repo: "api", branch: "proj-12" });
+    expect(checkoutOf(pb, { ticket: "Drop $(rm -rf /) the ..old column!", repo: "api" }, "run_1")!.branch).toBe("drop-rm-rf-the-old-column");
+    expect(checkoutOf(pb, { ticket: "???", repo: "api" }, "run_abcdef123")!.branch).toBe("goal-def123");
+  });
+});
+
+const CHECKED = "return await agent({ prompt: 'build', output: { ok: 'boolean' }, check: { unit: () => run`unit`, e2e: run`e2e` }, tries: 3 });";
+
+describe("agent() checks", () => {
+  it("sends a failure back to the same agent and runs every check again", async () => {
+    const o = await runCase(await pbOf(CHECKED), {
+      name: "x",
+      inputs: { ticket: "x" },
+      fakes: [{ agent: "build", output: { ok: true }, repeat: true }, { run: "unit", repeat: true }, { run: "e2e", code: 1, stdout: "expected 2 but was 3" }, { run: "e2e" }],
+    });
+    expect(o.status, o.detail).toBe("done");
+    expect(o.result).toEqual({ ok: true });
+    expect(o.calls).toEqual(["agent build", "run unit", "run e2e", "fix e2e", "run unit", "run e2e"]);
+  });
+
+  it("waits as stuck after the last try, and goes on with what the user says", async () => {
+    let told = "";
+    const o = await runCase(await pbOf(CHECKED.replace("tries: 3", "tries: 1")), {
+      name: "x",
+      inputs: { ticket: "x" },
+      fakes: [{ agent: "build", output: { ok: true } }, { agent: "build", fn: (r) => ((told = (r as { followUp: string }).followUp), { ok: true }) }, { run: "unit", code: 2, stderr: "no such module" }, { run: "unit" }, { run: "e2e" }, { ask: "unit still fails after 1 try", comment: "install it first" }],
+    });
+    expect(o.status, o.detail).toBe("done");
+    expect(o.calls).toEqual(["agent build", "run unit", "ask unit still fails after 1 try", "fix unit", "run unit", "run e2e"]);
+    expect(told).toContain("no such module");
+    expect(told).toContain("install it first");
+  });
+
+  it("can throw CheckError instead, and a mistake in a check isn't a failed check", async () => {
+    const thrown = await pbOf("try { await agent({ prompt: 'b', output: { ok: 'boolean' }, check: { unit: async () => (await run`unit`.nothrow()) }, tries: 2, stuck: 'throw' }); } catch (e) { return [e.name, e.check, e.output]; }");
+    const o = await runCase(thrown, { name: "x", inputs: { ticket: "x" }, fakes: [{ agent: "b", output: { ok: true }, repeat: true }, { run: "unit", code: 1, stdout: "bad", repeat: true }] });
+    expect(o.result).toEqual(["CheckError", "unit", "bad"]);
+    const typo = await pbOf("await agent({ prompt: 'b', output: { ok: 'boolean' }, check: { unit: () => nope() } });");
+    const p = await runCase(typo, { name: "x", inputs: { ticket: "x" }, fakes: [{ agent: "b", output: { ok: true }, repeat: true }] });
+    expect(p.detail).toMatch(/nope/);
+    expect((await runCase(await pbOf("await agent({ prompt: 'b', output: { ok: 'boolean' }, check: {} });"), { name: "x", inputs: { ticket: "x" } })).detail).toMatch(/named checks/);
+  });
+});
+
+async function harness(body: string, env: Partial<RunEnv> = {}, meta = GOAL, origin: RunSummary["origin"]["kind"] = "hand") {
+  const pb = await pbOf(body, meta);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "goal-run-"));
+  const waits: Wait[] = [];
+  const inputs = { ticket: "PROJ-1" };
+  const ts = new Date().toISOString();
+  const base: RunEnv = {
+    command: async (r) => (r.started(), { code: 0, stdout: "", stderr: "" }),
+    agent: async () => ({ value: { ok: true }, turns: 1 }),
+    approve: async () => true,
+    notify: async () => {},
+    suggest: async () => "sg",
+    decisions: async () => [],
+    playbook: async () => ({ status: "done" }),
+    spend: () => ({ week: 0, total: 0 }),
+    now: () => Date.now(),
+    wait: (_t, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
+    timer: (_t, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
+    ...env,
+  };
+  const first: RunSummary = { id: "run_1", personaId: "p", playbook: "t", kind: "playbook", inputs, hash: pb.hash, version: 1, status: "queued", origin: { kind: origin, label: "x" }, sessionId: "s", startedAt: ts, updatedAt: ts, iterations: 0, turnsUsed: 0, usdWeek: 0, usdTotal: 0, limits: limitsOf(pb), goal: goalOf(pb, inputs) };
+  const make = async () => {
+    const files = new RunFiles(dir);
+    await files.ensure();
+    await files.flush();
+    const s = await files.loadSummary().catch(() => first);
+    return new PlaybookRun(s, files, base, { changed: () => {}, stepsChanged: () => {}, latest: async () => null, version: async () => pb, waited: (w) => waits.push(w) });
+  };
+  const until = async (cond: () => boolean, what: string) => {
+    for (let i = 0; i < 600; i++) {
+      if (cond()) return;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  };
+  return { make, until, waits, files: new RunFiles(dir) };
+}
+
+describe("asking the user", () => {
+  it("waits with the question, takes one of its answers, and records the wait", async () => {
+    const h = await harness("const a = await ask('Approve the plan', { detail: 'the plan', options: ['Approve', 'Send back'] }); return a;");
+    const run = await h.make();
+    const done = run.start();
+    await h.until(() => !!run.summary.need, "the question");
+    const need = run.summary.need!;
+    expect(need).toMatchObject({ kind: "ask", what: "Approve the plan", detail: "the plan", options: ["Approve", "Send back"] });
+    expect(run.summary.status).toBe("waiting");
+    expect(() => run.reply(need.id, { option: "Merge it" })).toThrow(/isn't one of the answers/);
+    expect(() => run.reply("ask_old", { option: "Approve" })).toThrow(/isn't waiting for that/);
+    expect(() => run.reply(need.id, {})).toThrow(/Choose an answer/);
+    run.reply(need.id, { option: "Send back", comment: "Keep the old field" });
+    await done;
+    expect(run.summary.result).toEqual({ option: "Send back", comment: "Keep the old field" });
+    expect(run.summary.need).toBeUndefined();
+    expect(h.waits).toMatchObject([{ kind: "ask", what: "Approve the plan", runId: "run_1" }]);
+  });
+
+  it("asks again after a restart, since the same moment, and not what was answered", async () => {
+    const h = await harness("const a = await ask('One', { options: ['x', 'y'] }); const b = await ask('Two', { options: ['x', 'y'] }); return [a.option, b.option];");
+    const one = await h.make();
+    void one.start();
+    await h.until(() => one.summary.need?.what === "One", "the first question");
+    one.reply(one.summary.need!.id, { option: "x" });
+    await h.until(() => one.summary.need?.what === "Two", "the second question");
+    const since = one.summary.need!.since;
+    one.detach();
+    expect(h.waits).toHaveLength(1);
+    const two = await h.make();
+    const done = two.start();
+    await h.until(() => two.summary.need?.what === "Two", "the question again");
+    expect(two.summary.need!.since).toBe(since);
+    two.reply(two.summary.need!.id, { option: "y" });
+    await done;
+    expect(two.summary.result).toEqual(["x", "y"]);
+  });
+
+  it("keeps an answer given after a checkpoint when the body starts again from the top", async () => {
+    const meta = GOAL.replace(`inputs:`, `state: { n: "number = 0" }, inputs:`);
+    const h = await harness("if (!state.n) { state.n = 1; await checkpoint(); } const a = await ask('Go?', { options: ['Go'] }); await run`work`; return a.option;", { command: async (r) => (r.started(), new Promise(() => {})) }, meta);
+    const one = await h.make();
+    void one.start();
+    await h.until(() => !!one.summary.need, "the question");
+    one.reply(one.summary.need!.id, { option: "Go" });
+    await h.until(() => one.working, "the command");
+    one.detach();
+    const two = await h.make();
+    void two.start();
+    await h.until(() => two.working || !!two.summary.need, "the command again");
+    expect(two.summary.need).toBeUndefined();
+    two.stop();
+  });
+
+  it("makes a watcher's run attended from an answer to the next question", async () => {
+    const seen: boolean[] = [];
+    const h = await harness("await run`a`; await ask('Go?', { options: ['Go'] }); await run`b`; await ask('More?', { options: ['No'], timeout: '1h' }); await run`c`;", { command: async (r) => (seen.push(r.unattended), r.started(), { code: 0, stdout: "", stderr: "" }), reply: async (n) => (n.what === "Go?" ? { option: "Go" } : null) }, GOAL, "watcher");
+    const run = await h.make();
+    await run.start();
+    expect(run.summary.status, run.summary.statusDetail).toBe("done");
+    expect(seen).toEqual([true, false, true]);
+  });
+
+  it("shows an approval a step waits on, and a pause on an error", async () => {
+    let go!: () => void;
+    const h = await harness("await run`helm diff x`;", { command: async (r) => (await new Promise<void>((res) => (go = res)), r.started(), { code: 0, stdout: "", stderr: "" }) });
+    const run = await h.make();
+    const done = run.start();
+    await h.until(() => run.working, "the command");
+    run.approvalsChanged([{ sessionId: "s", personaId: "p", toolUseId: "tu_1", name: "bash", inputPreview: "helm diff x", rule: "ask", since: new Date().toISOString() }]);
+    expect(run.summary.need).toMatchObject({ id: "tu_1", kind: "approval", what: "helm diff x", tool: "bash" });
+    run.approvalsChanged([]);
+    expect(run.summary.need).toBeUndefined();
+    expect(h.waits).toMatchObject([{ kind: "approval", what: "helm diff", command: true }]);
+    go();
+    await done;
+  });
+});
+
+describe("comments", () => {
+  it("reach the agent at work; when it ended first, the next step reads them", async () => {
+    const asked: AgentRequest[] = [];
+    const steered: string[] = [];
+    let end!: () => void;
+    const h = await harness("await agent({ prompt: 'a', output: { ok: 'boolean' } }); await agent({ prompt: 'b', output: { ok: 'boolean' } });", {
+      agent: async (r) => {
+        asked.push(r);
+        if (asked.length > 1) return { value: { ok: true }, turns: 1 };
+        r.reachable((t) => (steered.push(t), true));
+        await new Promise<void>((res) => (end = res));
+        return { value: { ok: true }, turns: 1, unread: ["too late"] };
+      },
+    });
+    const run = await h.make();
+    const done = run.start();
+    await h.until(() => asked.length === 1, "the first agent");
+    await run.comment("use the new API");
+    await run.comment("too late");
+    expect(steered).toEqual(["use the new API", "too late"]);
+    end();
+    await done;
+    expect(asked[1]!.notes).toEqual(["too late"]);
+    expect(await h.files.loadComments()).toEqual([]);
+  });
+
+  it("wake a sleeping run that reads them", async () => {
+    const h = await harness("for (;;) { const c = await comments(); if (c.length) return c[0].text; await sleep('4h'); }");
+    const run = await h.make();
+    const done = run.start();
+    await h.until(() => run.summary.status === "sleeping", "it to sleep");
+    await run.comment("Rename it");
+    await done;
+    expect(run.summary.result).toBe("Rename it");
+  });
+});
+
+describe("a goal", () => {
+  it("works through the stages its agent set, with the playbook's around them", async () => {
+    const body = `await stage("Plan", { title: "Show refunds" });
+const p = await agent({ prompt: "plan", output: { text: "string" } });
+await ask("Approve the plan", { detail: p.text, options: ["Approve", "Send back"] });
+const did = [];
+let s;
+while ((s = await nextStage())) { await agent({ prompt: "do " + s, output: { ok: "boolean" } }); did.push(s); }
+await stage("Review");
+await stage("MR", { link: "https://gitlab.example.com/a/b/-/merge_requests/538" });
+await waiting("Ines to approve");
+return did;`;
+    const o = await runCase(await pbOf(body), {
+      name: "x",
+      inputs: { ticket: "PROJ-1" },
+      fakes: [{ agent: "plan", output: { text: "the plan" }, stages: ["API", "Dashboard"] }, { ask: "Approve the plan", option: "Approve" }, { agent: "do API", output: { ok: true }, stages: ["Dashboard", "Docs"] }, { agent: "do *", output: { ok: true }, repeat: true }],
+      expect: { status: "done", stages: ["Plan: done", "API: done", "Dashboard: done", "Docs: done", "Review: done", "MR: done"] },
+    });
+    expect(o.failures).toEqual([]);
+    expect(o.result).toEqual(["API", "Dashboard", "Docs"]);
+  });
+
+  it("is refused in a playbook that isn't one", async () => {
+    expect((await runCase(await pbOf("await stage('x');", `{ name: "t" }`), { name: "x" })).detail).toMatch(/for goals/);
+  });
+});

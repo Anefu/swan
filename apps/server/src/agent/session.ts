@@ -266,13 +266,14 @@ function allowedByDefault(name: string): string | null {
   // Delegating: every call the sub-agent makes is still checked on its own.
   if (AGENT_TOOLS.has(name) || name === "ask_parent") return "sub-agent";
   // A playbook's agent step hands back its answer; listing playbooks only reads.
-  if (name === STEP_RESULT) return "playbook step";
+  if (name === STEP_RESULT || name === STAGES) return "playbook step";
   if (name === PLAYBOOK_LIST) return "playbooks";
   return null;
 }
 
 /** The tool a playbook's agent step answers with. */
 export const STEP_RESULT = "result";
+export const STAGES = "stages"; // a goal's agent sets the stages still to do
 
 export class Session {
   summary: SessionSummary;
@@ -826,6 +827,7 @@ export class Session {
     // Turns go ahead; requests that need the connection fail until the user signs in.
     for (const conn of prepared.needSignIn) void this.creds.signIn(conn);
     this.startedWith = this.containerSettings();
+    if (this.summary.checkout) this.workdir = this.summary.checkout;
     this.setStatus("idle");
   }
 
@@ -2634,6 +2636,61 @@ export class Session {
     if (!this.epoch) await this.openEpoch();
   }
 
+  /**
+   * A git worktree of the goal's own, on a new branch, inside the repository (.swan/goals, kept out of
+   * git status): the run's commands and agents work there, so two goals never touch the same files.
+   */
+  async stepCheckout(o: { repo: string; base?: string; branch: string; signal: AbortSignal }): Promise<{ path: string; branch: string }> {
+    await this.ensureStarted();
+    const sh = (line: string, timeoutMs: number) => this.deps.runtime.execShell(this.container!, line, { cwd: this.workdir, timeoutMs, signal: o.signal, maxOutput: 100_000 });
+    const q = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
+    const repo = q(path.posix.resolve(this.workdir, o.repo));
+    const root = await sh(`git -C ${repo} rev-parse --show-toplevel`, 30_000);
+    if (root.code !== 0) throw new Error(`meta.goal.repo: ${o.repo} isn't a git repository (${root.stderr.trim().split("\n").at(-1) ?? ""})`);
+    // Without a remote, or offline, it starts from what is there.
+    await sh(`GIT_TERMINAL_PROMPT=0 git -C ${repo} fetch --quiet origin`, 90_000).catch(() => {});
+    const r = await sh(
+      [
+        "set -e",
+        `cd ${q(root.stdout.trim())}`,
+        `want=${q(o.base ?? "")}`,
+        `if [ -n "$want" ]; then start=$(git rev-parse --verify --quiet "refs/remotes/origin/$want^{commit}" || git rev-parse --verify --quiet "$want^{commit}") || { echo "no branch, tag or commit $want" >&2; exit 1; }`,
+        `else start=$(git rev-parse --verify --quiet "refs/remotes/origin/HEAD^{commit}" || git rev-parse --verify "HEAD^{commit}"); fi`,
+        `branch=${q(o.branch)}; b=$branch; n=2`,
+        `while git show-ref --verify --quiet "refs/heads/$b"; do b="$branch-$n"; n=$((n+1)); done`,
+        `dir="$PWD/.swan/goals/$(printf %s "$b" | tr / -)"`,
+        `common=$(git rev-parse --git-common-dir); mkdir -p "$common/info"`,
+        `grep -qxF /.swan/goals/ "$common/info/exclude" 2>/dev/null || echo /.swan/goals/ >> "$common/info/exclude"`,
+        `git worktree add --quiet --no-track -b "$b" "$dir" "$start" >&2`,
+        `printf '%s\n%s\n' "$dir" "$b"`,
+      ].join("\n"),
+      180_000,
+    );
+    const [dir, branch] = r.stdout.trim().split("\n").slice(-2);
+    if (r.code !== 0 || !dir || !branch) throw new Error(`Couldn't make a checkout of ${o.repo}: ${r.stderr.trim().split("\n").at(-1) || `git exited with ${r.code}`}`);
+    this.workdir = dir;
+    this.summary = { ...this.summary, checkout: dir };
+    this.touch();
+    return { path: dir, branch };
+  }
+
+  /** The goal is over: its worktree goes unless it has changes that aren't committed. The branch stays. */
+  async stepReleaseCheckout(): Promise<boolean> {
+    const dir = this.summary.checkout;
+    if (!dir) return true;
+    await this.ensureStarted();
+    const q = `'${dir.replace(/'/g, `'"'"'`)}'`;
+    const r = await this.deps.runtime.execShell(this.container!, `cd ${q} && common=$(cd "$(git rev-parse --git-common-dir)" && pwd) && cd / && git --git-dir="$common" worktree remove ${q}`, { cwd: "/", timeoutMs: 120_000, maxOutput: 100_000 });
+    if (r.code !== 0) {
+      log.info("playbooks", `kept ${dir}: ${r.stderr.trim().split("\n").at(-1) ?? ""}`);
+      return false;
+    }
+    const { checkout: _c, ...rest } = this.summary;
+    this.summary = rest;
+    this.touch();
+    return true;
+  }
+
   private stepItem(name: string, input: Record<string, unknown>, preview: string): Extract<ChatItem, { kind: "tool_call" }> {
     const it: Extract<ChatItem, { kind: "tool_call" }> = { kind: "tool_call", id: randomId("tu_", 8), ts: nowIso(), name, source: "builtin", input, inputPreview: preview, status: "running" };
     this.addItem({ ...it });
@@ -2746,7 +2803,14 @@ export class Session {
     unattended: boolean;
     signal: AbortSignal;
     overBudget: () => string | null;
-  }): Promise<{ ok: true; turns: number; itemId: string } | { ok: false; error: string; limit?: boolean; temporary?: boolean; turns: number; itemId: string }> {
+    /** Go on in the context an earlier try left, with a message; a fresh one when it can't be used. */
+    resume?: { context: StepContext | null; message: string };
+    /** Its context once it has answered, for another try. */
+    keep?: (c: StepContext) => Promise<void>;
+    reachable?: (send: (text: string) => boolean) => void;
+    /** In a goal: ask_user reaches the user, and it has the stages tool. */
+    goal?: { askUser: (input: AskInput) => Promise<string>; stages: ToolDef };
+  }): Promise<{ ok: true; turns: number; itemId: string; unread: string[] } | { ok: false; error: string; limit?: boolean; temporary?: boolean; turns: number; itemId: string }> {
     await this.stepReady();
     const e = this.epoch!;
     let model = { provider: e.model.provider, id: e.model.id } as { provider: string; id: string; effort?: Effort };
@@ -2766,15 +2830,30 @@ export class Session {
       const live = this.liveTools.get(f.name);
       const def = live ? { ...live, description: f.description, inputSchema: f.inputSchema } : this.unavailableTool(f);
       if (AGENT_TOOLS.has(f.name) || f.name === "ask_parent") return refusedTool(def, "A playbook step can't start other agents.");
+      if (o.goal && f.name === ASK_USER) return { ...def, run: async (i) => ({ text: await o.goal!.askUser(i as AskInput) }) };
       return refused.has(f.name) ? refusedTool(def, refused.get(f.name)!) : def;
     });
-    if (o.tools) defs = defs.filter((d) => o.tools!.includes(d.name));
+    if (o.tools) defs = defs.filter((d) => o.tools!.includes(d.name) || (o.goal && d.name === ASK_USER));
+    defs = defs.filter((d) => d.name !== STAGES && d.name !== STEP_RESULT);
+    if (o.goal) defs.push(o.goal.stages);
     defs.push(o.resultTool);
     const it = this.stepItem("agent", { description: o.label, prompt: o.brief }, o.label);
     const origin: Origin = { unattended: o.unattended, delivered: false };
     const maxTokens = this.deps.personas.get(this.personaId)?.config?.model?.maxTokens ?? DEFAULT_MAX_TOKENS;
     const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
-    const messages: MessageParam[] = [{ role: "user", content: o.brief }];
+    const messages: MessageParam[] = [];
+    const fresh = () => {
+      messages.splice(0, messages.length, { role: "user", content: o.resume ? `${o.brief}\n\n# Where this stands\nAn agent already did this task; its work is in the working directory. Look at what is there first.\n\n${o.resume.message}` : o.brief });
+    };
+    const kept = o.resume?.context;
+    const resumed = !!kept && kept.provider === model.provider && kept.model === model.id && kept.messages.length > 0;
+    if (resumed) {
+      messages.push(...structuredClone(kept.messages));
+      const last = messages.at(-1)!;
+      if (last.role === "user") last.content = [...(typeof last.content === "string" ? [{ type: "text" as const, text: last.content }] : last.content), { type: "text", text: o.resume!.message }];
+      else messages.push({ role: "user", content: o.resume!.message });
+    } else fresh();
+    const unread: string[] = [];
     let limit: string | null = null;
     let turns = 0;
     const id = randomId("ag_", 3);
@@ -2811,8 +2890,11 @@ export class Session {
       const onAbort = () => sub.stop();
       o.signal.addEventListener("abort", onAbort, { once: true });
       const timer = o.timeMs ? setTimeout(() => ((limit = `the step's time limit (${Math.round(o.timeMs! / 60_000)}m) is reached`), sub.stop()), o.timeMs) : undefined;
+      sub.steeredBy = "the user";
+      o.reachable?.((text) => sub.message(text) === "queued");
       sub.start();
       const out = await sub.next();
+      unread.push(...sub.unread());
       clearTimeout(timer);
       o.signal.removeEventListener("abort", onAbort);
       turns += sub.run.turns;
@@ -2824,6 +2906,11 @@ export class Session {
       this.syncItem(it);
     };
     let out = await attempt();
+    if (resumed && out.kind === "error" && !o.hasResult() && !limit && !o.signal.aborted && !TEMPORARY_MODEL.test(out.text)) {
+      // The kept context can't go on (too long, or refused): a fresh one is told where things stand.
+      fresh();
+      out = await attempt();
+    }
     if (!o.hasResult() && !limit && !o.signal.aborted && (out.kind === "report" || out.kind === "error") && turns < o.maxTurns) {
       // One retry: the same context, told what is missing.
       messages.push({ role: "user", content: "You ended without a valid answer. Call the `result` tool now with your answer in its required shape." });
@@ -2833,7 +2920,8 @@ export class Session {
       // Stopped once it answered: that is the step done.
       if (it.agent) it.agent = { ...it.agent, state: "done" };
       finish("done", out.kind === "report" ? out.text : "Answered");
-      return { ok: true, turns, itemId: it.id };
+      await o.keep?.({ provider: model.provider, model: model.id, messages });
+      return { ok: true, turns, itemId: it.id, unread };
     }
     if (limit) {
       finish("error", limit);
@@ -2845,7 +2933,7 @@ export class Session {
     }
     const text = out.kind === "error" ? out.text : "The agent ended twice without a valid answer.";
     finish("error", text);
-    return { ok: false, error: text, temporary: out.kind === "error" && /\b(overloaded|rate.?limit|429|5\d\d|timed? ?out|ECONNRESET|network|fetch failed)\b/i.test(text), turns, itemId: it.id };
+    return { ok: false, error: text, temporary: out.kind === "error" && TEMPORARY_MODEL.test(text), turns, itemId: it.id };
   }
 
   /** A playbook's notify(), or a line from its run, on the run's page or in the conversation it reports to. */
@@ -2866,6 +2954,15 @@ export class Session {
     if (!plan && this.summary.plan?.source !== "playbook") return;
     this.setPlan(plan);
   }
+}
+
+const TEMPORARY_MODEL = /\b(overloaded|rate.?limit|429|5\d\d|timed? ?out|ECONNRESET|network|fetch failed)\b/i;
+
+/** An agent step's context, kept so a later try goes on in it (with the same model only: reasoning doesn't move). */
+export interface StepContext {
+  provider: string;
+  model: string;
+  messages: MessageParam[];
 }
 
 /** The context's tokens split by where they come from, in proportion to their characters. */

@@ -388,6 +388,36 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       throw new HttpError(404, errMsg(e));
     }
   });
+  // ----- goals: what the user says to a run -----
+  app.post("/api/runs/:id/reply", async (req: FastifyRequest<{ Params: { id: string }; Body: { need?: unknown; option?: unknown; comment?: unknown } }>) => {
+    const { need, option, comment } = req.body ?? {};
+    if (typeof need !== "string") throw new HttpError(400, "need: the id of what it waits for");
+    if (option !== undefined && typeof option !== "string") throw new HttpError(400, "option must be text");
+    if (comment !== undefined && typeof comment !== "string") throw new HttpError(400, "comment must be text");
+    try {
+      return d.runs.reply(req.params.id, need, { option, comment });
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
+  app.post("/api/runs/:id/comment", async (req: FastifyRequest<{ Params: { id: string }; Body: { text?: unknown } }>) => {
+    if (typeof req.body?.text !== "string") throw new HttpError(400, "text: what you want to say");
+    try {
+      return await d.runs.comment(req.params.id, req.body.text);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
+  app.put("/api/runs/:id/stages", async (req: FastifyRequest<{ Params: { id: string }; Body: { stages?: unknown } }>) => {
+    const s = req.body?.stages;
+    if (!Array.isArray(s) || s.length > 20 || s.some((x) => typeof x !== "string")) throw new HttpError(400, "stages: the names of the stages still to do (at most 20)");
+    try {
+      return d.runs.setStages(req.params.id, s as string[]);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
+  app.get("/api/goals/waits", async (req: FastifyRequest<{ Querystring: { days?: string } }>) => d.runs.waited(Math.min(60, Math.max(1, Number(req.query.days) || 7))));
   app.post("/api/runs/:id/:action", async (req: P<{ id: string; action: string }>) => {
     if (!["pause", "resume", "stop", "wake"].includes(req.params.action)) throw new HttpError(404, `unknown action ${req.params.action}`);
     try {
