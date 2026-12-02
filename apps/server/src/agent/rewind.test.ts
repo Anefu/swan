@@ -142,6 +142,28 @@ describe("rewind", () => {
     await done();
   });
 
+  it("runs a message sent while the end of the turn is still being noted", async () => {
+    const { s, work, send, snapshots, done } = await setup({
+      first: [],
+      second: [{ tool: { name: "write_file", input: { path: "a.txt", content: "second ran\n" } } }],
+    });
+    const endTurn = snapshots.endTurn.bind(snapshots);
+    let sent = false;
+    snapshots.endTurn = async (id: string) => {
+      if (!sent) {
+        sent = true;
+        await s.sendMessage("second"); // the turn is over, its files aren't noted yet
+      }
+      return endTurn(id);
+    };
+    await send(s, "first");
+    for (let i = 0; i < 200 && !(await fs.readFile(path.join(work, "a.txt"), "utf8").catch(() => "")); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await fs.readFile(path.join(work, "a.txt"), "utf8")).toBe("second ran\n");
+    for (let i = 0; i < 200 && s.summary.status !== "idle"; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(s.summary.queued).toBe(0);
+    await done();
+  });
+
   it("puts files and the conversation back to before a message, and says what changed after it", async () => {
     const { s, work, send, users, epoch, done } = await setup({
       first: [{ tool: { name: "write_file", input: { path: "a.txt", content: "v1\n" } } }],

@@ -1598,10 +1598,14 @@ export class Session {
       }
       this.touch();
       this.checkpointId = null;
-      await this.restartIfDue();
-      await this.stopIfTriggerDone();
-      await this.persist();
-      this.scheduleIdleDream();
+      // A message sent while the files were noted is in the queue, and nothing else would read it.
+      if (this.queue.length) await this.runLoop();
+      else {
+        await this.restartIfDue();
+        await this.stopIfTriggerDone();
+        await this.persist();
+        this.scheduleIdleDream();
+      }
     }
   }
 
