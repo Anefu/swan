@@ -74,6 +74,12 @@ export class NotifyState {
   private waiting = new Set<string>();
   private seeded = false;
   approvals: PendingApproval[] = [];
+  suggestions = 0; // open in the inbox
+
+  /** What the Dock icon counts. */
+  get waitingCount() {
+    return this.approvals.length + this.suggestions;
+  }
 
   personasUpdated(list: Pick<PersonaSummary, "id" | "name">[]) {
     for (const p of list) this.personas.set(p.id, p.name);
@@ -84,7 +90,8 @@ export class NotifyState {
   }
 
   /** On (re)connect: everything waiting now is known, not new. */
-  reset(approvals: PendingApproval[] | null) {
+  reset(approvals: PendingApproval[] | null, suggestions = 0) {
+    this.suggestions = suggestions;
     this.status.clear();
     this.approvals = approvals ?? [];
     this.waiting = new Set(this.approvals.map(key));
@@ -120,8 +127,9 @@ export class NotifyState {
     return []; // stopped: you stopped it
   }
 
-  /** New suggestions in the inbox, one notification each. */
-  suggestionsAdded(added: Suggestion[] | undefined): Note[] {
+  /** The open suggestions changed: one notification for each new one. */
+  suggestionsUpdated(open: Suggestion[], added: Suggestion[] | undefined): Note[] {
+    this.suggestions = open.length;
     return (added ?? []).map((s) => ({ kind: "suggestion", title: `${this.personaName(s.personaId)} suggests`, body: s.title, sessionId: s.runId }));
   }
 

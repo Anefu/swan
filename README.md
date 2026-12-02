@@ -245,7 +245,7 @@ for (;;) {
   `meta.whenAway` (`deny` by default).
 - **What you see**: the Runs card and pane, a page per run (its steps, one row per check-in for long
   runs, its state, which you can edit, Pause, Resume and Stop), a Suggestions card for what runs
-  suggest (an answer wakes the run, and its code decides what accepting does), and notifications.
+  suggest, counted on the Overview button and the Dock icon (an answer wakes the run, and its code decides what accepting does; a triggered run may ask you while it acts on one you accepted), and notifications.
 - **Testing**: `swan playbook test deploy-snapshot.ts` runs one against fakes for its commands and
   agent steps, with virtual time (`pnpm swan playbook test …` in this repository). Two examples
   with tests: [examples/playbooks/](examples/playbooks/).

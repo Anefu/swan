@@ -95,9 +95,15 @@ describe("playbook notifications", () => {
   it("announce each new suggestion under Playbook suggestions, and open the run", () => {
     const st = new NotifyState();
     st.personasUpdated([{ id: "ops", name: "Payments ops" }]);
-    const notes = st.suggestionsAdded([{ id: "sg1", runId: "run_1", personaId: "ops", playbook: "ticket-shepherd", key: "k", kind: "close", title: "Close PROJ-1432?", actions: [], createdAt: "" }]);
+    const card = { id: "sg1", runId: "run_1", personaId: "ops", playbook: "ticket-shepherd", key: "k", kind: "close", title: "Close PROJ-1432?", actions: [], createdAt: "" };
+    const notes = st.suggestionsUpdated([card], [card]);
     expect(notes).toEqual([{ kind: "suggestion", title: "Payments ops suggests", body: "Close PROJ-1432?", sessionId: "run_1" }]);
-    expect(st.suggestionsAdded(undefined)).toEqual([]);
+    st.approvalsUpdated([approval()]);
+    expect(st.waitingCount).toBe(2); // on the Dock icon, with decisions
+    expect(st.suggestionsUpdated([], undefined)).toEqual([]); // answered
+    expect(st.waitingCount).toBe(1);
+    st.reset([], 3); // open before Swan connected: counted, not announced
+    expect(st.waitingCount).toBe(3);
     expect(shouldNotify({ ...DEFAULT_NOTIFY, suggestions: false }, notes[0]!.kind, false)).toBe(false);
   });
 

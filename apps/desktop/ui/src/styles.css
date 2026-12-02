@@ -2836,6 +2836,9 @@ button.line:hover .line-live {
   line-height: 15px;
   text-align: center;
 }
+.rail-count.suggestions-count {
+  background: var(--accent); /* nothing is blocked on them, unlike decisions */
+}
 .pane-sub {
   margin-left: 8px;
   color: var(--ink-2);

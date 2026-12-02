@@ -737,7 +737,7 @@ function Notifications() {
             </div>
           )}
           <div className="toggle-list">
-            <Toggle label="Count on the Dock icon" hint="Decisions waiting for you" checked={s.badge} onChange={(v) => change({ badge: v })} />
+            <Toggle label="Count on the Dock icon" hint="Decisions and suggestions waiting for you" checked={s.badge} onChange={(v) => change({ badge: v })} />
           </div>
           {error && <p className="field-error">{error}</p>}
         </>
