@@ -24,8 +24,9 @@ function useGlobalShortcuts(overlay: boolean) {
       if (mod && !e.altKey && e.key.toLowerCase() === "k") {
         if (s.personas.length === 0) return;
         e.preventDefault();
-        // ⌘K opens the palette (personas are in it); ⇧⌘K the persona menu as before.
-        if (e.shiftKey) actions.openPersonaMenu();
+        // ⌘K opens the palette (personas are in it); ⇧⌘K the persona menu, which the goals don't show.
+        const onGoals = s.goalsOpen || !!(s.runPage && s.runs[s.runPage]?.goal);
+        if (e.shiftKey && !onGoals) actions.openPersonaMenu();
         else actions.openPalette(!s.paletteOpen);
       } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "n") {
         if (!s.selectedPersonaId) return;

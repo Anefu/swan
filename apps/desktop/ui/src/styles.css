@@ -4606,11 +4606,12 @@ html[data-highlight="off"] .md .tok {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 42px;
   padding: 6px 6px 6px 14px;
   background: var(--surface);
   border-radius: var(--r-lg);
 }
-.goal-start:focus-within {
+.goal-start:has(input:focus-visible) {
   outline: 2px solid var(--focus);
 }
 .goal-start input {
@@ -4624,14 +4625,32 @@ html[data-highlight="off"] .md .tok {
 .goal-start input::placeholder {
   color: var(--ink-2);
 }
-.goal-pick {
-  max-width: 260px;
-  padding: 4px;
-  border: none;
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink-2);
-  font-size: 13px;
+.goal-go {
+  flex: none;
+  display: flex;
+  gap: 1px;
+}
+.goal-go > .btn:first-child:not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.btn.goal-go-pick {
+  position: relative;
+  width: 28px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.goal-go-pick:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.goal-go-pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
 }
 .goal-sec {
   display: flex;
@@ -4680,8 +4699,15 @@ html[data-highlight="off"] .md .tok {
   font: inherit;
   font-weight: 500;
   text-align: left;
-  overflow-wrap: anywhere;
   cursor: pointer;
+}
+.goal-open,
+.goal-key,
+.goal-type,
+.goal-link-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .goal-open:hover {
   text-decoration: underline;
@@ -4689,7 +4715,13 @@ html[data-highlight="off"] .md .tok {
 }
 .goal-key {
   flex: none;
+  max-width: 150px;
   font-size: 12px;
+}
+.goal-type {
+  flex: none;
+  max-width: 180px;
+  font-size: 12.5px;
 }
 .goal-line {
   overflow: hidden;
@@ -4828,6 +4860,10 @@ html[data-highlight="off"] .md .tok {
   font-size: 20px;
   font-weight: 600;
   line-height: 1.3;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   overflow-wrap: anywhere;
   outline: none;
 }
@@ -4925,7 +4961,11 @@ html[data-highlight="off"] .md .tok {
   align-items: center;
   gap: 16px;
 }
+.goal-link-name {
+  min-width: 0;
+}
 .goal-link .btn {
+  flex: none;
   text-decoration: none;
 }
 .goal-now {

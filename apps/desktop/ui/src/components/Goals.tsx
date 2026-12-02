@@ -5,7 +5,7 @@ import { checksText, goalLine, goalTitle, groupGoals, inlineOptions } from "../g
 import { useSelectedPersona, useStore } from "../store";
 import { cls, fmtDuration, fmtUsd, loadPref, relTime, savePref, useNow } from "../util";
 import { renderItems } from "./Conversation";
-import { IconCheck, IconChevronRight } from "./icons";
+import { IconCheck, IconChevronDown, IconChevronRight } from "./icons";
 import { AgentNames, PersonaName } from "./Items";
 import { Markdown } from "./Markdown";
 import { useLoad } from "./MemoryUsagePane";
@@ -45,7 +45,7 @@ function StageTrack({ stages, ask }: { stages: GoalStage[]; ask: boolean }) {
   );
 }
 
-function GoalRow({ r, now, persona }: { r: RunSummary; now: number; persona: string | null }) {
+function GoalRow({ r, now, type, persona }: { r: RunSummary; now: number; type: boolean; persona: string | null }) {
   const { actions } = useStore();
   const [busy, setBusy] = useState(false);
   const need = live(r) ? r.need : undefined;
@@ -58,16 +58,21 @@ function GoalRow({ r, now, persona }: { r: RunSummary; now: number; persona: str
     setBusy(false);
   };
   const title = goalTitle(r);
+  const kind = [type && r.goal ? r.playbook : null, persona].filter(Boolean).join(" · ");
   const button = need && !options && (need.kind === "paused" ? "Resume" : need.kind === "stuck" ? "See why" : need.kind === "question" || !need.detail ? "Answer" : "Review");
   return (
     <li className="goal-row">
       <div className="goal-main">
         <div className="goal-name">
-          <button type="button" className="goal-open" onClick={open}>
+          <button type="button" className="goal-open" title={title} onClick={open}>
             {title}
           </button>
-          {r.key && r.key !== title && <span className="mono muted goal-key">{r.key}</span>}
-          {persona && <span className="muted small">{persona}</span>}
+          {r.key && r.key !== title && <span className="mono muted goal-key" title={r.key}>{r.key}</span>}
+          {kind && (
+            <span className="muted goal-type" title={kind}>
+              {kind}
+            </span>
+          )}
         </div>
         <div className={cls("goal-line", !need && "muted", r.status === "failed" && "tone-error")}>{goalLine(r, clock)}</div>
       </div>
@@ -102,7 +107,7 @@ function GoalRow({ r, now, persona }: { r: RunSummary; now: number; persona: str
   );
 }
 
-function Section({ title, note, runs, now, personas }: { title: string; note?: string; runs: RunSummary[]; now: number; personas: Map<string, string> | null }) {
+function Section({ title, note, runs, now, types, personas }: { title: string; note?: string; runs: RunSummary[]; now: number; types: boolean; personas: Map<string, string> | null }) {
   const id = useId();
   if (!runs.length) return null;
   return (
@@ -113,7 +118,7 @@ function Section({ title, note, runs, now, personas }: { title: string; note?: s
       </div>
       <ul className="goal-list">
         {runs.map((r) => (
-          <GoalRow key={r.id} r={r} now={now} persona={personas?.get(r.personaId) ?? null} />
+          <GoalRow key={r.id} r={r} now={now} type={types} persona={personas?.get(r.personaId) ?? null} />
         ))}
       </ul>
     </section>
@@ -149,22 +154,28 @@ function StartGoal({ playbooks, names }: { playbooks: PlaybookSummary[]; names: 
       <label className="sr-only" htmlFor={inputId}>
         Ticket or goal
       </label>
-      <input id={inputId} value={text} placeholder="Ticket or goal" autoComplete="off" onChange={(e) => setText(e.target.value)} />
-      {playbooks.length > 1 ? (
-        <select className="goal-pick" aria-label="Playbook" value={keyOf(p)} onChange={(e) => setPicked(e.target.value)}>
-          {playbooks.map((x) => (
-            <option key={keyOf(x)} value={keyOf(x)}>
-              {x.name}
-              {several ? ` · ${names.get(x.personaId) ?? x.personaId}` : ""}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <span className="muted small">{p.name}</span>
+      <input id={inputId} value={text} placeholder="Start a goal: a ticket, or what you want done" autoComplete="off" onChange={(e) => setText(e.target.value)} />
+      {/* What it starts is part of the button, and only there once there is something to start. */}
+      {text.trim() && (
+        <span className="goal-go">
+          <button type="submit" className="btn sm primary" disabled={busy}>
+            Start{playbooks.length > 1 ? ` ${p.name}` : ""}
+          </button>
+          {playbooks.length > 1 && (
+            <span className="btn sm primary goal-go-pick">
+              <IconChevronDown size={14} />
+              <select aria-label="Start another type of goal" title="Start another type of goal" value={keyOf(p)} onChange={(e) => setPicked(e.target.value)}>
+                {playbooks.map((x) => (
+                  <option key={keyOf(x)} value={keyOf(x)}>
+                    {x.name}
+                    {several ? ` · ${names.get(x.personaId) ?? x.personaId}` : ""}
+                  </option>
+                ))}
+              </select>
+            </span>
+          )}
+        </span>
       )}
-      <button type="submit" className="btn sm" disabled={!text.trim() || busy}>
-        Start
-      </button>
     </form>
   );
 }
@@ -234,6 +245,7 @@ export function GoalsPage() {
   const playbooks = state.goalPlaybooks ?? [];
   const shown = [...g.you, ...g.working, ...g.others, ...g.failed, ...g.finished];
   const personas = new Set([...shown, ...playbooks].map((x) => x.personaId)).size > 1 ? names : null;
+  const types = new Set([...shown.filter((r) => r.goal).map((r) => r.playbook), ...playbooks.map((p) => p.name)]).size > 1;
   const [finished, setFinished] = useState(false);
   const finishedId = useId();
   return (
@@ -242,13 +254,13 @@ export function GoalsPage() {
         <h1 className="sr-only">Goals</h1>
         {playbooks.length > 0 && <StartGoal playbooks={playbooks} names={names} />}
         {shown.length === 0 && <Empty title="No goals yet">Start one from a ticket, or say what you want done.</Empty>}
-        <Section title="Waiting for you" note={g.you.length > 1 ? "Longest wait first" : undefined} runs={g.you} now={now} personas={personas} />
-        <Section title="Working" runs={g.working} now={now} personas={personas} />
-        <Section title="Waiting on others" runs={g.others} now={now} personas={personas} />
-        <Section title="Failed this week" runs={g.failed} now={now} personas={personas} />
+        <Section title="Waiting for you" note={g.you.length > 1 ? "Longest wait first" : undefined} runs={g.you} now={now} types={types} personas={personas} />
+        <Section title="Working" runs={g.working} now={now} types={types} personas={personas} />
+        <Section title="Waiting on others" runs={g.others} now={now} types={types} personas={personas} />
+        <Section title="Failed this week" runs={g.failed} now={now} types={types} personas={personas} />
         {finished && (
           <div id={finishedId}>
-            <Section title="Finished this week" runs={g.finished} now={now} personas={personas} />
+            <Section title="Finished this week" runs={g.finished} now={now} types={types} personas={personas} />
           </div>
         )}
         <div className="goal-foot">
@@ -525,10 +537,10 @@ export function GoalPage({ runId }: { runId: string }) {
       <article className="goals goal-page">
         <header>
           <div className="goal-head">
-            <h1 ref={head} tabIndex={-1}>
+            <h1 ref={head} tabIndex={-1} title={title}>
               {title}
             </h1>
-            {r.key && r.key !== title && <span className="mono muted goal-key">{r.key}</span>}
+            {r.key && r.key !== title && <span className="mono muted goal-key" title={r.key}>{r.key}</span>}
             <span className="grow" />
             {r.status === "paused" && (
               <button type="button" className="btn sm primary" disabled={busy} onClick={() => void control("resume")}>
@@ -570,7 +582,7 @@ export function GoalPage({ runId }: { runId: string }) {
             {pending.length > 0 && <div className="items">{renderItems(pending.map((it) => (it.kind === "tool_call" && it.parentId ? { ...it, parentId: undefined } : it)), r.sessionId, persona, pending[0]?.id ?? null)}</div>}
             {r.goal!.link && (
               <section className="goal-link">
-                <span className="grow">
+                <span className="grow goal-link-name" title={title}>
                   <span className="strong">{r.goal!.link.label}</span> {title}
                 </span>
                 <a className="btn sm primary" href={r.goal!.link.url} target="_blank" rel="noreferrer">

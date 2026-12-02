@@ -14,7 +14,8 @@ can change them.
 
 ## The home screen
 
-- **Start**: one line, "Ticket or goal", and which playbook to use (the last one used is preselected).
+- **Start**: one line. Once you type, a button says what it starts ("Start ticket-to-mr"): the type you used
+  last, with an arrow to pick another. (A picker that always showed looked like a filter for the list.)
   Watchers and schedules start goals too, as they start playbooks today.
 - **Waiting for you**: goals that can't go on without you, the longest wait first. Each says what it
   needs. Short answers are given in the row; a plan opens the goal. The Dock icon counts these.
@@ -22,7 +23,8 @@ can change them.
 - **Waiting on others**: a pipeline, a reviewer. Nothing for you to do.
 - **Merged this week**, folded, and how long goals waited for you.
 
-Each row shows the goal's own stages: the current one's name, over one segment per stage.
+Each row shows the goal's own stages: the current one's name, over one segment per stage. With several types of
+goal, it also names the type. Long titles are cut to one line; the full one shows on hover.
 
 Goals of every persona are in one list. Swan opens here once a goal playbook exists; until then it opens
 on the conversation, as today. The conversation list button and ⌘N still lead to conversations.
