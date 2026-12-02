@@ -1,11 +1,11 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import type { AttachmentMeta, ApprovalBody, ChangesScope, Mention, UndoResult, ClientMessage, CredentialUpsert, Effort, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
+import type { AttachmentMeta, ApprovalBody, ChangesScope, ChatItem, LiveOutput, Mention, SessionSummary, UndoResult, ClientMessage, CredentialUpsert, Effort, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
 import type { AttachmentStore } from "./attachments.js";
 import type { ConnectionManager } from "./connections/manager.js";
 import { dismissMigrationNote, readMigrationNote } from "./connections/migrate.js";
@@ -114,6 +114,16 @@ export function requestGuard(token: string) {
 }
 
 /** Fans server events out to WebSocket clients; item-level events only to subscribers. */
+/** Fingerprint of a transcript: a client that has it already needn't be sent it again. */
+export const itemsRev = (items: ChatItem[]) => createHash("sha256").update(JSON.stringify(items)).digest("base64url").slice(0, 22);
+
+/** The reply to a client that subscribes: the conversation, without its transcript if `have` says it has this one. */
+export function subscribed(s: { summary: SessionSummary; items: ChatItem[]; liveOutput(): Record<string, LiveOutput> }, have?: string): ServerEvent {
+  const rev = itemsRev(s.items);
+  const live = s.liveOutput();
+  return have === rev ? { type: "session.unchanged", session: s.summary, live } : { type: "session.snapshot", session: s.summary, items: s.items, rev, live };
+}
+
 export class Hub {
   private clients = new Set<{ ws: WebSocket; subs: Set<string>; window: boolean }>();
   /** Called with the number of connected windows whenever it changes. */
@@ -546,7 +556,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   });
   app.get("/api/sessions/:id", async (req: P) => {
     const s = session(req.params.id);
-    return { session: s.summary, items: s.items };
+    return { session: s.summary, items: s.items, rev: itemsRev(s.items) };
   });
   app.patch("/api/sessions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { title?: unknown; archived?: unknown } }>) => {
     const s = session(req.params.id);
@@ -730,7 +740,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     const p = persona(req.params.id);
     if (!p.config) throw new HttpError(400, `persona "${p.id}" is invalid: ${p.errors.join("; ")}`);
     const s = d.sessions.conversation(p.id);
-    return { session: s.summary, items: s.items };
+    return { session: s.summary, items: s.items, rev: itemsRev(s.items) };
   });
   app.get("/api/personas/:id/commands", async (req: P) => {
     persona(req.params.id);
@@ -821,7 +831,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
         const s = d.sessions.get(msg.sessionId);
         if (!s) return;
         client.subs.add(msg.sessionId);
-        ws.send(JSON.stringify({ type: "session.snapshot", session: s.summary, items: s.items, live: s.liveOutput() } satisfies ServerEvent));
+        ws.send(JSON.stringify(subscribed(s, msg.have)));
       } else if (msg.type === "unsubscribe") client.subs.delete(msg.sessionId);
     });
   });

@@ -1740,7 +1740,8 @@ button.line:hover .line-live {
   margin-bottom: 3px;
 }
 .composer textarea {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  field-sizing: content; /* grows with its text, without measuring the page on every key */
   min-width: 0;
   min-height: 36px;
   max-height: min(260px, 30vh); /* a short window keeps room for the conversation */
@@ -4351,6 +4352,19 @@ html[data-highlight="off"] .md .tok {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.suggestion-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.suggestion-text.is-cut > div {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .run-page {
   flex: 1;

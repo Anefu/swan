@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunIteration, type RunStep, type RunSummary, type Suggestion } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
@@ -132,10 +132,23 @@ export function RunsCard({ personaId }: { personaId: string }) {
   );
 }
 
-/** One suggestion: its title, why, and the run's actions. Answering runs nothing by itself. */
+/** One suggestion: its title and why, cut short until expanded, and the run's actions. Answering runs nothing by itself. */
 function SuggestionItem({ s }: { s: Suggestion }) {
   const { actions } = useStore();
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false); // something is hidden, so there is something to expand
+  const textId = useId();
+  const textRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el || open) return;
+    const measure = () => setCut([...el.children].some((c) => c.scrollHeight > c.clientHeight + 1));
+    measure();
+    const ro = new ResizeObserver(measure); // the rail's width changes the wrapping
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, s.title, s.detail]);
   const answer = async (a: string) => {
     setBusy(true);
     await actions.answerSuggestion(s.id, a);
@@ -143,13 +156,20 @@ function SuggestionItem({ s }: { s: Suggestion }) {
   };
   return (
     <div className="suggestion">
-      <span>{s.title}</span>
-      {s.detail && <span className="small muted">{s.detail}</span>}
-      <span className="small muted">
+      <div ref={textRef} id={textId} className={cls("suggestion-text", !open && "is-cut")}>
+        <div>{s.title}</div>
+        {s.detail && <div className="small muted">{s.detail}</div>}
+      </div>
+      <div className="row gap small muted">
         <button type="button" className="link-btn inline small" onClick={() => actions.openRun(s.runId)}>
           {s.playbook}
         </button>
-      </span>
+        {(cut || open) && (
+          <button type="button" className="link-btn inline small" aria-expanded={open} aria-controls={textId} aria-label={`${open ? "Show less of" : "Show all of"} “${s.title.slice(0, 80)}”`} onClick={() => setOpen(!open)}>
+            {open ? "Show less" : "Show more"}
+          </button>
+        )}
+      </div>
       <div className="row gap">
         {s.actions.map((a, i) => (
           <button key={a.id} type="button" className={cls("btn sm", i === 0 && s.actions.length > 1 ? "primary" : "ghost")} disabled={busy} onClick={() => void answer(a.id)}>
@@ -163,24 +183,23 @@ function SuggestionItem({ s }: { s: Suggestion }) {
 
 /** The suggestion inbox: playbooks' suggestions waiting for an answer, every persona's, grouped by run. */
 export function SuggestionsCard() {
-  const { state } = useStore();
+  const { state, actions } = useStore();
   const list = state.suggestions;
+  const open = state.ui.suggestionsOpen;
+  const rowsId = useId();
   if (!list.length) return null;
   const byRun = new Map<string, Suggestion[]>();
   for (const s of list) byRun.set(s.runId, [...(byRun.get(s.runId) ?? []), s]);
   return (
-    <Card>
-      <div className="rcard-head static">
-        <span className="rcard-title">Suggestions</span>
-        <span className="rcard-sum">
-          <span>{list.length}</span>
-        </span>
-      </div>
-      <div className="rcard-rows suggestions">
-        {[...byRun.values()].flat().map((s) => (
-          <SuggestionItem key={s.id} s={s} />
-        ))}
-      </div>
+    <Card line={!open}>
+      <CardHead title="Suggestions" summary={String(list.length)} open={open} controls={rowsId} onToggle={() => actions.setUiPrefs({ suggestionsOpen: !open })} />
+      {open && (
+        <div className="rcard-rows suggestions" id={rowsId}>
+          {[...byRun.values()].flat().map((s) => (
+            <SuggestionItem key={s.id} s={s} />
+          ))}
+        </div>
+      )}
     </Card>
   );
 }

@@ -152,7 +152,7 @@ export function FindBar({ root, scroller, onClose }: { root: RefObject<HTMLEleme
 export function jumpToPrompt(root: HTMLElement, scroller: HTMLElement, dir: "up" | "down"): boolean {
   const view = scroller.getBoundingClientRect();
   const prompts = [...root.querySelectorAll<HTMLElement>(".msg-user")];
-  const anchor = view.top + 24;
+  const anchor = view.top + 16; // where a jump puts a prompt, so the next one goes past it
   const target =
     dir === "up"
       ? [...prompts].reverse().find((p) => p.getBoundingClientRect().top < anchor - 4)

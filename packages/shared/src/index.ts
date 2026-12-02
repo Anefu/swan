@@ -466,7 +466,7 @@ export interface FileEntry {
 // sessions the client subscribed to.
 
 export type ClientMessage =
-  | { type: "subscribe"; sessionId: string }
+  | { type: "subscribe"; sessionId: string; have?: string } // have: the rev of the transcript the client holds
   | { type: "unsubscribe"; sessionId: string };
 
 export type ServerEvent =
@@ -476,7 +476,8 @@ export type ServerEvent =
   | { type: "connections.updated"; connections: ConnectionStatus[]; changed: string[] } // changed: credential refs
   | { type: "session.updated"; session: SessionSummary }
   | { type: "session.deleted"; sessionId: string }
-  | { type: "session.snapshot"; session: SessionSummary; items: ChatItem[]; live?: Record<string, LiveOutput> } // reply to subscribe; live: output so far of commands still running, by item id
+  | { type: "session.snapshot"; session: SessionSummary; items: ChatItem[]; rev?: string; live?: Record<string, LiveOutput> } // reply to subscribe; rev: the items' fingerprint; live: output so far of commands still running, by item id
+  | { type: "session.unchanged"; session: SessionSummary; live?: Record<string, LiveOutput> } // reply to subscribe when the client's transcript (have) is current
   | { type: "item.output"; sessionId: string; itemId: string; text: string; dropped: number } // a running command's new output (append); dropped: characters cut from the start so far
   | { type: "item.added"; sessionId: string; item: ChatItem }
   | { type: "item.updated"; sessionId: string; item: ChatItem } // full replacement

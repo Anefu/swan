@@ -60,6 +60,7 @@ const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "Co
 export function tunnelArgs(r: RemoteServer, localPort: number): string[] {
   return [
     "-N",
+    "-C", // transcripts are repetitive text: compressed, a long one opens several times faster
     ...SSH_OPTIONS,
     "-o", "ExitOnForwardFailure=yes",
     "-o", "ServerAliveInterval=15",

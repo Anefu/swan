@@ -11,6 +11,8 @@ export interface WsState {
 
 interface Handlers {
   onEvent(ev: ServerEvent): void;
+  /** Fingerprint of the transcript we have, so the server needn't send the same one again. */
+  revOf(sessionId: string): string | undefined;
   onState(state: WsState): void;
   /** Called on every successful open. `reconnect` is false for the very first one. */
   onOpen(reconnect: boolean): void;
@@ -75,7 +77,12 @@ export class EventSocket {
     this.subscription = sessionId;
     if (!this.isOpen) return; // sent on (re)open
     if (prev) this.send({ type: "unsubscribe", sessionId: prev });
-    if (sessionId) this.send({ type: "subscribe", sessionId });
+    if (sessionId) this.subscribe(sessionId);
+  }
+
+  private subscribe(sessionId: string): void {
+    const have = this.handlers.revOf(sessionId);
+    this.send({ type: "subscribe", sessionId, ...(have ? { have } : {}) });
   }
 
   private onWake = (): void => {
@@ -111,7 +118,7 @@ export class EventSocket {
       this.everOpened = true;
       this.attempt = 0;
       this.handlers.onState({ status: "open", attempt: 0, nextRetryAt: null });
-      if (this.subscription) this.send({ type: "subscribe", sessionId: this.subscription });
+      if (this.subscription) this.subscribe(this.subscription);
       this.handlers.onOpen(reconnect);
     };
     ws.onmessage = (msg) => {

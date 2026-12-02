@@ -238,7 +238,7 @@ export const api = {
     request<SessionSummary[]>("GET", personaId ? `/api/sessions?personaId=${enc(personaId)}` : "/api/sessions"),
   createSession: (personaId: string, title?: string) =>
     request<SessionSummary>("POST", "/api/sessions", title ? { personaId, title } : { personaId }),
-  session: (id: string) => request<{ session: SessionSummary; items: ChatItem[] }>("GET", `/api/sessions/${enc(id)}`),
+  session: (id: string) => request<{ session: SessionSummary; items: ChatItem[]; rev?: string }>("GET", `/api/sessions/${enc(id)}`),
   sessionTools: (id: string) => request<ToolSummary[]>("GET", `/api/sessions/${enc(id)}/tools`),
   /** mode "next" waits for the running turn to end; "steer" (the default) is read before the next step. */
   sendMessage: (id: string, text: string, attachments?: string[], mode?: "steer" | "next", mentions?: Mention[]) =>
@@ -270,7 +270,7 @@ export const api = {
 
   // ---------- Swan additions ----------
   conversation: (personaId: string) =>
-    request<{ session: SessionSummary; items: ChatItem[] }>("GET", `/api/personas/${enc(personaId)}/conversation`),
+    request<{ session: SessionSummary; items: ChatItem[]; rev?: string }>("GET", `/api/personas/${enc(personaId)}/conversation`),
   commands: (personaId: string) => request<SlashCommand[]>("GET", `/api/personas/${enc(personaId)}/commands`),
   config: (personaId: string) => request<PersonaConfigView>("GET", `/api/personas/${enc(personaId)}/config`),
   saveConfig: (personaId: string, view: PersonaConfigView) =>

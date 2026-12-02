@@ -1,5 +1,7 @@
-import { createContext, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { appendLive, dropLive, setLive } from "./live-output";
+import { createReducerStore, useTrackedState, type ReducerStore } from "./tracked-store";
+import { reuseItems } from "./transcript";
 import type {
   Mention,
   RewindMode,
@@ -58,6 +60,8 @@ export interface Transcript {
   items: ChatItem[];
   /** ws = live snapshot; rest = fetched over HTTP; stale = no longer live. */
   source: "ws" | "rest" | "stale";
+  /** The server's fingerprint of exactly these items; gone once one changes. */
+  rev?: string;
 }
 
 export interface UiPrefs {
@@ -72,6 +76,8 @@ export interface UiPrefs {
   editor: EditorChoice;
   /** The plan above the message box is open (⌃T). */
   planOpen: boolean;
+  /** The Suggestions card in the overview is unfolded. */
+  suggestionsOpen: boolean;
 }
 
 export type TextSize = "small" | "default" | "large";
@@ -225,6 +231,7 @@ const DEFAULT_UI: UiPrefs = {
   highlight: true,
   editor: "text",
   planOpen: true,
+  suggestionsOpen: true,
   dock: null,
   widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT, runs: DOCK_DEFAULT },
 };
@@ -311,7 +318,7 @@ type Action =
   | { type: "migration"; note: MigrationNote | null }
   | { type: "ruleOrder"; note: RuleOrderNote | null }
   | { type: "list"; open: boolean }
-  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">> }
+  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen" | "suggestionsOpen">> }
   | { type: "mentions"; personaId: string; mentions: Mention[] }
   | { type: "palette"; open: boolean }
   | { type: "rewind.ask"; sessionId: string; itemId: string }
@@ -324,9 +331,11 @@ type Action =
   | { type: "sessions"; sessions: SessionSummary[] }
   | { type: "session.upsert"; session: SessionSummary }
   | { type: "session.remove"; id: string }
-  | { type: "conversation"; personaId: string; session: SessionSummary; items: ChatItem[] }
+  | { type: "conversation"; personaId: string; session: SessionSummary; items: ChatItem[]; rev?: string }
+  | { type: "conversation.show"; personaId: string; sessionId: string }
   | { type: "conversation.error"; personaId: string; error: string | null }
-  | { type: "transcript.set"; sessionId: string; items: ChatItem[]; source: "ws" | "rest" }
+  | { type: "transcript.set"; sessionId: string; items: ChatItem[]; source: "ws" | "rest"; rev?: string }
+  | { type: "transcript.live"; sessionId: string }
   | { type: "transcripts.stale" }
   | { type: "item.put"; sessionId: string; item: ChatItem }
   | { type: "item.deltas"; deltas: Array<{ sessionId: string; itemId: string; delta: string }> }
@@ -478,7 +487,7 @@ function reducer(state: State, a: Action): State {
     }
     case "session.upsert": {
       const onScreen = state.conversations[a.session.personaId] === a.session.id && state.selectedPersonaId === a.session.personaId;
-      const seen = onScreen || !state.seen[a.session.id] ? { ...state.seen, [a.session.id]: a.session.updatedAt } : state.seen;
+      const seen = (onScreen || !state.seen[a.session.id]) && state.seen[a.session.id] !== a.session.updatedAt ? { ...state.seen, [a.session.id]: a.session.updatedAt } : state.seen;
       return { ...state, sessions: { ...state.sessions, [a.session.id]: a.session }, seen };
     }
     case "session.remove": {
@@ -498,7 +507,7 @@ function reducer(state: State, a: Action): State {
       const transcripts =
         cur?.source === "ws"
           ? state.transcripts
-          : { ...state.transcripts, [a.session.id]: { items: a.items, source: "rest" as const } };
+          : { ...state.transcripts, [a.session.id]: { items: reuseItems(cur?.items, a.items), source: "rest" as const, rev: a.rev } };
       const conversationError = { ...state.conversationError };
       delete conversationError[a.personaId];
       return {
@@ -512,6 +521,18 @@ function reducer(state: State, a: Action): State {
         runPage: null,
       };
     }
+    case "conversation.show": {
+      // One already loaded: on screen at once, and brought up to date by subscribing to it.
+      const conversationError = { ...state.conversationError };
+      delete conversationError[a.personaId];
+      return {
+        ...state,
+        conversations: { ...state.conversations, [a.personaId]: a.sessionId },
+        seen: { ...state.seen, [a.sessionId]: state.sessions[a.sessionId]!.updatedAt },
+        conversationError,
+        runPage: null,
+      };
+    }
     case "conversation.error": {
       const conversationError = { ...state.conversationError };
       if (a.error) conversationError[a.personaId] = a.error;
@@ -521,7 +542,12 @@ function reducer(state: State, a: Action): State {
     case "transcript.set": {
       const cur = state.transcripts[a.sessionId];
       if (a.source === "rest" && cur?.source === "ws") return state;
-      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { items: a.items, source: a.source } } };
+      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { items: reuseItems(cur?.items, a.items), source: a.source, rev: a.rev } } };
+    }
+    case "transcript.live": {
+      const cur = state.transcripts[a.sessionId];
+      if (!cur || cur.source === "ws") return state;
+      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { ...cur, source: "ws" } } };
     }
     case "transcripts.stale": {
       const transcripts: Record<string, Transcript> = {};
@@ -531,7 +557,7 @@ function reducer(state: State, a: Action): State {
     case "item.put": {
       const cur = state.transcripts[a.sessionId];
       if (!cur) return state;
-      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { ...cur, items: putItem(cur.items, a.item) } } };
+      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { items: putItem(cur.items, a.item), source: cur.source } } };
     }
     case "item.deltas": {
       let transcripts = state.transcripts;
@@ -541,7 +567,7 @@ function reducer(state: State, a: Action): State {
         const items = appendDelta(cur.items, d.itemId, d.delta);
         if (items === cur.items) continue;
         if (transcripts === state.transcripts) transcripts = { ...transcripts };
-        transcripts[d.sessionId] = { ...cur, items };
+        transcripts[d.sessionId] = { items, source: cur.source };
       }
       return transcripts === state.transcripts ? state : { ...state, transcripts };
     }
@@ -714,7 +740,7 @@ export interface Actions {
   deleteConversation(personaId: string, sessionId: string): Promise<boolean>;
   archiveConversation(personaId: string, sessionId: string, archived: boolean): Promise<boolean>;
   toggleList(open?: boolean): void;
-  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">>): void;
+  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen" | "suggestionsOpen">>): void;
   setMentions(personaId: string, mentions: Mention[]): void;
   /** The command palette (⌘K). */
   openPalette(open: boolean): void;
@@ -764,22 +790,25 @@ export interface Actions {
 }
 
 interface Store {
+  /** Read what you need during render: the component redraws when one of those keys changes. */
   state: State;
   actions: Actions;
 }
 
-const StoreContext = createContext<Store | null>(null);
+const StoreContext = createContext<{ store: ReducerStore<State, Action>; actions: Actions } | null>(null);
 
 export function useStore(): Store {
   const s = useContext(StoreContext);
   if (!s) throw new Error("useStore outside StoreProvider");
-  return s;
+  return { state: useTrackedState(s.store), actions: s.actions };
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(reducer, undefined, initState);
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const [store] = useState(() => createReducerStore(reducer, initState()));
+  const { dispatch } = store;
+  // This component alone redraws on every change, to run the effects below; its children are the same element.
+  const state = useSyncExternalStore(store.subscribe, store.get);
+  const stateRef = useMemo(() => ({ get current() { return store.get(); } }), [store]); // prettier-ignore
   const socketRef = useRef<EventSocket | null>(null);
   const toastSeq = useRef(0);
   const loadFailed = useRef(false);
@@ -833,9 +862,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
 
     const openConversation = async (personaId: string, sessionId: string): Promise<void> => {
+      const s = stateRef.current;
+      if (s.transcripts[sessionId] && s.sessions[sessionId] && s.ws.status === "open") {
+        dispatch({ type: "conversation.show", personaId, sessionId });
+        return;
+      }
       try {
         const res = await api.session(sessionId);
-        dispatch({ type: "conversation", personaId, session: res.session, items: res.items });
+        dispatch({ type: "conversation", personaId, session: res.session, items: res.items, rev: res.rev });
       } catch (e) {
         if (!(e instanceof ApiError && e.unreachable)) dispatch({ type: "conversation.error", personaId, error: errorMessage(e) });
       }
@@ -848,7 +882,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (existing) return existing;
       const p = (async () => {
         try {
-          let res: { session: SessionSummary; items: ChatItem[] };
+          let res: { session: SessionSummary; items: ChatItem[]; rev?: string };
           try {
             res = await api.conversation(personaId);
           } catch (e) {
@@ -857,7 +891,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const session = list[0] ?? (await api.createSession(personaId));
             res = await api.session(session.id);
           }
-          dispatch({ type: "conversation", personaId, session: res.session, items: res.items });
+          dispatch({ type: "conversation", personaId, session: res.session, items: res.items, rev: res.rev });
         } catch (e) {
           if (e instanceof ApiError && e.unreachable) return;
           dispatch({ type: "conversation.error", personaId, error: errorMessage(e) });
@@ -1420,9 +1454,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         break;
       case "session.snapshot":
         dispatch({ type: "session.upsert", session: ev.session });
-        dispatch({ type: "transcript.set", sessionId: ev.session.id, items: ev.items, source: "ws" });
+        dispatch({ type: "transcript.set", sessionId: ev.session.id, items: ev.items, source: "ws", rev: ev.rev });
         // Only a reply to subscribe says what is running; other snapshots (a rewind) leave it be.
         if (ev.live) setLive(ev.live, ev.items.flatMap((it) => (it.kind === "tool_call" ? [it.id] : [])));
+        break;
+      case "session.unchanged":
+        dispatch({ type: "session.upsert", session: ev.session });
+        dispatch({ type: "transcript.live", sessionId: ev.session.id });
+        setLive(ev.live ?? {}, (stateRef.current.transcripts[ev.session.id]?.items ?? []).flatMap((it) => (it.kind === "tool_call" ? [it.id] : [])));
         break;
       case "item.added":
       case "item.updated":
@@ -1482,6 +1521,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     configureApi(token, (h: ApiHealth) => dispatch({ type: "server", server: h }));
     const socket = new EventSocket(wsUrl(token), {
+      revOf: (id) => stateRef.current.transcripts[id]?.rev,
       onEvent: (ev) => onEvent.current(ev),
       onState: (ws) => {
         dispatch({ type: "ws", ws });
@@ -1539,7 +1579,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(t);
   }, [state.mentions]);
 
-  const value = useMemo(() => ({ state, actions }), [state, actions]);
+  const value = useMemo(() => ({ store, actions }), [store, actions]);
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 
@@ -1587,7 +1627,9 @@ export function pendingApprovals(state: State): PendingApproval[] {
 
 export function usePendingApprovals(): PendingApproval[] {
   const { state } = useStore();
-  return useMemo(() => pendingApprovals(state), [state.approvals, state.transcripts, state.sessions]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The transcripts matter only without the server's list; reading them redraws with every streamed word.
+  const derived = !state.approvals;
+  return useMemo(() => pendingApprovals(state), [state.approvals, derived && state.transcripts, derived && state.sessions]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 export function modelLabel(state: State, model: { provider: string; id: string }): string {

@@ -43,6 +43,7 @@ describe("ssh argv", () => {
   it("forwards a loopback port to the remote's loopback, without prompting or sharing a connection", () => {
     const a = tunnelArgs(R, 51234);
     expect(a[0]).toBe("-N");
+    expect(a).toContain("-C");
     expect(a.at(-1)).toBe("coder.myworkspace");
     expect(a.join(" ")).toContain("-L 127.0.0.1:51234:127.0.0.1:4317");
     for (const o of ["BatchMode=yes", "ExitOnForwardFailure=yes", "ServerAliveInterval=15", "ServerAliveCountMax=3", "ControlPath=none"]) {

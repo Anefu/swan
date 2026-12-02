@@ -2,7 +2,8 @@ import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
 import type { WebSocket } from "ws";
-import { Hub, hostAllowed, originAllowed, requestGuard } from "./api.js";
+import type { ChatItem, SessionSummary } from "@ph/shared";
+import { Hub, hostAllowed, itemsRev, subscribed, originAllowed, requestGuard } from "./api.js";
 
 describe("API guards", () => {
   it("accepts only loopback Host names (DNS rebinding)", () => {
@@ -56,6 +57,22 @@ describe("the API token", () => {
     expect((await a.inject({ url: "/", headers: host })).statusCode).toBe(200);
     expect((await a.inject({ url: "/", headers: { host: "evil.example" } })).statusCode).toBe(403);
     expect((await a.inject({ url: "/api/personas", headers: { ...host, "x-ph-token": TOKEN, origin: "https://evil.example" } })).statusCode).toBe(403);
+  });
+});
+
+describe("subscribing to a conversation", () => {
+  const items: ChatItem[] = [{ kind: "assistant_text", id: "a", ts: "t", text: "one" }];
+  const s = { summary: { id: "s1" } as SessionSummary, items, liveOutput: () => ({ c: { text: "out", dropped: 0 } }) };
+
+  it("sends the transcript, unless the client says it has this very one", () => {
+    const first = subscribed(s);
+    expect(first).toMatchObject({ type: "session.snapshot", items, rev: itemsRev(items) });
+    const again = subscribed(s, itemsRev(items));
+    expect(again).toMatchObject({ type: "session.unchanged", live: { c: { text: "out" } } });
+    expect(again).not.toHaveProperty("items");
+    // Any change, even to one item's text, and it is sent whole.
+    const later = { ...s, items: [{ ...items[0]!, text: "one more" } as ChatItem] };
+    expect(subscribed(later, itemsRev(items))).toMatchObject({ type: "session.snapshot", items: later.items });
   });
 });
 

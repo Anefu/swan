@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Effort, ModelOption, PersonaSummary, SessionSummary, SlashCommand } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useStore, type DraftAttachment } from "../store";
@@ -56,13 +56,6 @@ export const SHORTCUTS: Array<[string, string]> = [
   ["F2", "Rename the conversation"],
   ["?", "These shortcuts (in an empty box)"],
 ];
-
-/** Grows the message box with its text, up to its CSS max-height; past that it scrolls. */
-function fitHeight(ta: HTMLTextAreaElement | null) {
-  if (!ta) return;
-  ta.style.height = "auto";
-  ta.style.height = `${Math.min(ta.scrollHeight, 260)}px`;
-}
 
 function useCommands(persona: PersonaSummary): SlashCommand[] {
   const { state } = useStore();
@@ -159,21 +152,6 @@ export function Composer({
   useEffect(() => {
     if (slashQuery === null) setMenuDismissed(false);
   }, [slashQuery]);
-
-  // Auto-grow, and again when the width changes (window or side panel), since the text re-wraps.
-  useLayoutEffect(() => fitHeight(taRef.current), [text]);
-  useEffect(() => {
-    const ta = taRef.current;
-    if (!ta) return;
-    let width = ta.clientWidth;
-    const ro = new ResizeObserver(() => {
-      if (ta.clientWidth === width) return;
-      width = ta.clientWidth;
-      fitHeight(ta);
-    });
-    ro.observe(ta);
-    return () => ro.disconnect();
-  }, []);
 
   const atts = state.attachments[persona.id] ?? [];
   const uploading = atts.some((a) => a.status === "uploading");
@@ -553,8 +531,6 @@ function QuoteCard({
   onRemove: (moveFocus: boolean) => void;
   onSend: () => void;
 }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => fitHeight(ref.current), [quote.reply]);
   const oneLine = quote.text.replace(/\s+/g, " ").trim();
   const where = quote.on?.label;
   return (
@@ -569,7 +545,6 @@ function QuoteCard({
         </button>
       </div>
       <textarea
-        ref={ref}
         rows={1}
         value={quote.reply}
         aria-label={where ? `Your comment on ${where}` : `Your reply to “${oneLine.slice(0, 80)}”`}

@@ -1,10 +1,12 @@
 import { PlanList, usePlanShortcut } from "./Plan";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { ChatItem, QueuedMessage as QueuedMessageT, SessionSummary } from "@ph/shared";
 import { agentLive, describeTool, runningVerb, type ToolItem } from "../receipts";
 import { conversationSession, useSelectedPersona, useStore } from "../store";
 import { sessionStatusLine, unreadyCredentials } from "../status";
-import { cls, useNow } from "../util";
+import { BLOCKS, hiddenBlocks } from "../transcript";
+import { cls, isEditableTarget, useNow } from "../util";
 import { Composer } from "./Composer";
 import { QuoteReply } from "./QuoteReply";
 import { FindBar, jumpToPrompt } from "./FindBar";
@@ -26,8 +28,8 @@ import {
 } from "./Items";
 import { Spinner } from "./ui";
 
-/** Remembered scroll offsets per persona. */
-const scrollMemory = new Map<string, { top: number; atBottom: boolean }>();
+/** Where each conversation was left: the scroll offset, and how many blocks above were not drawn. */
+const scrollMemory = new Map<string, { top: number; atBottom: boolean; hidden: number }>();
 
 
 const FINISHED = new Set(["done", "error", "denied", "interrupted"]);
@@ -55,22 +57,50 @@ export function Conversation() {
     return null;
   }, [items]);
 
+  // The same map until a name changes: every tool line reads it.
+  const namesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const agentNames = useMemo(() => {
     const m = new Map<string, string>();
     for (const it of items) if (it.kind === "tool_call" && it.agent) m.set(it.agent.id, describeTool(it).target || it.agent.id);
-    return m;
+    const old = namesRef.current;
+    return m.size === old.size && [...m].every(([k, v]) => old.get(k) === v) ? old : (namesRef.current = m);
   }, [items]);
+
+  // Only the latest blocks are drawn at first; scrolling up, finding or jumping to one draws the rest.
+  const blocks = useMemo(() => (sid ? renderItems(items, sid, persona, oldestPendingId) : []), [items, sid, persona, oldestPendingId]);
+  const shownId = transcript ? sid : undefined;
+  const [win, setWin] = useState<{ sid?: string; hidden: number }>({ hidden: 0 });
+  const wanted = win.sid === shownId ? win.hidden : shownId ? startAt(shownId, blocks.length) : 0;
+  if (win.sid !== shownId) setWin({ sid: shownId, hidden: wanted });
+  const hidden = hiddenBlocks(wanted, blocks.length);
+  const anchor = useRef<{ el: Element; top: number } | null>(null);
+  const showEarlier = (n = Infinity) => {
+    if (!hidden) return;
+    const el = contentRef.current?.querySelector(".items")?.firstElementChild;
+    // Blocks are added above what is on screen. The browser keeps that in place, even mid smooth scroll,
+    // except at the very top, where the layout effect does.
+    anchor.current = el && (scrollRef.current?.scrollTop ?? 0) < 1 ? { el, top: el.getBoundingClientRect().top } : null;
+    setWin({ sid: shownId, hidden: Math.max(0, hidden - n) });
+  };
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const a = anchor.current;
+    anchor.current = null;
+    if (!el) return;
+    if (a?.el.isConnected && !stick.current) el.scrollTop += a.el.getBoundingClientRect().top - a.top;
+    if (hidden && el.scrollHeight < el.clientHeight * 2) showEarlier(BLOCKS); // short blocks: fill the view and some to scroll
+  }, [hidden, shownId]); // eslint-disable-line react-hooks/exhaustive-deps
   const background = useMemo(
     () => items.filter((it): it is ToolItem => it.kind === "tool_call" && it.name === "agent" && !!it.agent?.background && agentLive(it)),
     [items],
   );
   const [stoppingAll, setStoppingAll] = useState(false);
 
-  // Restore the remembered position on persona switch or first load. Positions are saved on scroll.
+  // Restore the remembered position when a conversation comes on screen. Positions are saved on scroll.
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el || !pid) return;
-    const mem = scrollMemory.get(pid);
+    if (!el || !shownId) return;
+    const mem = scrollMemory.get(shownId);
     if (mem && !mem.atBottom) {
       el.scrollTop = mem.top;
       stick.current = false;
@@ -80,7 +110,7 @@ export function Conversation() {
       stick.current = true;
       setAtBottom(true);
     }
-  }, [pid, !!transcript]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shownId]);
 
   // Stay pinned to the bottom while the reader is there, including when content grows in place (streaming, expanding).
   useLayoutEffect(() => {
@@ -105,7 +135,8 @@ export function Conversation() {
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
     stick.current = bottom;
     if (bottom !== atBottom) setAtBottom(bottom);
-    if (pid) scrollMemory.set(pid, { top: el.scrollTop, atBottom: bottom });
+    if (shownId) scrollMemory.set(shownId, { top: el.scrollTop, atBottom: bottom, hidden });
+    if (hidden && el.scrollTop < el.clientHeight * 1.5) showEarlier(BLOCKS);
   };
 
   // ⌘F finds in the conversation; ⌥↑ / ⌥↓ jump between the messages you sent.
@@ -128,16 +159,35 @@ export function Conversation() {
         if (editing && !(t instanceof HTMLTextAreaElement && t.id === "composer-input" && !t.value)) return;
         const root = contentRef.current;
         const sc = scrollRef.current;
-        if (root && sc && jumpToPrompt(root, sc, e.key === "ArrowUp" ? "up" : "down")) {
+        const jump = () => !!root && !!sc && jumpToPrompt(root, sc, e.key === "ArrowUp" ? "up" : "down");
+        let jumped = jump();
+        if (!jumped && hidden && e.key === "ArrowUp") {
+          stick.current = false;
+          flushSync(() => showEarlier());
+          jumped = jump();
+        }
+        if (jumped) {
           e.preventDefault();
           stick.current = false;
         }
       }
+      // The start of the conversation, not of what is drawn.
+      if (hidden && (e.key === "Home" || (e.metaKey && e.key === "ArrowUp")) && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        stick.current = false;
+        flushSync(() => showEarlier());
+        if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [finding]);
+  }, [finding, hidden, shownId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setFinding(false), [sid]);
+  // Finding needs the whole conversation, and so does a message something asks for that isn't drawn.
+  const asked = state.rewindAsk;
+  useEffect(() => {
+    if (finding || (asked && asked.sessionId === sid && !document.getElementById(`item-${asked.itemId}`))) showEarlier();
+  }, [finding, asked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const jumpToLatest = () => {
     const el = scrollRef.current;
@@ -153,25 +203,25 @@ export function Conversation() {
     const f = state.focusApproval;
     if (!f || f.seq === handledApproval.current || f.sessionId !== sid) return;
     const el = document.getElementById(`approval-${f.toolUseId}`) ?? document.getElementById(`item-${f.toolUseId}`);
-    if (!el) return; // retried when the transcript arrives
+    if (!el) return showEarlier(); // retried once drawn, or when the transcript arrives
     handledApproval.current = f.seq;
     stick.current = false;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     el.focus({ preventScroll: true });
-  }, [state.focusApproval, sid, items]);
+  }, [state.focusApproval, sid, items, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handledItem = useRef(0);
   useEffect(() => {
     const f = state.focusItem;
     if (!f || f.seq === handledItem.current || f.sessionId !== sid) return;
     const el = document.getElementById(`item-${f.itemId}`);
-    if (!el) return;
+    if (!el) return showEarlier();
     handledItem.current = f.seq;
     stick.current = false;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     el.classList.add("flash");
     window.setTimeout(() => el.classList.remove("flash"), 1600);
-  }, [state.focusItem, sid, items]);
+  }, [state.focusItem, sid, items, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!persona) return null;
 
@@ -211,7 +261,7 @@ export function Conversation() {
       </div>
     );
   } else {
-    body = renderItems(items, sid!, persona, oldestPendingId);
+    body = hidden ? blocks.slice(hidden) : blocks;
   }
 
   return (
@@ -259,7 +309,7 @@ export function Conversation() {
       )}
       <QuoteReply
         scrollRef={scrollRef}
-        onQuote={(text) => actions.setQuotes(persona.id, [...(state.quotes[persona.id] ?? []), { id: crypto.randomUUID(), text, reply: "" }])}
+        onQuote={(text) => actions.setQuotes(persona.id, [...(actions.getState().quotes[persona.id] ?? []), { id: crypto.randomUUID(), text, reply: "" }])}
       />
       <div className="convo-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="column" ref={contentRef}>
@@ -348,6 +398,12 @@ export function Conversation() {
   );
 }
 
+/** Blocks to leave out when a conversation opens: as it was left, or all but the latest. */
+function startAt(sid: string, total: number): number {
+  const mem = scrollMemory.get(sid);
+  return mem && !mem.atBottom ? mem.hidden : Math.max(0, total - BLOCKS);
+}
+
 /** Items as the conversation shows them: tool calls grouped, sub-agents' calls under their agent. Also a run's page. */
 export function renderItems(all: ChatItem[], sid: string, persona: Parameters<typeof ToolLine>[0]["persona"], oldestPendingId: string | null) {
   // Sub-agent calls (parentId) leave the main flow and render under their agent line.
@@ -424,7 +480,7 @@ export function renderItems(all: ChatItem[], sid: string, persona: Parameters<ty
 
 /** One muted line while the model works and nothing streams: "Working… 14s" or "Running npm test…". */
 function WorkingLine({ session, items }: { session: SessionSummary | null; items: ChatItem[] }) {
-  const now = useNow(1000);
+  const now = useNow(session?.status === "running" || session?.status === "starting" ? 1000 : 3_600_000);
   const names = useContext(AgentNames);
   if (!session || (session.status !== "running" && session.status !== "starting")) return null;
   const last = items[items.length - 1];

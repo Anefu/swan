@@ -45,10 +45,13 @@ function TriggerLine({ item }: { item: Extract<ChatItem, { kind: "user" }> }) {
   );
 }
 
-export function UserMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "user" }>; sessionId?: string }) {
+export const UserMessage = memo(function UserMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "user" }>; sessionId?: string }) {
   if (item.trigger) return <TriggerLine item={item} />;
   return <SentMessage item={item} sessionId={sessionId} />;
-}
+});
+
+/** The last request to open a rewind menu that was answered: its message may only just have been drawn. */
+let rewindHandled = 0;
 
 function SentMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "user" }>; sessionId?: string }) {
   const atts = item.attachments ?? [];
@@ -56,16 +59,14 @@ function SentMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "use
   // If the server cannot serve an image, fall back to this session's local copy, then to a file chip.
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const { state, actions } = useStore();
-  const personaId = sessionId ? state.sessions[sessionId]?.personaId : undefined;
   const [editing, setEditing] = useState(false);
   const [rewinding, setRewinding] = useState(false);
   const rewindBtn = useRef<HTMLButtonElement>(null);
   // Esc Esc in an empty message box, or Rewind in the palette, opens the menu here.
   const asked = state.rewindAsk;
-  const handled = useRef(asked?.seq ?? 0);
   useEffect(() => {
-    if (!asked || asked.seq === handled.current || asked.itemId !== item.id || asked.sessionId !== sessionId) return;
-    handled.current = asked.seq;
+    if (!asked || asked.seq === rewindHandled || asked.itemId !== item.id || asked.sessionId !== sessionId) return;
+    rewindHandled = asked.seq;
     setRewinding(true);
     document.getElementById(`item-${item.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [asked, item.id, sessionId]);
@@ -150,7 +151,10 @@ function SentMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "use
                   className="icon-btn sm"
                   aria-label="Fork from here"
                   title="Fork from here: a new conversation up to this message"
-                  onClick={() => personaId && void actions.forkFrom(personaId, sessionId, item.id)}
+                  onClick={() => {
+                    const personaId = actions.getState().sessions[sessionId]?.personaId;
+                    if (personaId) void actions.forkFrom(personaId, sessionId, item.id);
+                  }}
                 >
                   <IconFork size={15} />
                 </button>
@@ -243,7 +247,7 @@ function seconds(fromIso: string, toIso: string | null): number | null {
   return Number.isFinite(s) && s >= 0 ? s : null;
 }
 
-export function Thinking({ item, endTs }: { item: Extract<ChatItem, { kind: "thinking" }>; endTs: string | null }) {
+export const Thinking = memo(function Thinking({ item, endTs }: { item: Extract<ChatItem, { kind: "thinking" }>; endTs: string | null }) {
   const [open, setOpen] = useState(false);
   const secs = item.streaming ? null : seconds(item.ts, endTs);
   const label = item.streaming ? "Thinking" : secs !== null && secs > 0 ? `Thought for ${secs}s` : "Thought";
@@ -262,7 +266,7 @@ export function Thinking({ item, endTs }: { item: Extract<ChatItem, { kind: "thi
       {open && <div className="line-detail thinking-text">{item.text || "…"}</div>}
     </div>
   );
-}
+});
 
 export function Dots() {
   return (
@@ -643,7 +647,10 @@ function Facts({ item }: { item: ToolItem }) {
  * run it counts them ("Ran 3 commands, 1 still running") and only those show under it. Expanded,
  * the calls sit in one outlined box, a row each.
  */
-export function ToolGroup({
+const sameList = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+const NO_ITEMS: ToolItem[] = [];
+
+export const ToolGroup = memo(function ToolGroup({
   items,
   sessionId,
   persona,
@@ -697,7 +704,8 @@ export function ToolGroup({
       )}
     </div>
   );
-}
+}, (a, b) =>
+  a.sessionId === b.sessionId && a.persona === b.persona && sameList(a.items, b.items) && a.items.every((it) => sameList(a.childrenOf.get(it.id) ?? NO_ITEMS, b.childrenOf.get(it.id) ?? NO_ITEMS)));
 
 function Section({ label, copy, children }: { label: string; copy?: string; children: ReactNode }) {
   return (
@@ -1280,7 +1288,7 @@ function agentStatus(item: ToolItem, state: AgentRun["state"] | null, live: bool
 }
 
 /** An `agent` call: one line; its own tool calls and its report show indented when expanded. */
-export function AgentLine({
+export const AgentLine = memo(function AgentLine({
   item,
   sessionId,
   persona,
@@ -1293,10 +1301,10 @@ export function AgentLine({
   subItems: ToolItem[];
   oldestPendingId: string | null;
 }) {
-  const { state, actions } = useStore();
+  const { actions } = useStore();
   const [open, setOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const now = useNow(1000);
+  const now = useNow(agentLive(item) || item.status === "pending_approval" ? 1000 : 3_600_000); // a finished one has no clock
   const d = describeTool(item);
   const run = item.agent;
   const st = agentState(item);
@@ -1387,7 +1395,7 @@ export function AgentLine({
       )}
     </div>
   );
-}
+}, (a, b) => a.item === b.item && a.sessionId === b.sessionId && a.persona === b.persona && a.oldestPendingId === b.oldestPendingId && sameList(a.subItems, b.subItems));
 
 function AgentFacts({ item, run, persona }: { item: ToolItem; run: AgentRun; persona: PersonaSummary | null }) {
   const { state } = useStore();
