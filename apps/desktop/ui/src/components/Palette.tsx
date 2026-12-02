@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { PlaybookSummary } from "@ph/shared";
+import { planVisible, type PlaybookSummary } from "@ph/shared";
 import { api } from "../api";
 import { remember, searchPalette, type PaletteItem } from "../palette";
 import { isWorking } from "../status";
@@ -129,7 +129,7 @@ export function Palette() {
     if (sid && lastMessage) out.push({ id: "a:rewind", group: "Actions", label: "Rewind…", hint: "Esc Esc", keywords: "undo restore checkpoint", icon: "rewind", run: () => actions.askRewind(sid, lastMessage.id) });
     if (session && isWorking(session)) out.push({ id: "a:stop", group: "Actions", label: "Stop the agent", hint: `${MOD} .`, icon: "action", run: () => void actions.interrupt(session.id) });
     out.push({ id: "a:list", group: "Actions", label: state.ui.listOpen ? "Hide the conversation list" : "Show the conversation list", hint: `${MOD} \\`, keywords: "toggle sidebar conversations", icon: "action", run: () => actions.toggleList() });
-    if (session?.plan) out.push({ id: "a:plan", group: "Actions", label: state.ui.planOpen ? "Hide the plan" : "Show the plan", hint: "⌃T", keywords: "steps todo", icon: "action", run: () => actions.setUiPrefs({ planOpen: !state.ui.planOpen }) });
+    if (session && planVisible(session.plan, isWorking(session))) out.push({ id: "a:plan", group: "Actions", label: state.ui.planOpen ? "Hide the plan" : "Show the plan", hint: "⌃T", keywords: "steps todo", icon: "action", run: () => actions.setUiPrefs({ planOpen: !state.ui.planOpen }) });
     if (pid && sid) out.push({ id: "a:fork", group: "Actions", label: "Fork this conversation", icon: "action", run: () => void actions.forkConversation(pid, sid) });
     if (sid) out.push({ id: "a:rename", group: "Actions", label: "Rename this conversation", hint: "F2", icon: "action", run: () => actions.startRename(sid) });
     if (pid) out.push({ id: "a:settings", group: "Actions", label: `${persona?.name ?? "Persona"} settings`, icon: "settings", run: () => actions.openSettings() });

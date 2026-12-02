@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { ChatItem } from "@ph/shared";
 import { MemoryStore } from "../memory.js";
 import { SnapshotStore } from "../snapshots.js";
-import { planFromItems, planTool } from "./plan-tool.js";
+import { planFromItems, planTool, planVisible } from "./plan-tool.js";
 import type { MessageParam } from "./providers.js";
 import { SessionManager, type Session, type SessionDeps } from "./session.js";
 import { zodTool, type ToolDef } from "./tools.js";
@@ -241,6 +241,17 @@ describe("the plan", () => {
     await s.rewind(users(s)[0]!.id, "conversation");
     expect(s.summary.plan).toBeUndefined();
     await done();
+  });
+
+  it("closes by itself with its last step, even while the agent still works", () => {
+    const plan = (source: "agent" | "playbook", ...statuses: ("pending" | "in_progress" | "done")[]) => ({ source, steps: statuses.map((status, i) => ({ text: `step ${i}`, status })), updatedAt: "" });
+    expect(planVisible(plan("agent", "done", "done", "in_progress"), true)).toBe(true);
+    expect(planVisible(plan("agent", "done", "done", "pending"), false)).toBe(true);
+    expect(planVisible(plan("agent", "done", "done", "done"), true)).toBe(false);
+    expect(planVisible(plan("agent", "done", "pending"), true)).toBe(false); // too short to show
+    // A playbook's list has only the steps reached so far: all done between two steps.
+    expect(planVisible(plan("playbook", "done", "done", "done"), true)).toBe(true);
+    expect(planVisible(plan("playbook", "done", "done", "done"), false)).toBe(false);
   });
 
   it("is refused to sub-agents, and cleared by an empty list", async () => {

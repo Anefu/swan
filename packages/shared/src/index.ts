@@ -224,10 +224,14 @@ export const LIVE_OUTPUT_MAX = 256 * 1024;
 /** How often a running command's new output is sent to the window. */
 export const LIVE_OUTPUT_INTERVAL_MS = 150;
 
-/** Whether the app shows the plan: enough steps, and something left to do or the agent still at work. */
+/**
+ * Whether the app shows the plan: enough steps, and something left to do. The agent lists every step
+ * up front, so its plan closes with the last one. A playbook's list holds only the steps reached so
+ * far, all done between two steps, so it stays while work goes on (the run clears it when it ends).
+ */
 export function planVisible(plan: PlanState | undefined, working: boolean): boolean {
   if (!plan || plan.steps.length < PLAN_MIN_STEPS) return false;
-  return working || plan.steps.some((s) => s.status !== "done");
+  return plan.steps.some((s) => s.status !== "done") || (plan.source === "playbook" && working);
 }
 
 /** A message the user sent while the agent worked. Until it is read it can be edited or removed. */

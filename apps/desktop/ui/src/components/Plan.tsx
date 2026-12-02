@@ -22,8 +22,8 @@ export function usePlanShortcut() {
 }
 
 /**
- * The steps of the task at hand, above the message box: the agent's plan tool sets them (a playbook
- * run will too). Shown only from three steps, while something is left to do or the agent works.
+ * The steps of the task at hand, above the message box: the agent's plan tool or a playbook run sets
+ * them. Shown only from three steps, and closes by itself when they are done (planVisible).
  */
 export function PlanList({ session }: { session: SessionSummary | null }) {
   const { state, actions } = useStore();
