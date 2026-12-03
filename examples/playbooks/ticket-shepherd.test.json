@@ -1,63 +1,9 @@
 {
   "cases": [
-    {
-      "name": "suggests once per finding, stays quiet when nothing changed, stops when the ticket closes",
-      "inputs": { "ticket": "PROJ-1432" },
-      "fakes": [
-        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-28T08:00", "status": { "statusCategory": { "key": "indeterminate" } } } } },
-        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": { "mrs": [{ "iid": 512, "state": "merged", "pipeline": "success" }] } },
-        { "agent": "Review this ticket*", "output": { "kind": "close", "key": "close-512", "text": "Close PROJ-1432? MR !512 merged and its pipeline passed." } },
-        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-28T08:00", "status": { "statusCategory": { "key": "indeterminate" } } } } },
-        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": { "mrs": [{ "iid": 512, "state": "merged", "pipeline": "success" }] } },
-        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-29T10:00", "status": { "statusCategory": { "key": "indeterminate" } } } } },
-        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": { "mrs": [{ "iid": 512, "state": "merged", "pipeline": "success" }], "comment": "please close" } },
-        { "agent": "Review this ticket*", "output": { "kind": "close", "key": "close-512", "text": "Close PROJ-1432?" } },
-        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "2026-11-29T12:00", "status": { "statusCategory": { "key": "done" } } } } }
-      ],
-      "decisions": [[], [{ "suggestion": "sg_1", "key": "close-512", "kind": "close", "title": "Close PROJ-1432?", "action": "dismiss", "comment": "QA first", "at": "2026-11-29T09:00:00Z" }]],
-      "expect": {
-        "status": "done",
-        "suggest": ["Close PROJ-1432? MR !512*"],
-        "notify": ["PROJ-1432 is closed; stopping."],
-        "iterations": 3,
-        "state": { "suggested": ["close-512"], "answers": ["dismiss \"Close PROJ-1432?\" (the user: QA first)"] }
-      }
-    },
-    {
-      "name": "carries out an accepted suggestion before checking the ticket again",
-      "inputs": { "ticket": "PROJ-1432" },
-      "fakes": [
-        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "a", "status": { "statusCategory": { "key": "indeterminate" } } } } },
-        { "run": "./scripts/ticket-context.sh PROJ-1432", "json": {} },
-        { "agent": "Review this ticket*", "output": { "kind": "close", "key": "close-512", "text": "Close PROJ-1432?" } },
-        { "agent": "The user accepted*PROJ-1432*", "output": { "done": true, "text": "closed PROJ-1432" } },
-        { "run": "jira issue view PROJ-1432 --raw", "json": { "fields": { "updated": "b", "status": { "statusCategory": { "key": "done" } } } } }
-      ],
-      "decisions": [[], [{ "suggestion": "sg_1", "key": "close-512", "kind": "close", "title": "Close PROJ-1432?", "action": "accept", "at": "2026-11-29T09:00:00Z" }]],
-      "expect": {
-        "status": "done",
-        "calls": ["agent Review*", "agent The user accepted*", "run jira issue view*"],
-        "notify": ["Done: closed PROJ-1432", "PROJ-1432 is closed; stopping."],
-        "iterations": 1
-      }
-    },
-    {
-      "name": "suggests nothing when the agent finds nothing to do",
-      "inputs": { "ticket": "PROJ-1388" },
-      "fakes": [
-        { "run": "jira issue view PROJ-1388 --raw", "json": { "fields": { "updated": "a", "status": { "statusCategory": { "key": "new" } } } } },
-        { "run": "./scripts/ticket-context.sh PROJ-1388", "json": {} },
-        { "agent": "Review*", "output": { "kind": "nothing", "key": "-", "text": "Waiting on the reporter" } },
-        { "run": "jira issue view PROJ-1388 --raw", "json": { "fields": { "updated": "b", "status": { "statusCategory": { "key": "done" } } } } }
-      ],
-      "expect": { "status": "done", "iterations": 1, "state": { "suggested": [] } }
-    },
-    {
-      "name": "stops at its weekly spend limit",
-      "inputs": { "ticket": "PROJ-1" },
-      "spend": { "week": 5.2, "total": 9 },
-      "fakes": [],
-      "expect": { "status": "failed", "detail": "LimitError: *weekly spend limit*" }
-    }
+    {"name": "asks once per finding, stays quiet when nothing changed, stops when the ticket closes", "inputs": {"ticket": "PROJ-1432"}, "fakes": [{"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "a", "status": {"statusCategory": {"key": "indeterminate"}}}}}, {"run": "./scripts/ticket-context.sh PROJ-1432", "json": {"mrs": [512]}}, {"agent": "Review this ticket*", "output": {"kind": "close", "key": "close-512", "text": "Close PROJ-1432? MR !512 merged."}}, {"ask": "Close PROJ-1432?*", "option": "No", "comment": "QA first"}, {"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "a", "status": {"statusCategory": {"key": "indeterminate"}}}}}, {"run": "./scripts/ticket-context.sh PROJ-1432", "json": {"mrs": [512]}}, {"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "b", "status": {"statusCategory": {"key": "indeterminate"}}}}}, {"run": "./scripts/ticket-context.sh PROJ-1432", "json": {"mrs": [512]}}, {"agent": "Review this ticket*", "output": {"kind": "close", "key": "close-512", "text": "Close PROJ-1432?"}}, {"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "c", "status": {"statusCategory": {"key": "done"}}}}}], "expect": {"status": "done", "calls": ["ask Close PROJ-1432? MR !512 merged.", "agent Review*"], "notify": ["PROJ-1432 is closed; stopping."], "iterations": 3, "state": {"asked": ["close-512"], "answers": ["No to \"Close PROJ-1432? MR !512 merged.\" (the user: QA first)"]}}},
+    {"name": "carries out what you agree to", "inputs": {"ticket": "PROJ-1432"}, "fakes": [{"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "a", "status": {"statusCategory": {"key": "indeterminate"}}}}}, {"run": "./scripts/ticket-context.sh PROJ-1432", "json": {}}, {"agent": "Review this ticket*", "output": {"kind": "close", "key": "close-512", "text": "Close PROJ-1432?"}}, {"ask": "Close*", "option": "Do it"}, {"agent": "The user agreed*PROJ-1432*", "output": {"done": true, "text": "closed PROJ-1432"}}, {"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "b", "status": {"statusCategory": {"key": "done"}}}}}], "expect": {"status": "done", "calls": ["agent Review*", "ask Close*", "agent The user agreed*"], "notify": ["Done: closed PROJ-1432", "PROJ-1432 is closed; stopping."], "iterations": 1}},
+    {"name": "asks again when nobody answered and the ticket changed", "inputs": {"ticket": "PROJ-1432"}, "fakes": [{"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "a", "status": {"statusCategory": {"key": "indeterminate"}}}}}, {"run": "./scripts/ticket-context.sh PROJ-1432", "json": {}}, {"agent": "Review*", "output": {"kind": "nudge", "key": "n", "text": "Remind Sam?"}}, {"ask": "Remind*", "unanswered": true}, {"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "b", "status": {"statusCategory": {"key": "indeterminate"}}}}}, {"run": "./scripts/ticket-context.sh PROJ-1432", "json": {}}, {"agent": "Review*", "output": {"kind": "nudge", "key": "n", "text": "Remind Sam?"}}, {"ask": "Remind*", "option": "No"}, {"run": "jira issue view PROJ-1432 --raw", "json": {"fields": {"updated": "c", "status": {"statusCategory": {"key": "done"}}}}}], "expect": {"status": "done", "calls": ["ask Remind Sam?", "ask Remind Sam?"], "iterations": 2}},
+    {"name": "asks nothing when the agent finds nothing to do", "inputs": {"ticket": "PROJ-1388"}, "fakes": [{"run": "jira issue view PROJ-1388 --raw", "json": {"fields": {"updated": "a", "status": {"statusCategory": {"key": "new"}}}}}, {"run": "./scripts/ticket-context.sh PROJ-1388", "json": {}}, {"agent": "Review*", "output": {"kind": "nothing", "key": "-", "text": "Waiting on the reporter"}}, {"run": "jira issue view PROJ-1388 --raw", "json": {"fields": {"updated": "b", "status": {"statusCategory": {"key": "done"}}}}}], "expect": {"status": "done", "iterations": 1, "state": {"asked": []}}},
+    {"name": "stops at its weekly spend limit", "inputs": {"ticket": "PROJ-1"}, "spend": {"week": 5.2, "total": 9}, "fakes": [], "expect": {"status": "failed", "detail": "LimitError: *weekly spend limit*"}}
   ]
 }

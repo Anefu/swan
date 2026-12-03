@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let root: string;
 let home: string;
-const script = path.resolve(import.meta.dirname, "../scripts/swan-server.sh");
+const script = path.resolve(__dirname, "../scripts/swan-server.sh");
 
 /** `node`: what stands in for the server. It gets its arguments and PH_HOME. */
 async function install(node: string) {

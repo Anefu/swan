@@ -5,7 +5,6 @@ import path from "node:path";
 import chokidar from "chokidar";
 import YAML from "yaml";
 import { z } from "zod";
-import { TRACK_STATUSES } from "./tracker.js";
 import type { Effort, FolderMount, McpServerSummary, PersonaConfigView, PersonaOutsideChange, PersonaSummary, SaveResult } from "@ph/shared";
 import { PersonaConnectionsSchema, credentialRefs } from "./connections/config.js";
 import type { ConnectionManager } from "./connections/manager.js";
@@ -133,7 +132,7 @@ export const PersonaSchema = z.strictObject({
         every: Interval,
         get: z.string().min(1).optional(), // a URL template, fetched from the sandbox through the proxy
         run: z.array(z.string().min(1)).min(1).optional(), // a command in the sandbox that prints JSON lines
-        forEach: z.strictObject({ tracker: z.strictObject({ kind: z.string().optional(), status: z.array(z.enum(TRACK_STATUSES)).default(["in_progress", "waiting"]) }) }).optional(),
+        forEach: z.unknown().optional(), // { tracker: … } until 0.7.0: the persona still loads, the watcher says what to do instead
         items: z.string().default(""), // path to the list in the JSON response; "" for the top level
         id: z.string().default("id"),
         changed: z.string().optional(),

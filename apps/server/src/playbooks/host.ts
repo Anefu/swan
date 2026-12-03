@@ -12,7 +12,6 @@ import type { RunHosts } from "./manager.js";
 import { StageError } from "./goal.js";
 import { StepError, TemporaryError, type AgentRequest, type RunEnv } from "./runner.js";
 import { jsonSchemaFor } from "./spec.js";
-import type { SuggestionInbox } from "./suggestions.js";
 
 // A command's error that is probably temporary. Where the request never got through, the run tries again by
 // itself; after a gateway's error it may have, so the run pauses and Resume retries.
@@ -110,7 +109,6 @@ function brief(run: RunSummary, prompt: string, sees: unknown, goal: AgentReques
 export class SessionRunHosts implements RunHosts {
   constructor(
     private sessions: SessionManager,
-    private inbox: SuggestionInbox,
     private notifyUser: (run: RunSummary, text: string, failed?: boolean) => void,
   ) {}
 
@@ -205,12 +203,6 @@ export class SessionRunHosts implements RunHosts {
         if (s.origin.sessionId) this.sessions.get(s.origin.sessionId)?.stepNotice(`${s.playbook}: ${text}`);
         if (!quiet) this.notifyUser(s, text);
       },
-      suggest: async (r) => {
-        const s = run();
-        return this.inbox.add({ runId: s.id, personaId: s.personaId, playbook: s.playbook, key: r.key, kind: r.kind, title: r.title, ...(r.detail ? { detail: r.detail } : {}), actions: r.actions });
-      },
-      decisions: () => this.inbox.decisions(run().id),
-      redeliver: (ids) => this.inbox.redeliver(run().id, ids),
       playbook: extras.playbook,
       spend: extras.spend,
       now: () => Date.now(),

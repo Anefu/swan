@@ -128,14 +128,14 @@ describe("an agent step's context", () => {
   it("has only the tools a step can use, and a prompt without the conversation's ways", async () => {
     const t = setup();
     const inner = t.s as unknown as { liveTools: Map<string, ToolDef> };
-    for (const name of ["agent", "conversations", "plan", "ask_user", "track", "watch", "show_diff", "run_playbook", "bash"]) inner.liveTools.set(name, { ...inner.liveTools.get("look")!, name });
+    for (const name of ["agent", "conversations", "plan", "ask_user", "schedule", "watch", "show_diff", "run_playbook", "bash"]) inner.liveTools.set(name, { ...inner.liveTools.get("look")!, name });
     t.script(() => answer);
     await t.step("one");
     expect(t.reqs[0]!.tools.map((d) => d.name)).toEqual(["look", "bash", "result"]);
     for (const w of ["sub-agent", "show_diff", "use plan", "Keep this conversation"]) expect(systemText(t.reqs[0]!.system), w).not.toContain(w);
     expect(systemText(t.reqs[0]!.system)).toContain("memory_update");
-    await t.step("two", { tools: ["look", "track", "plan"] });
-    expect(t.reqs[1]!.tools.map((d) => d.name)).toEqual(["look", "track", "result"]);
+    await t.step("two", { tools: ["look", "schedule", "plan"] });
+    expect(t.reqs[1]!.tools.map((d) => d.name)).toEqual(["look", "schedule", "result"]);
     await t.done();
   });
 

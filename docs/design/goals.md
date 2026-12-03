@@ -1,6 +1,6 @@
 # Design: goals
 
-Status: built, 2 Dec 2026, except "What goals replace" (a later release). Where it differs from the text
+Status: built, 2 Dec 2026; "What goals replace" on 3 Dec. Where it differs from the text
 below, see "Decisions while building".
 Screens: the "Goals" page of https://claude.ai/artifact/2MTnT3WzcfDybtAfbncp6A.
 
@@ -227,3 +227,19 @@ Batch 2 of the review.
 3. **Full contexts** are handled in the sub-agent's own loop, so a conversation's sub-agents get it too.
 4. **The memory brief** of a step starts, after pinned ones, with memories that share uncommon words with its prompt
    and the goal's title. Only matters once there are more than fit.
+
+## Less to learn (3 Dec 2026)
+
+Batch 4 of the review.
+
+1. **One page for every run.** A goal adds its stages, checks, changes and history to it; another run starts with its steps open.
+2. **The Goals screen stays** while there is a goal playbook, approved or not, or a goal at work. One that changed
+   outside Swan has a line with Review.
+3. **Changes** are `git diff` from where the branch left the base, with new files, read through a copy of the index so an
+   agent at work isn't disturbed. Comments on lines go to the goal. Shortcuts for the conversation do nothing while a
+   goal is on screen.
+4. **Every trigger starts a playbook.** A schedule or watcher with a prompt is a run of a built-in one of one step, with an
+   agent that has a conversation's tools except sub-agents. "Turn" runs are gone; old ones still open.
+5. **The tracker and suggestions are gone.** No `forEach: { goals: mr }`: a goal follows its own MR. A persona whose watcher
+   still has `forEach` loads, and that watcher says what to do. A live run that calls `suggest()` or `decisions()` waits
+   and goes on, from its state, with a corrected version.

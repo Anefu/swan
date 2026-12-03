@@ -7,28 +7,25 @@ const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 /** Starting points for common watchers; every field stays editable. */
 const PRESETS: { label: string; w: WatcherView }[] = [
   {
-    label: "GitLab MR comments",
+    label: "GitLab reviews for me",
     w: {
-      name: "mr-comments",
-      every: "2m",
-      forEach: { tracker: { kind: "mr" } },
-      get: "{{gitlabApi tracker.url}}/notes?sort=desc&per_page=50",
+      name: "reviews",
+      every: "5m",
+      get: "https://gitlab.example.com/api/v4/merge_requests?scope=all&state=opened&reviewer_username=YOU",
       items: "",
       id: "id",
-      skip: { system: true },
-      prompt: "New comment on {{tracker.title}} ({{tracker.url}}) from {{item.author.username}}:\n{{item.body}}\nAddress it if it asks for a change, or reply. Update the tracker.",
+      prompt: "You were asked to review {{item.title}} ({{item.web_url}}) by {{item.author.username}}. Read the changes and say what you would raise. Don't post anything.",
     },
   },
   {
-    label: "GitHub PR comments",
+    label: "GitHub reviews for me",
     w: {
-      name: "pr-comments",
-      every: "2m",
-      forEach: { tracker: { kind: "pr" } },
-      get: "{{githubApi tracker.url}}/comments?per_page=50",
-      items: "",
+      name: "reviews",
+      every: "5m",
+      get: "https://api.github.com/search/issues?q=is:pr+is:open+review-requested:@me",
+      items: "items",
       id: "id",
-      prompt: "New comment on {{tracker.title}} ({{tracker.url}}) from {{item.user.login}}:\n{{item.body}}\nAddress it if it asks for a change, or reply. Update the tracker.",
+      prompt: "You were asked to review {{item.title}} ({{item.html_url}}) by {{item.user.login}}. Read the changes and say what you would raise. Don't post anything.",
     },
   },
   {
@@ -39,7 +36,7 @@ const PRESETS: { label: string; w: WatcherView }[] = [
       get: "https://jira.example.com/rest/api/3/search?jql=assignee%3DcurrentUser()%20AND%20statusCategory%3D%22To%20Do%22&fields=summary",
       items: "issues",
       id: "key",
-      prompt: "A Jira ticket was assigned to you: {{item.key}} \"{{item.fields.summary}}\". Read it, track it, and say how you would approach it. Don't start the work.",
+      prompt: "A Jira ticket was assigned to you: {{item.key}} \"{{item.fields.summary}}\". Read it and say how you would approach it. Don't start the work.",
     },
   },
 ];
@@ -192,7 +189,7 @@ export function TriggersEditor({ d, update, part }: { d: PersonaConfigView; upda
       </button>
 
       <h4>Watchers</h4>
-      <p className="hint">A watcher checks an API from this persona's sandbox, with its allowed hosts and credentials. The first check only records what's there. {" In a URL, use {{tracker.url}}, or {{gitlabApi tracker.url}} and {{githubApi tracker.url}} for API URLs."}</p>
+      <p className="hint">A watcher checks an API from this persona's sandbox, with its allowed hosts and credentials. The first check only records what's there. To start a playbook for each new item, put the watcher in the playbook's <code>meta.on</code>.</p>
       {watchers.map((w, i) => (
         <div key={i} className="inline-form" role="group" aria-label={`Watcher ${w.name || i + 1}`}>
           <div className="row gap">
@@ -204,16 +201,13 @@ export function TriggersEditor({ d, update, part }: { d: PersonaConfigView; upda
             </button>
           </div>
           <Text label="Check every (1m or more)" mono value={w.every} onChange={(v) => setW(i, (x) => void (x.every = v))} />
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={!!w.forEach}
-              onChange={(e) => setW(i, (x) => void (x.forEach = e.target.checked ? { tracker: { kind: "mr" } } : undefined))}
-            />
-            <span>Once for each open tracked item</span>
-          </label>
-          {w.forEach && (
-            <Text label="Of kind" mono value={w.forEach.tracker.kind ?? ""} placeholder="any" onChange={(v) => setW(i, (x) => void (x.forEach!.tracker.kind = v || undefined))} />
+          {w.forEach !== undefined && (
+            <p className="field-error">
+              This watcher repeats over the tracker, which Swan no longer has, so it doesn’t run. A goal follows its own merge request.{" "}
+              <button type="button" className="link-btn inline" onClick={() => setW(i, (x) => void (x.forEach = undefined))}>
+                Watch one list instead
+              </button>
+            </p>
           )}
           <label className="mini-select">
             <span className="sr-only">Source</span>

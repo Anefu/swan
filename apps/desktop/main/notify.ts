@@ -1,4 +1,4 @@
-import { RUN_LIVE, type PendingApproval, type PersonaSummary, type RunSummary, type SessionStatus, type SessionSummary, type Suggestion } from "@ph/shared";
+import { RUN_LIVE, type PendingApproval, type PersonaSummary, type RunSummary, type SessionStatus, type SessionSummary } from "@ph/shared";
 
 /** When Swan shows OS notifications. */
 export type NotifyWhen = "off" | "background" | "always";
@@ -7,28 +7,26 @@ export interface NotifySettings {
   when: NotifyWhen;
   needsYou: boolean;
   finished: boolean; // finished or failed
-  suggestions: boolean; // a playbook's run suggests something (the suggestion inbox)
   sound: boolean; // when an agent is done
   badge: boolean; // count on the Dock icon of things waiting for you
 }
 
-export const DEFAULT_NOTIFY: NotifySettings = { when: "background", needsYou: true, finished: true, suggestions: true, sound: false, badge: true };
+export const DEFAULT_NOTIFY: NotifySettings = { when: "background", needsYou: true, finished: true, sound: false, badge: true };
 
-export type NotifyKind = "needs-you" | "finished" | "failed" | "suggestion";
+export type NotifyKind = "needs-you" | "finished" | "failed";
 
 /** Settings read from disk or sent by the page: unknown or wrong fields fall back to the defaults. */
 export function parseNotifySettings(raw: unknown): NotifySettings {
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const bool = (k: keyof NotifySettings) => (typeof o[k] === "boolean" ? (o[k] as boolean) : (DEFAULT_NOTIFY[k] as boolean));
   const when = o.when === "off" || o.when === "background" || o.when === "always" ? o.when : DEFAULT_NOTIFY.when;
-  return { when, needsYou: bool("needsYou"), finished: bool("finished"), suggestions: bool("suggestions"), sound: bool("sound"), badge: bool("badge") };
+  return { when, needsYou: bool("needsYou"), finished: bool("finished"), sound: bool("sound"), badge: bool("badge") };
 }
 
 /** Whether a notification of this kind shows now. `focused`: a Swan window has focus. */
 export function shouldNotify(s: NotifySettings, kind: NotifyKind, focused: boolean): boolean {
   if (s.when === "off" || (s.when === "background" && focused)) return false;
   if (kind === "needs-you") return s.needsYou;
-  if (kind === "suggestion") return s.suggestions;
   return s.finished;
 }
 
@@ -74,14 +72,13 @@ export class NotifyState {
   private waiting = new Set<string>();
   private seeded = false;
   approvals: PendingApproval[] = [];
-  suggestions = 0; // open in the inbox
   private needs = new Map<string, string>(); // run id -> what it waits for you with (approvals are counted on their own)
 
   private goals = new Map<string, string>(); // a goal's session -> its title
 
   /** What the Dock icon counts. */
   get waitingCount() {
-    return this.approvals.length + this.suggestions + this.needs.size;
+    return this.approvals.length + this.needs.size;
   }
 
   personasUpdated(list: Pick<PersonaSummary, "id" | "name">[]) {
@@ -93,10 +90,9 @@ export class NotifyState {
   }
 
   /** On (re)connect: everything waiting now is known, not new. */
-  reset(approvals: PendingApproval[] | null, suggestions = 0, runs: RunSummary[] = []) {
+  reset(approvals: PendingApproval[] | null, runs: RunSummary[] = []) {
     this.needs = new Map(runs.flatMap((r) => (asks(r) ? [[r.id, r.need!.id] as const] : [])));
     for (const r of runs) if (r.goal) this.goals.set(r.sessionId, r.goal.title);
-    this.suggestions = suggestions;
     this.status.clear();
     this.approvals = approvals ?? [];
     this.waiting = new Set(this.approvals.map(key));
@@ -130,12 +126,6 @@ export class NotifyState {
     // Idle after starting is the sandbox being ready, not a turn ending.
     if (s.status === "idle" && before !== "starting") return [{ kind: "finished", title: `${name} finished`, body: what || "Done.", sessionId: s.id }];
     return []; // stopped: you stopped it
-  }
-
-  /** The open suggestions changed: one notification for each new one. */
-  suggestionsUpdated(open: Suggestion[], added: Suggestion[] | undefined): Note[] {
-    this.suggestions = open.length;
-    return (added ?? []).map((s) => ({ kind: "suggestion", title: `${this.personaName(s.personaId)} suggests`, body: s.title, sessionId: s.runId }));
   }
 
   /** A run can't go on without you: ask(), its agent's question, stuck, or paused with an error. */

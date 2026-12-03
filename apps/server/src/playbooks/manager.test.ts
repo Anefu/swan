@@ -7,7 +7,6 @@ import { waitUntil } from "./host.js";
 import { PlaybookLibrary, personaPlaybookDir } from "./library.js";
 import { RunManager, RunRefused, type RunHosts } from "./manager.js";
 import type { AgentRequest, CommandRequest, RunEnv } from "./runner.js";
-import { SuggestionInbox } from "./suggestions.js";
 
 const personas = (folders: string[] = []) => ({
   get: (id: string) => (id === "p" ? ({ id: "p", folders: folders.map((f) => ({ hostPath: f, mountPath: f, mode: "rw" })) } as never) : undefined),
@@ -32,8 +31,6 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
       agent: async (r) => (agents.push(r), { value: { summary: r.prompt.startsWith("quiet") ? "" : "All green" }, turns: 1 }),
       approve: async () => true,
       notify: async (t) => void notes.push(t),
-      suggest: async () => "sg",
-      decisions: async () => [],
       playbook: extras.playbook,
       spend: extras.spend,
       now: () => Date.now(),
@@ -60,7 +57,7 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
 async function setup(commands = async (r: CommandRequest) => ({ code: 0, stdout: r.line, stderr: "" })) {
   const lib = new PlaybookLibrary(personas());
   const h = fakeHosts(commands);
-  const m = new RunManager(lib, h.hosts, new SuggestionInbox());
+  const m = new RunManager(lib, h.hosts);
   return { lib, m, ...h };
 }
 
@@ -137,7 +134,7 @@ describe("runs", () => {
     const d = await m.detail(r.id);
     expect(d.iterations[0]!.steps.map((s) => s.label)).toEqual(["echo 'Ada Lovelace'", "echo 'Ada Lovelace'"]);
     // A fresh manager finds it on disk.
-    const again = new RunManager(lib, fakeHosts(async () => ({ code: 0, stdout: "", stderr: "" })).hosts, new SuggestionInbox());
+    const again = new RunManager(lib, fakeHosts(async () => ({ code: 0, stdout: "", stderr: "" })).hosts);
     await again.load();
     expect(again.list({ all: true }).find((x) => x.id === r.id)?.status).toBe("done");
   });
@@ -239,12 +236,12 @@ describe("durable runs", () => {
     const cmds = async (r: CommandRequest) => (ran.push(r.line), { code: 0, stdout: "", stderr: "" });
     const lib = new PlaybookLibrary(personas());
     await lib.save("p", "loop", `export const meta = { name: "loop", state: { n: "number = 0" } };\nfor (;;) { await run\`tick \${state.n}\`; state.n++; await checkpoint(); if (state.n === 3) return state.n; await sleep(400); }`);
-    const a = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    const a = new RunManager(lib, fakeHosts(cmds).hosts);
     const r = await a.start("p", "loop", {}, { kind: "hand", label: "you" });
     for (let i = 0; i < 100 && a.get(r.id)?.summary.status !== "sleeping"; i++) await new Promise((res) => setTimeout(res, 10));
     a.detachAll(); // Swan stops while it sleeps
     await new Promise((res) => setTimeout(res, 600)); // and stays stopped past the wake-up
-    const b = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    const b = new RunManager(lib, fakeHosts(cmds).hosts);
     await b.load();
     const end = await b.waitFor(r.id);
     expect(end).toMatchObject({ status: "done", result: 3, iterations: 3 });
@@ -258,12 +255,12 @@ describe("durable runs", () => {
     const lib = new PlaybookLibrary(personas());
     await lib.save("p", "kid", `export const meta = { name: "kid", inputs: { t: "string" }, goal: { from: "t" } };\nawait agent({ prompt: "x", output: { ok: "boolean" }, check: { work: () => run\`work\` } }); return "made";`);
     await lib.save("p", "mum", `export const meta = { name: "mum", state: { n: "number = 0" } };\nif (!state.n) { state.n = 1; await checkpoint(); }\nreturn (await playbook("kid", { t: "a" })).value;`);
-    const a = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    const a = new RunManager(lib, fakeHosts(cmds).hosts);
     const r = await a.start("p", "mum", {}, { kind: "hand", label: "you" });
     await vi.waitFor(() => expect(ran).toEqual(["work"]));
     a.detachAll();
     hang = false;
-    const b = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    const b = new RunManager(lib, fakeHosts(cmds).hosts);
     await b.load();
     expect(await b.waitFor(r.id)).toMatchObject({ status: "done", result: "made" });
     expect(b.list({ all: true }).filter((x) => x.playbook === "kid")).toHaveLength(1);
@@ -278,7 +275,7 @@ describe("durable runs", () => {
     const again = async (patch: Partial<RunSummary>) => {
       await lib.store.files(r.id).saveSummary({ ...end, ...patch });
       const h = fakeHosts(async () => ({ code: 0, stdout: "", stderr: "" }));
-      const b = new RunManager(lib, h.hosts, new SuggestionInbox());
+      const b = new RunManager(lib, h.hosts);
       await b.load();
       return { there: b.list({ all: true }).some((x) => x.id === r.id), forgotten: h.forgotten.includes(r.sessionId) };
     };
@@ -302,22 +299,6 @@ describe("durable runs", () => {
     m.control(r.id, "wake");
     for (let i = 0; i < 100 && ran.length < 2; i++) await new Promise((res) => setTimeout(res, 10));
     expect(ran).toEqual(["have 1", "have 0"]);
-    m.control(r.id, "stop");
-  });
-
-  it("wake when you answer their suggestion", async () => {
-    const ran: string[] = [];
-    const { lib, m } = await setup(async (r) => (ran.push(r.line), { code: 0, stdout: "", stderr: "" }));
-    await lib.save("p", "asks", `export const meta = { name: "asks" };\nfor (;;) { await decisions(); await run\`check\`; await checkpoint(); await sleep("4h"); }`);
-    const r = await m.start("p", "asks", {}, { kind: "hand", label: "you" });
-    await vi.waitFor(() => expect(m.get(r.id)?.summary.status).toBe("sleeping"));
-    const id = await m.suggestions.add({ runId: r.id, personaId: "p", playbook: "asks", key: "k", kind: "fix", title: "Fix it?", actions: [{ id: "dismiss", label: "Dismiss" }] });
-    expect((await m.answer(id, "dismiss", "  not before QA \n")).answer).toMatchObject({ action: "dismiss", comment: "not before QA" });
-    await vi.waitFor(() => expect(ran).toEqual(["check", "check"]));
-    expect(await m.suggestions.decisions(r.id)).toMatchObject([{ key: "k", action: "dismiss", comment: "not before QA" }]); // the fake environment left it unread
-    expect(await m.suggestions.decisions(r.id)).toEqual([]);
-    await m.suggestions.redeliver(r.id, [id]);
-    expect(await m.suggestions.decisions(r.id)).toMatchObject([{ key: "k", comment: "not before QA" }]);
     m.control(r.id, "stop");
   });
 });

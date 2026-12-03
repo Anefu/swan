@@ -1,6 +1,6 @@
 # Design: tracker, watchers, schedules and unattended runs
 
-Status: built in 0.2.0, except: "Allow once and continue" on refused actions, and `conversation:` on triggers (waits for several conversations per persona).
+Status: the tracker was removed in 0.7.1 (docs/design/goals.md), watchers and schedules stay. Built in 0.2.0, except: "Allow once and continue" on refused actions, and `conversation:` on triggers (waits for several conversations per persona).
 
 Three pieces that work together:
 

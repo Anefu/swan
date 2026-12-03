@@ -16,9 +16,6 @@ export function Rail() {
   const dock = state.ui.dock;
   const settingsDirty = Object.values(state.drafts).some((d) => JSON.stringify(d.base) !== JSON.stringify(d.draft) || d.newId);
   const overviewOn = inRail(dock);
-  // The overview's own card counts them while it is showing.
-  const suggestions = dock === "overview" ? 0 : state.suggestions.length;
-  const overviewLabel = suggestions ? `Overview, ${suggestions} ${suggestions === 1 ? "suggestion" : "suggestions"} waiting` : "Overview";
   const settingsOn = dock === "settings";
   const swanOn = dock === "swan";
   const settingsLabel = `Settings${settingsDirty ? " (unsaved changes)" : ""}`;
@@ -59,16 +56,12 @@ export function Rail() {
         id="trigger-overview"
         className={cls("rail-btn", overviewOn && "is-on")}
         aria-pressed={overviewOn}
-        aria-label={overviewLabel}
-        title={overviewLabel}
+        aria-label="Overview"
+        title="Overview"
         disabled={!state.selectedPersonaId}
-        onClick={() => {
-          if (suggestions) actions.setUiPrefs({ suggestionsOpen: true });
-          actions.openDock(overviewOn && !suggestions ? null : "overview");
-        }}
+        onClick={() => actions.openDock(overviewOn ? null : "overview")}
       >
         <IconOverview size={18} />
-        {suggestions > 0 && <span className="rail-count suggestions-count">{suggestions}</span>}
       </button>
       <button
         type="button"

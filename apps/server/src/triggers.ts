@@ -1,11 +1,10 @@
 import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { TrackerItem, TriggersInfo, TriggerStatus, WatcherTestResult } from "@ph/shared";
+import type { TriggersInfo, TriggerStatus, WatcherTestResult } from "@ph/shared";
 import { RunRefused } from "./playbooks/manager.js";
 import { intervalMs, type PersonaConfig, type PersonaStore } from "./personas.js";
 import { paths } from "./settings.js";
-import type { TrackerStore } from "./tracker.js";
 import { errMsg, log, truncateMiddle, writeFileAtomic } from "./util.js";
 
 type Schedule = PersonaConfig["schedules"][number];
@@ -44,7 +43,7 @@ interface TState {
   retryAt: string | null; // after a failure
   day: string;
   firedToday: number;
-  seen: Record<string, Record<string, string>>; // scope (tracker URL, or "") -> item id -> changed value
+  seen: Record<string, Record<string, string>>; // "" -> item id -> changed value (other keys: tracked items, until 0.7.0)
 }
 interface PState {
   paused: boolean;
@@ -135,7 +134,7 @@ export class TriggerManager extends EventEmitter {
   playbooks?: PlaybookTriggers;
 
   constructor(
-    private d: { personas: PersonaStore; tracker: TrackerStore; pollExec: PollExec },
+    private d: { personas: PersonaStore; pollExec: PollExec },
   ) {
     super();
   }
@@ -263,17 +262,17 @@ export class TriggerManager extends EventEmitter {
   }
 
   /**
-   * One check of a watcher: fetch each scope, find what's new. A playbook gets a run for each new item, at most
+   * One check of a watcher: fetch its list, find what's new. A playbook gets a run for each new item, at most
    * BATCH_MAX a check; a prompt gets one for all of them.
    */
   private async check(personaId: string, st: PState, tr: Trigger, w: Watch) {
     const t = this.ts(st, tr.name);
     try {
-      const r = await this.poll(personaId, w, t.seen, tr.prompt);
-      t.seen = r.seen;
+      const r = await this.poll(personaId, w, t.seen[""], tr.prompt);
+      t.seen = { "": r.seen };
       t.failures = 0;
       t.retryAt = null;
-      t.lastError = r.errors.length ? r.errors.join("; ") : null;
+      t.lastError = null;
       const left = tr.run ? r.matching.slice(BATCH_MAX) : [];
       if (tr.run) {
         for (const m of r.matching.slice(0, BATCH_MAX)) if ((await this.begin(personaId, st, tr, { kind: "watcher", label: `watcher ${tr.name} · ${m.label}` }, m.ctx)) === "later") left.push(m);
@@ -286,10 +285,8 @@ export class TriggerManager extends EventEmitter {
       }
       // Not started yet, so still new to the next check.
       for (const m of left) {
-        const seen = t.seen[m.scope];
-        if (!seen) continue;
-        if (m.was === undefined) delete seen[m.label];
-        else seen[m.label] = m.was;
+        if (m.was === undefined) delete r.seen[m.label];
+        else r.seen[m.label] = m.was;
       }
     } catch (e) {
       t.failures++;
@@ -299,18 +296,11 @@ export class TriggerManager extends EventEmitter {
     }
   }
 
-  /** The tracker items a forEach watcher covers, or one unscoped run. */
-  private async scopes(personaId: string, w: Watch): Promise<{ key: string; ctx: Record<string, unknown> }[]> {
-    if (!w.forEach) return [{ key: "", ctx: {} }];
-    const f = w.forEach.tracker;
-    const items = (await this.d.tracker.list(personaId)).filter((i: TrackerItem) => (!f.kind || i.kind === f.kind) && f.status.includes(i.status));
-    return items.map((i) => ({ key: i.url, ctx: { tracker: i } }));
-  }
-
-  private async fetchItems(personaId: string, w: Watch, ctx: Record<string, unknown>): Promise<unknown[]> {
+  private async fetchItems(personaId: string, w: Watch): Promise<unknown[]> {
+    if (w.forEach) throw new Error("This watcher repeats over the tracker, which Swan no longer has. Remove forEach and watch a list instead; a goal follows its own merge request.");
     const argv = w.get
-      ? ["curl", "-sS", "--fail-with-body", "--max-time", "30", "-H", "Accept: application/json", render(w.get, ctx)]
-      : w.run!.map((a) => render(a, ctx));
+      ? ["curl", "-sS", "--fail-with-body", "--max-time", "30", "-H", "Accept: application/json", render(w.get, {})]
+      : w.run!.map((a) => render(a, {}));
     const r = await this.d.pollExec(personaId, argv, 60_000);
     if (r.code !== 0) throw new Error(`${w.get ? "request" : "command"} failed (exit ${r.code}): ${truncateMiddle((r.stderr || r.stdout).trim(), 300)}`);
     if (w.run) return r.stdout.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as unknown);
@@ -325,52 +315,34 @@ export class TriggerManager extends EventEmitter {
     return list;
   }
 
-  /** Fetch every scope; return what's new against `seen` and the updated record. */
-  private async poll(personaId: string, w: Watch, seen: TState["seen"], prompt?: string) {
-    const next: TState["seen"] = {};
-    const matching: { label: string; text: string; ctx: Record<string, unknown>; scope: string; was: string | undefined }[] = [];
-    const errors: string[] = [];
-    let checked = 0;
+  /** Fetch the list; return what's new against `seen` (nothing, the first time) and the updated record. */
+  private async poll(personaId: string, w: Watch, seen: Record<string, string> | undefined, prompt?: string) {
+    const matching: { label: string; text: string; ctx: Record<string, unknown>; was: string | undefined }[] = [];
+    const mine: Record<string, string> = { ...seen };
     let found = 0;
-    const scopes = await this.scopes(personaId, w);
-    for (const sc of scopes) {
-      let list: unknown[];
-      try {
-        list = await this.fetchItems(personaId, w, sc.ctx);
-      } catch (e) {
-        if (scopes.length === 1) throw e;
-        errors.push(`${sc.key}: ${errMsg(e)}`);
-        if (seen[sc.key]) next[sc.key] = seen[sc.key]!;
-        continue;
-      }
-      checked++;
-      const before = seen[sc.key];
-      const mine: Record<string, string> = { ...before };
-      for (const it of list) {
-        if (w.skip && Object.entries(w.skip).some(([k, v]) => lookup(it, k) === v)) continue;
-        const id = lookup(it, w.id);
-        if (id === undefined || id === null) continue;
-        found++;
-        const changed = w.changed ? show(lookup(it, w.changed)) : "";
-        const k = String(id);
-        if (before && mine[k] !== changed) matching.push({ label: k, text: prompt ? render(prompt, { ...sc.ctx, item: it }) : "", ctx: { ...sc.ctx, item: it }, scope: sc.key, was: mine[k] });
-        delete mine[k];
-        mine[k] = changed; // most recent last, for trimming
-      }
-      const keys = Object.keys(mine);
-      next[sc.key] = Object.fromEntries(keys.slice(Math.max(0, keys.length - SEEN_MAX)).map((k) => [k, mine[k]!]));
+    for (const item of await this.fetchItems(personaId, w)) {
+      if (w.skip && Object.entries(w.skip).some(([k, v]) => lookup(item, k) === v)) continue;
+      const id = lookup(item, w.id);
+      if (id === undefined || id === null) continue;
+      found++;
+      const changed = w.changed ? show(lookup(item, w.changed)) : "";
+      const k = String(id);
+      if (seen && mine[k] !== changed) matching.push({ label: k, text: prompt ? render(prompt, { item }) : "", ctx: { item }, was: mine[k] });
+      delete mine[k];
+      mine[k] = changed; // most recent last, for trimming
     }
-    return { seen: next, matching, errors, checked, found };
+    const keys = Object.keys(mine);
+    return { seen: Object.fromEntries(keys.slice(Math.max(0, keys.length - SEEN_MAX)).map((k) => [k, mine[k]!])), matching, found };
   }
 
   /** One check without recording anything or starting a turn: what would a real run send? */
   async test(personaId: string, name: string): Promise<WatcherTestResult> {
     const tr = (await this.triggers(personaId)).find((x) => x.name === name);
     if (!tr || !isWatch(tr.on)) throw new Error(`no watcher "${name}" in this persona`);
-    const r = await this.poll(personaId, tr.on, Object.fromEntries((await this.scopes(personaId, tr.on)).map((s) => [s.key, {}])), tr.prompt);
+    const r = await this.poll(personaId, tr.on, {}, tr.prompt);
     const run = tr.run;
     const show = (m: (typeof r.matching)[number]) => ({ label: m.label, text: run ? `Runs ${run.playbook} with ${JSON.stringify(Object.fromEntries(Object.entries(run.inputs).map(([k, v]) => [k, typeof v === "string" ? render(v, m.ctx) : v])))}` : m.text });
-    return { checked: r.checked, items: r.found, matching: r.matching.slice(0, 10).map(show), errors: r.errors };
+    return { checked: 1, items: r.found, matching: r.matching.slice(0, 10).map(show), errors: [] };
   }
 
   /** Run a schedule, or check a watcher, now. */
@@ -410,8 +382,7 @@ export class TriggerManager extends EventEmitter {
       if (isWatch(tr.on)) {
         const every = t.lastRun ? new Date(t.lastRun).getTime() + intervalMs(tr.on.every) : now.getTime();
         next = new Date(Math.max(every, t.retryAt ? new Date(t.retryAt).getTime() : 0));
-        const scopes = tr.on.forEach ? (await this.scopes(personaId, tr.on)).length : 0;
-        summary = tr.run ? `Runs ${tr.run.playbook} for each new item · every ${tr.on.every}` : `Every ${tr.on.every}${tr.on.forEach ? ` · watching ${scopes} tracked ${tr.on.forEach.tracker.kind ?? "item"}${scopes === 1 ? "" : "s"}` : ""}`;
+        summary = tr.run ? `Runs ${tr.run.playbook} for each new item · every ${tr.on.every}` : `Every ${tr.on.every}`;
       } else {
         const s = tr.on;
         next = s.once ? (t.lastRun ? null : new Date(s.once.replace(" ", "T"))) : s.every ? (t.lastRun ? new Date(new Date(t.lastRun).getTime() + intervalMs(s.every)) : null) : nextSlot(s, now);

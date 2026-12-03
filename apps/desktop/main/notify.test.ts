@@ -25,10 +25,9 @@ describe("notification policy", () => {
   });
 
   it("follows the toggle for each kind; failed goes with finished", () => {
-    const s = { ...DEFAULT_NOTIFY, when: "always" as const, finished: false, suggestions: false };
+    const s = { ...DEFAULT_NOTIFY, when: "always" as const, finished: false };
     expect(shouldNotify(s, "finished", false)).toBe(false);
     expect(shouldNotify(s, "failed", false)).toBe(false);
-    expect(shouldNotify(s, "suggestion", false)).toBe(false);
     expect(shouldNotify({ ...s, needsYou: false }, "needs-you", false)).toBe(false);
   });
 
@@ -92,21 +91,6 @@ describe("events to notifications", () => {
 });
 
 describe("playbook notifications", () => {
-  it("announce each new suggestion under Playbook suggestions, and open the run", () => {
-    const st = new NotifyState();
-    st.personasUpdated([{ id: "ops", name: "Payments ops" }]);
-    const card = { id: "sg1", runId: "run_1", personaId: "ops", playbook: "ticket-shepherd", key: "k", kind: "close", title: "Close PROJ-1432?", actions: [], createdAt: "" };
-    const notes = st.suggestionsUpdated([card], [card]);
-    expect(notes).toEqual([{ kind: "suggestion", title: "Payments ops suggests", body: "Close PROJ-1432?", sessionId: "run_1" }]);
-    st.approvalsUpdated([approval()]);
-    expect(st.waitingCount).toBe(2); // on the Dock icon, with decisions
-    expect(st.suggestionsUpdated([], undefined)).toEqual([]); // answered
-    expect(st.waitingCount).toBe(1);
-    st.reset([], 3); // open before Swan connected: counted, not announced
-    expect(st.waitingCount).toBe(3);
-    expect(shouldNotify({ ...DEFAULT_NOTIFY, suggestions: false }, notes[0]!.kind, false)).toBe(false);
-  });
-
   it("tell a run's messages and its end as finished or failed, and not its session's status", () => {
     const st = new NotifyState();
     st.personasUpdated([{ id: "ops", name: "Deployer" }]);
@@ -118,7 +102,7 @@ describe("playbook notifications", () => {
 
   it("name the goal, also for its approvals and its end, and count a pause as needing you", () => {
     const st = new NotifyState();
-    st.reset([], 0, []);
+    st.reset([], []);
     const goal = { id: "run_1", sessionId: "s_1", personaId: "ops", playbook: "ticket-to-mr", status: "paused", goal: { title: "Show refunds", stages: [], slot: 0 } };
     expect(st.runUpdated({ ...goal, need: { id: "paused", kind: "paused", what: "401 Unauthorized", since: "" } } as unknown as RunSummary)).toMatchObject([{ kind: "needs-you", title: "Show refunds", body: "Paused: 401 Unauthorized" }]);
     expect(st.approvalsUpdated([{ sessionId: "s_1", personaId: "ops", toolUseId: "t", name: "bash", inputPreview: "git push", rule: "ask", since: "" }])).toMatchObject([{ title: "Show refunds", body: "Run git push?" }]);
@@ -128,7 +112,7 @@ describe("playbook notifications", () => {
   it("announces a run's question once, counts it until it is answered, and leaves approvals to their cards", () => {
     const st = new NotifyState();
     const run = (need?: Partial<NonNullable<RunSummary["need"]>>) => ({ id: "run_1", personaId: "ops", playbook: "ticket-to-mr", status: "waiting", goal: { title: "Show refunds", stages: [], slot: 0 }, ...(need ? { need: { id: "n1", kind: "ask", what: "Approve the plan", since: "", ...need } } : {}) }) as unknown as RunSummary;
-    st.reset([], 0, []);
+    st.reset([], []);
     expect(st.runUpdated(run({}))).toMatchObject([{ kind: "needs-you", title: "Show refunds", body: "Approve the plan", sessionId: "run_1" }]);
     expect(st.runUpdated(run({}))).toEqual([]);
     expect(st.waitingCount).toBe(1);
@@ -137,7 +121,7 @@ describe("playbook notifications", () => {
     expect(st.runUpdated(run({ id: "n2", kind: "stuck", what: "e2e still failing after 5 tries" }))[0]!.body).toBe("Stuck: e2e still failing after 5 tries");
     st.runUpdated(run());
     expect(st.waitingCount).toBe(0);
-    st.reset([], 0, [run({})]); // reconnected: known, not new
+    st.reset([], [run({})]); // reconnected: known, not new
     expect([st.waitingCount, st.runUpdated(run({}))]).toEqual([1, []]);
   });
 });

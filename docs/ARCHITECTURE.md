@@ -321,7 +321,7 @@ A playbook (`playbooks/`, design in [design/playbooks.md](design/playbooks.md)) 
 types Node strips (`module.stripTypeScriptTypes`), run in QuickJS compiled to WebAssembly
 (`engine.ts`): no file system, network, clock or randomness, a 64 MB heap and a 5 s budget between
 calls. The body reaches outside only through host calls (`run`, `agent`, `approve`, `notify`,
-`suggest`, `decisions`, `sleep`/`until`, `checkpoint`, `end`, `playbook`, `now`), each recorded in
+`sleep`/`until`, `checkpoint`, `end`, `playbook`, `now`), each recorded in
 `playbooks/runs/<id>/record.jsonl` with its result. A restart replays the record without
 repeating the calls; after a `checkpoint()` the record is dropped and a resumed run starts the body
 again from the top with its saved state (`state.json`, checked against `meta.state`). Wake-up times
@@ -332,10 +332,10 @@ Each run gets a session of its own (`SessionSummary.runId`, kept out of the conv
 hosts its steps: a command is a `bash` call on that session, so it runs in the persona's sandbox
 with its proxy and credentials, shows as a command line on the run's page, and is gated by the
 persona's rules (deny always holds; an approval mode only decides what would otherwise ask, and
-unattended runs use the unattended rules, except while acting on a suggestion the user accepted). An `agent()` step is a sub-agent there with a `result`
+unattended runs use the unattended rules, except while acting on an answer the user gave). An `agent()` step is a sub-agent there with a `result`
 tool typed by the step's `output`. `${}` values in `run` are shell-quoted by the host. Agents start
 playbooks with `run_playbook`, whose rules match the playbook's name. Schedules and watchers
-(`meta.on`, and the persona's own) start runs; a triggered turn is a run of its own too.
+(`meta.on`, and the persona's own) start runs; a trigger with a prompt is a run of a built-in playbook of one agent step (playbooks/prompt.ts).
 
 ## Agent loop
 

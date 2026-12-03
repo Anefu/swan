@@ -36,7 +36,7 @@ const OnWatcher = z.strictObject({
   every: z.string().regex(/^\d+[smhd]$/, "expected an interval such as 5m or 1h"),
   get: z.string().min(1).optional(),
   run: z.array(z.string().min(1)).min(1).optional(),
-  forEach: z.strictObject({ tracker: z.strictObject({ kind: z.string().optional(), status: z.array(z.enum(["in_progress", "waiting", "done", "dropped"])).default(["in_progress", "waiting"]) }) }).optional(),
+  forEach: z.unknown().optional(), // { tracker: … } until 0.7.0
   items: z.string().default(""),
   id: z.string().default("id"),
   changed: z.string().optional(),

@@ -12,6 +12,7 @@ import type { PlaybookInput, PlaybookSource, PlaybookSummary, PlaybookTrust } fr
 import type { PersonaStore } from "../personas.js";
 import { paths } from "../settings.js";
 import { errMsg, exists, TypedEmitter, writeFileAtomic } from "../util.js";
+import { GONE, GONE_CALL } from "./gone.js";
 import { hashSource, isWatcherTrigger, parsePlaybook, PLAYBOOK_NAME, PlaybookError, type OnTrigger, type Playbook } from "./source.js";
 import { playbookDirs, RunStore } from "./store.js";
 
@@ -117,7 +118,7 @@ export class PlaybookLibrary extends TypedEmitter<{ changed: [string] }> {
     const trust: PlaybookTrust = a?.hash === hash && a.path === f.file ? "approved" : a ? "changed" : f.source === "repo" ? "new" : "changed";
     const pb = r.parsed;
     const inputs: PlaybookInput[] = pb ? Object.entries(pb.inputs).map(([name, fl]) => ({ name, type: fl.text.replace(/\s*=.*$/, "").replace(/\?$/, ""), ...(fl.hasDefault ? { default: fl.default } : {}), optional: fl.optional || fl.hasDefault })) : [];
-    const errors = r.error ? [r.error] : pb && pb.meta.name !== f.name ? [`meta.name is "${pb.meta.name}" but the file is ${f.name}.ts`] : [];
+    const errors = r.error ? [r.error] : pb && pb.meta.name !== f.name ? [`meta.name is "${pb.meta.name}" but the file is ${f.name}.ts`] : pb && GONE_CALL.test(pb.body) ? [GONE] : [];
     return {
       personaId: f.personaId,
       name: f.name,

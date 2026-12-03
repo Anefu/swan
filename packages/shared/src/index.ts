@@ -489,14 +489,12 @@ export type ServerEvent =
   | { type: "secrets.status"; error: string | null } // secrets.yaml / secrets.env cannot be read (null: fine again)
   | { type: "usage.updated"; personaId: string }
   | { type: "memory.updated"; personaId: string }
-  | { type: "tracker.updated"; personaId: string }
   | { type: "triggers.updated"; personaId: string }
   | { type: "changes.updated"; sessionId: string }
   | { type: "playbooks.updated"; personaId: string }
   | { type: "run.updated"; run: RunSummary }
   | { type: "run.step"; runId: string } // the run's page should reload its detail
   | { type: "run.notified"; runId: string; personaId: string; playbook: string; text: string; title?: string; failed?: boolean } // notify(), or the run ended (failed: it didn't finish)
-  | { type: "suggestions.updated"; suggestions: Suggestion[]; added?: Suggestion[] };
 
 // ---------- Attachments ----------
 // POST /api/sessions/:id/attachments {name, mediaType, data (base64)} -> AttachmentMeta  (max 20 MB)
@@ -612,7 +610,7 @@ export interface WatcherView {
   every: string;
   get?: string; // either get or run
   run?: string[];
-  forEach?: { tracker: { kind?: string; status?: TrackStatus[] } };
+  forEach?: unknown; // repeated over the tracker, which Swan had until 0.7.0: such a watcher only says so
   items?: string;
   id?: string;
   changed?: string;
@@ -778,26 +776,12 @@ export interface PersonaImportResult {
   skillsAdded: string[];
 }
 
-// ---------- Tracker and triggers ----------
-
-export type TrackStatus = "in_progress" | "waiting" | "done" | "dropped";
-
-export interface TrackerItem {
-  url: string; // identifies the item
-  title: string;
-  kind: string; // mr, ticket, doc, deploy, or anything
-  status: TrackStatus;
-  note?: string;
-  created: string;
-  updated: string;
-  itemId?: string; // the conversation item where it was registered
-  history: { at: string; status: TrackStatus; by: "agent" | "user" }[];
-}
+// ---------- Triggers ----------
 
 export interface TriggerStatus {
   name: string;
   type: "schedule" | "watcher";
-  summary: string; // "Weekdays at 09:00", "Every 5 min · watching 2 MRs"
+  summary: string; // "Weekdays at 09:00", "Every 5m"
   lastRun: string | null;
   nextRun: string | null;
   lastError: string | null;
@@ -960,8 +944,6 @@ export * from "./fuzzy.js";
 // GET    /api/runs/:id                             -> RunDetail
 // POST   /api/runs/:id/:action                     (pause|resume|stop|wake) -> RunSummary
 // PUT    /api/runs/:id/state {state}               -> RunDetail (recorded as an edit)
-// GET    /api/suggestions                          -> Suggestion[] (open ones)
-// POST   /api/suggestions/:id {action, comment?}   -> Suggestion (the answer; the run reads it with decisions())
 
 export type PlaybookTrust =
   | "approved" // this exact version was saved or approved in Swan
@@ -1039,7 +1021,6 @@ export interface RunSummary {
   usdTotal: number | null;
   creditsTotal?: number; // Copilot AI credits, when it reported any
   limits: RunLimits;
-  lastSuggestion?: string;
   result?: unknown; // what the body returned, or end()'s reason
   concurrencyKey?: string; // meta.concurrency.key with the inputs filled in
   goal?: GoalState; // meta.goal: it is listed on the Goals screen
@@ -1129,28 +1110,4 @@ export interface RunDetail {
   stateEdits: { at: string; by: "user" }[];
   items: ChatItem[]; // the host session's items: command lines, approvals, agent cards
   approvals: PendingApproval[];
-}
-
-export interface Suggestion {
-  id: string;
-  runId: string;
-  personaId: string;
-  playbook: string;
-  key: string; // the same key isn't suggested twice by one run
-  kind: string;
-  title: string;
-  detail?: string;
-  actions: { id: string; label: string }[];
-  createdAt: string;
-  answer?: { action: string; comment?: string; at: string }; // set once answered; the run reads it with decisions()
-}
-
-export interface Decision {
-  suggestion: string; // id
-  key: string;
-  kind: string;
-  title: string;
-  action: string;
-  comment?: string; // what the user wrote with it (the card asks for one on "dismiss")
-  at: string;
 }

@@ -1,7 +1,7 @@
 // Every run of every persona: starting (by hand, from an agent, from a trigger), concurrency keys,
 // resuming after a restart, pause / resume / stop, spend, and what the app sees.
 
-import type { ChatItem, DiffSummary, GoalWaits, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary, Suggestion } from "@ph/shared";
+import type { ChatItem, DiffSummary, GoalWaits, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary } from "@ph/shared";
 import { RUN_LIVE } from "@ph/shared";
 import { debounce, errMsg, log, nowIso, randomId, TypedEmitter } from "../util.js";
 import type { StepContext } from "../agent/session.js";
@@ -12,7 +12,6 @@ import { limitsOf, PlaybookRun, type Reply, type RunEnv } from "./runner.js";
 import { concurrencyKey, runKey, type Playbook } from "./source.js";
 import { withDefaults } from "./spec.js";
 import type { RunFiles } from "./store.js";
-import type { SuggestionInbox } from "./suggestions.js";
 import { WaitLog } from "./waits.js";
 
 /** What the manager needs from Swan's sessions for each run. */
@@ -71,7 +70,6 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   constructor(
     private lib: PlaybookLibrary,
     private hosts: RunHosts,
-    readonly suggestions: SuggestionInbox,
     readonly waits = new WaitLog(),
   ) {
     super();
@@ -146,7 +144,6 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       if (kept) await this.patchFinished(r.id, { kept });
     });
     void this.lib.store.files(r.id).dropContexts();
-    void this.suggestions.dropRun(r.id);
     if (r.origin.sessionId) this.hosts.setPlan(r.origin.sessionId, undefined);
     // Waiters hear of the end once it is on disk.
     const waiters = this.waiters.get(r.id) ?? [];
@@ -213,7 +210,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   private waitedFor = new Set<string>(); // runs whose result goes back as a tool result, not a message
 
   private plan(r: RunSummary, steps: RunStep[]) {
-    const shown = steps.filter((s) => s.kind !== "log" && s.kind !== "decisions");
+    const shown = steps.filter((s) => s.kind !== "log" );
     const plan: PlanState | undefined = shown.length
       ? { source: "playbook", title: r.playbook, steps: shown.slice(-12).map((s) => ({ text: s.label.slice(0, 200), status: s.status === "running" || s.status === "waiting" ? "in_progress" : "done" })), updatedAt: nowIso() }
       : undefined;
@@ -443,13 +440,6 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
 
   waited(days: number): Promise<GoalWaits> {
     return this.waits.summary(days);
-  }
-
-  /** Answer a suggestion; its run wakes to read it. */
-  async answer(id: string, action: string, comment?: string): Promise<Suggestion> {
-    const s = await this.suggestions.answer(id, action, comment);
-    this.runs.get(s.runId)?.answered();
-    return s;
   }
 
   async editState(id: string, state: Record<string, unknown>): Promise<RunDetail> {

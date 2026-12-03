@@ -194,10 +194,7 @@ function nextStage() { return call("nextStage"); }
 function waiting(what) { return call("waiting", { what: what ? String(what) : "" }); }
 function approve(question, o) { return call("approve", { question: String(question), timeout: o && o.timeout !== undefined ? ms(o.timeout) : undefined }); }
 function notify(text) { return call("notify", { text: String(text) }); }
-function suggest(s) {
-  if (!s || !s.title) throw new PlaybookError("suggest() needs a title");
-  return call("suggest", { title: String(s.title), detail: s.detail === undefined ? undefined : String(s.detail), kind: String(s.kind || "suggestion"), key: s.key === undefined ? undefined : String(s.key), actions: s.actions || ["accept", "dismiss"] });
-}
+function suggest() { return call("suggest"); } // gone: the host says what to use instead
 function decisions() { return call("decisions"); }
 function checkpoint(summary) { return call("checkpoint", { state: JSON.parse(JSON.stringify(globalThis.state)), summary: summary === undefined ? undefined : String(summary) }); }
 async function end(reason) { await call("end", { reason: reason === undefined ? "" : String(reason) }); throw new EndSignal(reason); }

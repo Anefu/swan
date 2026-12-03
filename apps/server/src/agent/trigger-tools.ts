@@ -55,7 +55,7 @@ export function triggerTools(o: { personas: PersonaStore; personaId: string }): 
       name: "watch",
       description: [
         "Manage this persona's watchers: checks of an API, every interval, that start a turn when something new appears.",
-        "get is a URL fetched from your sandbox with this persona's hosts and credentials ({{tracker.url}}, {{gitlabApi tracker.url}} and {{githubApi tracker.url}} work with for_each_tracked);",
+        "get is a URL fetched from your sandbox with this persona's hosts and credentials;",
         "items is the path to the list in the JSON response (\"\" for the top level), id the field identifying an item;",
         "prompt is what you will be asked, with {{item.<field>}} for the new item. The first check only records what is there.",
         "Watcher turns run unattended. action list, add (create or replace by name) or remove.",
@@ -65,7 +65,6 @@ export function triggerTools(o: { personas: PersonaStore; personaId: string }): 
         name: name.optional(),
         every: z.string().optional().describe('At least "1m"'),
         get: z.string().optional(),
-        for_each_tracked: z.string().optional().describe("Run once per open tracked item of this kind, e.g. mr"),
         items: z.string().optional(),
         id: z.string().optional(),
         changed: z.string().optional().describe("Field whose change makes an item new again"),
@@ -76,7 +75,7 @@ export function triggerTools(o: { personas: PersonaStore; personaId: string }): 
       async run(i) {
         if (i.action === "list") {
           const list = cfg()?.watchers ?? [];
-          return { text: list.length ? list.map((w) => `- ${w.name}: every ${w.every} · ${w.get ?? w.run?.join(" ")}${w.forEach ? ` · per tracked ${w.forEach.tracker.kind ?? "item"}` : ""}`).join("\n") : "No watchers." };
+          return { text: list.length ? list.map((w) => `- ${w.name}: every ${w.every} · ${w.get ?? w.run?.join(" ")}${w.forEach ? " · doesn't run: it repeats over the tracker, which is gone" : ""}`).join("\n") : "No watchers." };
         }
         if (!i.name) return { text: "Give a name.", isError: true };
         try {
@@ -89,7 +88,6 @@ export function triggerTools(o: { personas: PersonaStore; personaId: string }): 
             name: i.name,
             every: i.every,
             get: i.get,
-            ...(i.for_each_tracked ? { forEach: { tracker: { kind: i.for_each_tracked } } } : {}),
             items: i.items ?? "",
             id: i.id ?? "id",
             ...(i.changed ? { changed: i.changed } : {}),

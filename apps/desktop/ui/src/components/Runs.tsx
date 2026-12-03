@@ -1,9 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunIteration, type RunStep, type RunSummary, type Suggestion } from "@ph/shared";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunIteration, type RunStep, type RunSummary } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
-import { cls, errorMessage, fmtDuration, fmtSpend, fmtUsd, relTime, useNow } from "../util";
+import { cls, errorMessage, fmtDuration, relTime, useNow } from "../util";
 
 import { Card, CardHead, focusPaneHead, PaneHead } from "./Cards";
 import { renderItems } from "./Conversation";
@@ -132,135 +131,6 @@ export function RunsCard({ personaId }: { personaId: string }) {
   );
 }
 
-const DISMISS = "dismiss"; // the action id whose button asks for a comment
-
-/** One suggestion: its title and why, cut short until expanded, and the run's actions. Dismissing asks why first (optional). */
-function SuggestionItem({ s }: { s: Suggestion }) {
-  const { actions } = useStore();
-  const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [cut, setCut] = useState(false); // something is hidden, so there is something to expand
-  const [dismissing, setDismissing] = useState(false);
-  const [comment, setComment] = useState("");
-  const dismissRef = useRef<HTMLButtonElement>(null);
-  const textId = useId();
-  const textRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = textRef.current;
-    if (!el || open) return;
-    const measure = () => setCut([...el.children].some((c) => c.scrollHeight > c.clientHeight + 1));
-    measure();
-    const ro = new ResizeObserver(measure); // the rail's width changes the wrapping
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [open, s.title, s.detail]);
-  const answer = async (a: string, why?: string) => {
-    if (busy) return;
-    setBusy(true);
-    await actions.answerSuggestion(s.id, a, why?.trim() || undefined);
-    setBusy(false);
-  };
-  const keep = () => {
-    flushSync(() => setDismissing(false));
-    dismissRef.current?.focus();
-  };
-  return (
-    <div className="suggestion">
-      <div ref={textRef} id={textId} className={cls("suggestion-text", !open && "is-cut")}>
-        <div>{s.title}</div>
-        {s.detail && <div className="small muted">{s.detail}</div>}
-      </div>
-      <div className="row gap small muted">
-        <button type="button" className="link-btn inline small" onClick={() => actions.openRun(s.runId)}>
-          {s.playbook}
-        </button>
-        {(cut || open) && (
-          <button type="button" className="link-btn inline small" aria-expanded={open} aria-controls={textId} aria-label={`${open ? "Show less of" : "Show all of"} “${s.title.slice(0, 80)}”`} onClick={() => setOpen(!open)}>
-            {open ? "Show less" : "Show more"}
-          </button>
-        )}
-      </div>
-      {dismissing ? (
-        <form
-          className="suggestion-why"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void answer(DISMISS, comment);
-          }}
-        >
-          <textarea
-            className="input"
-            autoFocus
-            rows={2}
-            maxLength={4000}
-            value={comment}
-            placeholder="Why? (optional)"
-            aria-label={`Why dismiss “${s.title.slice(0, 80)}”? Optional`}
-            onChange={(e) => setComment(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void answer(DISMISS, comment);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                keep();
-              }
-            }}
-          />
-          <div className="row gap">
-            <button type="submit" className="btn sm primary" disabled={busy}>
-              {s.actions.find((a) => a.id === DISMISS)?.label}
-            </button>
-            <button type="button" className="btn sm ghost" disabled={busy} onClick={keep}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      ) : (
-        <div className="row gap">
-          {s.actions.map((a, i) => (
-            <button
-              key={a.id}
-              ref={a.id === DISMISS ? dismissRef : undefined}
-              type="button"
-              className={cls("btn sm", i === 0 && s.actions.length > 1 ? "primary" : "ghost")}
-              disabled={busy}
-              onClick={() => (a.id === DISMISS ? setDismissing(true) : void answer(a.id))}
-            >
-              {a.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** The suggestion inbox: playbooks' suggestions waiting for an answer, every persona's, grouped by run. */
-export function SuggestionsCard() {
-  const { state, actions } = useStore();
-  const list = state.suggestions;
-  const open = state.ui.suggestionsOpen;
-  const rowsId = useId();
-  if (!list.length) return null;
-  const byRun = new Map<string, Suggestion[]>();
-  for (const s of list) byRun.set(s.runId, [...(byRun.get(s.runId) ?? []), s]);
-  return (
-    <Card line={!open}>
-      <CardHead title="Suggestions" summary={String(list.length)} open={open} controls={rowsId} onToggle={() => actions.setUiPrefs({ suggestionsOpen: !open })} />
-      {open && (
-        <div className="rcard-rows suggestions" id={rowsId}>
-          {[...byRun.values()].flat().map((s) => (
-            <SuggestionItem key={s.id} s={s} />
-          ))}
-        </div>
-      )}
-    </Card>
-  );
-}
-
 // ---------- the Runs pane ----------
 
 export function RunsPane({ onBack }: { onBack: () => void }) {
@@ -332,7 +202,7 @@ const STEP_VERB: Record<RunStep["kind"], string> = {
   stage: "stage",
   approve: "approve",
   notify: "notify",
-  suggest: "suggest",
+  suggest: "suggest", // these two until 0.7.0
   decisions: "answers",
   sleep: "sleep",
   checkpoint: "saved",
@@ -385,7 +255,7 @@ function IterationRow({ it, items, sessionId, persona, defaultOpen, now }: { it:
   const from = work[0] ? Date.parse(work[0].at) : Date.parse(it.startedAt);
   const ms = (it.endedAt ? Date.parse(it.endedAt) : now) - from;
   const shown = it.steps.filter((s) => s.kind !== "checkpoint" || it.steps.length === 1);
-  const attention = it.steps.some((s) => (s.status === "waiting" && s.kind !== "sleep") || s.status === "error" || s.kind === "suggest");
+  const attention = it.steps.some((s) => (s.status === "waiting" && s.kind !== "sleep") || s.status === "error" );
   const day = new Date(it.startedAt).toDateString() === new Date(now).toDateString();
   return (
     <li className={cls("run-iter", open && "is-open")}>

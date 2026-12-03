@@ -20,10 +20,8 @@ import { PREAMBLE, SubAgent, forkMessages, refusedTool, type Outcome } from "./s
 import { CONNECTION_TOOLS, SessionCredentials } from "./session-credentials.js";
 import { envFile, fallbackWorkdir } from "../sandbox/layout.js";
 import { MEMORY_READ_TOOLS, memoryTools } from "./memory-tools.js";
-import { TRACKER_TOOLS, trackerTools } from "./tracker-tools.js";
 import { SCHEDULE_TOOLS, triggerTools } from "./trigger-tools.js";
 import { ASK_USER, askUserTool, questionResult, type AskInput } from "./ask-user.js";
-import type { TrackerStore } from "../tracker.js";
 import { parsePatch, summary as diffSummary, type DiffStore } from "../diffs.js";
 import { toHost, type SnapshotStore } from "../snapshots.js";
 import { resolveMentions, withMentions } from "../mentions.js";
@@ -51,7 +49,7 @@ const AGENT_TOOLS = new Set(["agent", "agent_message", "agent_status", "agent_st
 // A playbook's step can't use these: it has no conversation and nobody to delegate for.
 const NOT_IN_A_STEP = new Set([...AGENT_TOOLS, "ask_parent", CONVERSATIONS, PLAN]);
 // ...and has no use for these unless its playbook names them in `tools`.
-const NOT_FOR_A_STEP = new Set(["watch", ...SCHEDULE_TOOLS, ...TRACKER_TOOLS, PLAYBOOK_LIST, RUN_PLAYBOOK, SHOW_DIFF, CLEAR_DIFFS]);
+const NOT_FOR_A_STEP = new Set(["watch", ...SCHEDULE_TOOLS, PLAYBOOK_LIST, RUN_PLAYBOOK, SHOW_DIFF, CLEAR_DIFFS]);
 const HELD_SESSIONS = 3;
 /** Sends one chain of conversations may make, so two that keep replying to each other stop. */
 export const MAX_SEND_HOPS = 3;
@@ -93,7 +91,6 @@ export interface SessionDeps {
   skills: SkillRegistry;
   providers: ProviderRegistry;
   memory: MemoryStore;
-  tracker: TrackerStore;
   diffs: DiffStore;
   snapshots?: SnapshotStore; // file history for Keep / Undo and rewind
   siblingAtWork?: (sessionId: string, personaId: string) => boolean; // set by SessionManager
@@ -175,7 +172,6 @@ const SWAN_COMMANDS: SlashCommand[] = [
 const CONVERSATION_LINES = [
   "- When you need the user to choose before you can go on, use ask_user: it shows a card with options and waits for the answer.",
   "- Use schedule for reminders (\"remind me at 17:00\") and recurring checks, and watch to follow an API for new items.",
-  "- Use track for the merge requests, tickets, docs and deploys you create or are asked to follow, and keep their status current (tracker_list shows what is open).",
   "- After changing files, use show_diff so the user can review what changed. Show as many diffs as there are things to review.",
   "- For a task of three or more steps, use plan: list the steps first, then keep their status current as you work (one in progress at a time). Skip it for quick questions.",
   "- The user may send a new message while you work; it arrives with your tool results. Take it into account before your next step.",
@@ -277,7 +273,6 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is st
 /** Tools allowed when no rule of the persona's names them, with the rule shown on the call; each call is still checked. */
 function allowedByDefault(name: string): string | null {
   if (MEMORY_READ_TOOLS.has(name)) return "memory read";
-  if (TRACKER_TOOLS.has(name)) return "tracker";
   if (SCHEDULE_TOOLS.has(name)) return "schedule";
   if (name === ASK_USER) return "question";
   if (name === CLEAR_DIFFS) return "changes pane";
@@ -1975,7 +1970,6 @@ export class Session {
       ...builtinTools(),
       ...(skills ? [skillTool()] : []),
       ...memoryTools({ memory: this.deps.memory, personaId: this.personaId, items: () => this.items, itemsOf: (id) => this.deps.itemsOf?.(this.personaId, id) ?? null }),
-      ...trackerTools({ tracker: this.deps.tracker, personaId: this.personaId }),
       ...triggerTools({ personas: this.deps.personas, personaId: this.personaId }),
       ...this.conversationTools(),
       askUserTool(),

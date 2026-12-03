@@ -2836,9 +2836,6 @@ button.line:hover .line-live {
   line-height: 15px;
   text-align: center;
 }
-.rail-count.suggestions-count {
-  background: var(--accent); /* nothing is blocked on them, unlike decisions */
-}
 .pane-sub {
   margin-left: 8px;
   color: var(--ink-2);
@@ -4347,38 +4344,6 @@ html[data-highlight="off"] .md .tok {
   flex-direction: column;
   gap: 12px;
   margin-bottom: 18px;
-}
-.suggestions {
-  gap: 14px;
-}
-.suggestion {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.suggestion-why {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.suggestion-why textarea {
-  field-sizing: content;
-  min-height: 52px;
-  max-height: 160px;
-  resize: none;
-}
-.suggestion-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.suggestion-text.is-cut > div {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
 }
 .run-inputs {
   margin: -6px 0 0;

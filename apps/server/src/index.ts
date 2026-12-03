@@ -13,7 +13,6 @@ import { ModelCatalog } from "./catalog.js";
 import { DiffStore } from "./diffs.js";
 import { SnapshotStore } from "./snapshots.js";
 import { MentionIndex } from "./mentions.js";
-import { TrackerStore } from "./tracker.js";
 import { TriggerManager } from "./triggers.js";
 import { MemoryStore } from "./memory.js";
 import { PersonaStore } from "./personas.js";
@@ -31,7 +30,6 @@ import { debounce, errMsg, exists, log, randomId, writeFileAtomic } from "./util
 import { PlaybookLibrary } from "./playbooks/library.js";
 import { RunManager } from "./playbooks/manager.js";
 import { SessionRunHosts } from "./playbooks/host.js";
-import { SuggestionInbox } from "./playbooks/suggestions.js";
 
 async function apiToken(): Promise<string> {
   if (await exists(paths.apiToken)) {
@@ -109,7 +107,6 @@ async function main() {
   const providers = new ProviderRegistry(settings, secrets);
   const hub = new Hub();
   const memory = new MemoryStore();
-  const tracker = new TrackerStore();
   const diffs = new DiffStore();
   const snapshots = new SnapshotStore();
   const mentions = new MentionIndex();
@@ -122,7 +119,7 @@ async function main() {
   const presence: Presence = { away: false };
   let tellRuns: (approvals: PendingApproval[]) => void = () => {}; // set once runs exist
   sessions = new SessionManager({
-    settings, runtime, presence, proxy, connections, personas, skills, providers, memory, tracker, diffs, snapshots, usage, attachments, catalog,
+    settings, runtime, presence, proxy, connections, personas, skills, providers, memory, diffs, snapshots, usage, attachments, catalog,
     broadcast: hub.broadcast,
     onApprovalsChanged: () => {
       const approvals = sessions.pendingApprovals();
@@ -132,10 +129,8 @@ async function main() {
   });
   memory.on("changed", (personaId) => hub.broadcast({ type: "memory.updated", personaId }));
   await sessions.loadAll();
-  tracker.on("changed", (personaId) => hub.broadcast({ type: "tracker.updated", personaId }));
   const triggers = new TriggerManager({
     personas,
-    tracker,
     pollExec: (id, argv, ms) => sessions.pollExec(id, argv, ms),
   });
   triggers.on("changed", (personaId) => hub.broadcast({ type: "triggers.updated", personaId }));
@@ -143,14 +138,11 @@ async function main() {
 
   // Playbooks: each run's steps go through a hidden session of its persona (playbooks/host.ts).
   const playbooks = new PlaybookLibrary(personas);
-  const inbox = new SuggestionInbox();
-  await inbox.load();
-  const runs = new RunManager(playbooks, new SessionRunHosts(sessions, inbox, (run, text, failed) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text, ...(run.goal ? { title: run.goal.title } : {}), ...(failed ? { failed } : {}) })), inbox);
+  const runs = new RunManager(playbooks, new SessionRunHosts(sessions, (run, text, failed) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text, ...(run.goal ? { title: run.goal.title } : {}), ...(failed ? { failed } : {}) })));
   tellRuns = (approvals) => runs.approvalsChanged(approvals);
   playbooks.on("changed", (personaId) => hub.broadcast({ type: "playbooks.updated", personaId }));
   runs.on("updated", (run) => hub.broadcast({ type: "run.updated", run }));
   runs.on("step", (runId) => hub.broadcast({ type: "run.step", runId }));
-  inbox.on("changed", (open, added) => hub.broadcast({ type: "suggestions.updated", suggestions: open, ...(added.length ? { added } : {}) }));
   usage.on("recorded", (e) => runs.recordUsage(e.sessionId, e.costUsd, e.ts, e.credits));
   // Whatever starts by itself is a run: of a playbook, or of one step with the trigger's prompt.
   triggers.playbooks = {
@@ -198,7 +190,7 @@ async function main() {
   proxy.on("event", (e) => hub.broadcast({ type: "egress", event: e }));
 
   settings.port = await choosePort(settings.port, portFallback);
-  const { port } = await startApi({ version: VERSION, settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, tracker, triggers, diffs, snapshots, mentions, playbooks, runs }, hub);
+  const { port } = await startApi({ version: VERSION, settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, triggers, diffs, snapshots, mentions, playbooks, runs }, hub);
   await lock.update({ port, proxyPort: settings.proxyPort });
   log.info("main", `harness home: ${paths.home}`);
   void tellLauncher({ type: "ready", url: `http://127.0.0.1:${port}/`, port, proxyPort: settings.proxyPort, home: paths.home, version: VERSION });

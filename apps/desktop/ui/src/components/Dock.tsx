@@ -9,7 +9,7 @@ import { SettingsPane } from "./SettingsPane";
 import { SwanSettingsPane } from "./SwanSettings";
 import { ChangesPane } from "./ChangesPane";
 import { ImportPane } from "./ImportPane";
-import { TrackerPane, TriggersPane } from "./TrackerPane";
+import { TriggersPane } from "./TriggersPane";
 import { RunsPane } from "./Runs";
 
 export const DOCK_MIN = 320;
@@ -22,7 +22,6 @@ const DOCK_LABEL: Record<DockMode, string> = {
   network: "Network activity",
   attachments: "Attachments",
   import: "Import persona",
-  tracker: "Tracker",
   triggers: "Schedules",
   changes: "Changes",
   runs: "Runs",
@@ -128,8 +127,6 @@ export function Dock({ mode, overlay }: { mode: DockMode; overlay: boolean }) {
           <ImportPane onClose={() => closeDockAndRestoreFocus("import", actions.closeImport)} />
         ) : mode === "changes" ? (
           <ChangesPane onClose={close} />
-        ) : mode === "tracker" ? (
-          <TrackerPane onBack={back} />
         ) : mode === "triggers" ? (
           <TriggersPane onBack={back} />
         ) : mode === "runs" ? (

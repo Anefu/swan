@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ChatItem, GoalWaits, RunDetail, RunSummary, SessionSummary, Suggestion } from "@ph/shared";
+import type { ChatItem, GoalWaits, RunDetail, RunSummary, SessionSummary } from "@ph/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const server = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -59,12 +59,8 @@ return (await run\`echo hello \${inputs.who}\`.text());
 const ACCEPT = `export const meta = { name: "e2e-accept", on: [{ name: "nightly", at: "02:00" }] };
 const rm = () => run\`rm -rf /tmp/swan-e2e-nothing\`.then(() => "ran", (e) => e.name);
 const before = await rm();
-await suggest({ title: "Clean up?", actions: ["accept", "dismiss"] });
-for (;;) {
-  const [d] = await decisions();
-  if (d) return { before, after: await rm() };
-  await sleep("4h");
-}
+await ask("Clean up?", { options: ["Yes", "No"] });
+return { before, after: await rm() };
 `;
 const GOAL = `export const meta = { name: "ticket-to-mr", inputs: { ticket: "string" }, goal: { from: "ticket", stages: ["Plan", "...", "MR"], repo: "." } };
 await stage("Plan", { title: "Write the word" });
@@ -221,13 +217,13 @@ describe("playbooks end to end", () => {
     expect(after.triggers.map((t) => t.name)).not.toContain("e2e-on.sneaky");
   });
 
-  it("refuses what would ask in a schedule's run, and asks once the user accepts its suggestion", async () => {
+  it("refuses what would ask in a schedule's run, and asks once the user answered its question", async () => {
     await api("POST", "/api/personas/e2e/triggers/e2e-accept.nightly/run");
-    const card = await until(async () => (await api<Suggestion[]>("GET", "/api/suggestions")).find((s) => s.playbook === "e2e-accept"), "the suggestion");
-    await api("POST", `/api/suggestions/${card.id}`, { action: "accept" });
-    const ask = await until(async () => (await api<RunDetail>("GET", `/api/runs/${card.runId}`)).approvals[0], "the approval card");
+    const run = await until(async () => (await api<RunSummary[]>("GET", "/api/runs")).find((r) => r.playbook === "e2e-accept" && r.need?.kind === "ask"), "the question");
+    await api("POST", `/api/runs/${run.id}/reply`, { need: run.need!.id, option: "Yes" });
+    const ask = await until(async () => (await api<RunDetail>("GET", `/api/runs/${run.id}`)).approvals[0], "the approval card");
     await api("POST", `/api/sessions/${ask.sessionId}/approvals/${ask.toolUseId}`, { decision: "allow" });
-    expect((await finished(card.runId)).run.result).toEqual({ before: "ApprovalError", after: "ran" });
+    expect((await finished(run.id)).run.result).toEqual({ before: "ApprovalError", after: "ran" });
   });
 
   it("pauses a goal at an error, tries again, and says which checkout it left", async () => {

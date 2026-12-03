@@ -288,6 +288,33 @@ describe("comments", () => {
   });
 });
 
+describe("a comment made while a run is busy", () => {
+  it("ends its next sleep, once, and never an until()", async () => {
+    const ran: string[] = [];
+    let go!: () => void;
+    const command = async (r: { line: string; started: () => void }) => (r.started(), ran.push(r.line), ran.length === 1 ? await new Promise<void>((res) => (go = res)) : undefined, { code: 0, stdout: "", stderr: "" });
+    // It never reads the comment: it must not spin.
+    const h = await harness("for (;;) { await run`check`; await sleep('4h'); if (false) await comments(); }", { command });
+    const run = await h.make();
+    void run.start();
+    await h.until(() => ran.length === 1, "the command");
+    await run.comment("look again");
+    go();
+    await h.until(() => ran.length === 2 && run.summary.status === "sleeping", "one more round");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(ran).toHaveLength(2);
+    run.stop();
+    const u = await harness("await until('2099-01-01T00:00:00Z'); await comments();");
+    const waits = await u.make();
+    void waits.start();
+    await u.until(() => waits.summary.status === "sleeping", "its until()");
+    await waits.comment("hello");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(waits.summary.status).toBe("sleeping");
+    waits.stop();
+  });
+});
+
 describe("a goal", () => {
   it("works through the stages its agent set, with the playbook's around them", async () => {
     const body = `await stage("Plan", { title: "Show refunds" });

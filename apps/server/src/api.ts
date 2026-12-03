@@ -5,7 +5,7 @@ import path from "node:path";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import type { AttachmentMeta, ApprovalBody, ChangesScope, ChatItem, LiveOutput, Mention, SessionSummary, UndoResult, ClientMessage, CredentialUpsert, Effort, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
+import type { AttachmentMeta, ApprovalBody, ChangesScope, ChatItem, LiveOutput, Mention, SessionSummary, UndoResult, ClientMessage, CredentialUpsert, Effort, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent } from "@ph/shared";
 import type { AttachmentStore } from "./attachments.js";
 import type { ConnectionManager } from "./connections/manager.js";
 import { dismissMigrationNote, readMigrationNote } from "./connections/migrate.js";
@@ -27,7 +27,6 @@ import type { DiffStore } from "./diffs.js";
 import { toHost, type SnapshotStore } from "./snapshots.js";
 import type { MentionIndex } from "./mentions.js";
 import { shadowedRules } from "./agent/permissions.js";
-import { TRACK_STATUSES, type TrackerStore } from "./tracker.js";
 import type { TriggerManager } from "./triggers.js";
 import { PermissionPolicy } from "./agent/permissions.js";
 import { dismissRuleOrderNote, ruleOrderNote } from "./agent/rule-order.js";
@@ -52,7 +51,6 @@ export interface ApiDeps {
   usage: UsageLedger;
   catalog: ModelCatalog;
   attachments: AttachmentStore;
-  tracker: TrackerStore;
   triggers: TriggerManager;
   diffs: DiffStore;
   snapshots: SnapshotStore;
@@ -260,7 +258,6 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     for (const s of d.sessions.list(req.params.id, true)) await d.sessions.remove(s.id, true);
     await d.playbooks.removePersona(req.params.id);
     await d.memory.removePersona(req.params.id);
-    await d.tracker.removePersona(req.params.id);
     await d.personas.remove(req.params.id);
     return { ok: true };
   });
@@ -279,25 +276,6 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       throw new HttpError(409, errMsg(e));
     }
     return d.personas.summary(d.personas.get(req.params.id)!);
-  });
-  app.get("/api/personas/:id/tracker", async (req: P) => {
-    persona(req.params.id);
-    return d.tracker.list(req.params.id);
-  });
-  app.post("/api/personas/:id/tracker", async (req: FastifyRequest<{ Params: { id: string }; Body: { url?: string; title?: string; kind?: string; status?: TrackStatus; note?: string } }>) => {
-    persona(req.params.id);
-    const b = req.body ?? {};
-    if (b.status && !TRACK_STATUSES.includes(b.status)) throw new HttpError(400, "unknown status");
-    try {
-      new URL(b.url ?? "");
-    } catch {
-      throw new HttpError(400, "enter the item's full URL, starting with https://");
-    }
-    return (await d.tracker.track(req.params.id, { url: b.url!, title: b.title, kind: b.kind, status: b.status, note: b.note }, "user")).item;
-  });
-  app.delete("/api/personas/:id/tracker", async (req: FastifyRequest<{ Params: { id: string }; Querystring: { url?: string } }>) => {
-    persona(req.params.id);
-    return { removed: await d.tracker.remove(req.params.id, req.query.url ?? "") };
   });
   app.get("/api/personas/:id/triggers", async (req: P) => {
     persona(req.params.id);
@@ -450,21 +428,6 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       throw new HttpError(400, errMsg(e));
     }
   });
-  app.get("/api/suggestions", async () => {
-    await d.runs.suggestions.load();
-    return d.runs.suggestions.open();
-  });
-  app.post("/api/suggestions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { action?: unknown; comment?: unknown } }>) => {
-    const { action, comment } = req.body ?? {};
-    if (typeof action !== "string") throw new HttpError(400, "action: one of the suggestion's actions");
-    if (comment !== undefined && typeof comment !== "string") throw new HttpError(400, "comment must be text");
-    try {
-      return await d.runs.answer(req.params.id, action, comment);
-    } catch (e) {
-      throw new HttpError(409, errMsg(e));
-    }
-  });
-
   app.get("/api/personas/:id/tools", async (req: P) => {
     const cfg = persona(req.params.id).config;
     const policy = new PermissionPolicy(cfg?.permissions ?? { default: "ask", allow: [], ask: [], deny: [] }, []);

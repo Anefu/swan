@@ -25,7 +25,7 @@ import type {
   SaveResult,
   ServerEvent,
   SessionSummary,
-  SkillSummary, PlaybookSummary, RunSummary, Suggestion } from "@ph/shared";
+  SkillSummary, PlaybookSummary, RunSummary } from "@ph/shared";
 import { api, ApiError, configureApi, probeToken, readToken, uploadAttachment, type ApiHealth, type ConnectionAction } from "./api";
 import { errorMessage, isMissingEndpoint, loadPref, newerRun, savePref } from "./util";
 import { isEmptyConversation } from "./conversations";
@@ -40,8 +40,8 @@ export type ToastKind = "info" | "success" | "warn" | "error";
  * "overview" is the rail of cards; memory, usage, network and attachments open from it and lead back to it.
  * "settings" is the selected persona's settings; "swan" is Swan's own (providers, connections, sandbox).
  */
-export type DockMode = "overview" | "settings" | "swan" | "memory" | "usage" | "network" | "attachments" | "import" | "tracker" | "triggers" | "changes" | "runs";
-export const RAIL_MODES: readonly DockMode[] = ["overview", "memory", "usage", "network", "attachments", "tracker", "triggers", "runs"];
+export type DockMode = "overview" | "settings" | "swan" | "memory" | "usage" | "network" | "attachments" | "import" | "triggers" | "changes" | "runs";
+export const RAIL_MODES: readonly DockMode[] = ["overview", "memory", "usage", "network", "attachments", "triggers", "runs"];
 export const inRail = (mode: DockMode | null): boolean => !!mode && RAIL_MODES.includes(mode);
 /** The rail and the screens it opens share one width, so moving between them never jumps. */
 export const dockWidthKey = (mode: DockMode): DockMode => (inRail(mode) ? "overview" : mode);
@@ -76,8 +76,6 @@ export interface UiPrefs {
   editor: EditorChoice;
   /** The plan above the message box is open (⌃T). */
   planOpen: boolean;
-  /** The Suggestions card in the overview is unfolded. */
-  suggestionsOpen: boolean;
 }
 
 export type TextSize = "small" | "default" | "large";
@@ -198,7 +196,6 @@ export interface State {
   importFile: { name: string; text: string } | null;
   usageRev: Record<string, number>;
   memoryRev: Record<string, number>;
-  trackerRev: Record<string, number>;
   triggersRev: Record<string, number>;
   changesRev: Record<string, number>;
   toasts: Toast[];
@@ -212,7 +209,6 @@ export interface State {
   runPage: string | null;
   runStepRev: Record<string, number>;
   playbooksRev: Record<string, number>;
-  suggestions: Suggestion[];
   /** The list of goals fills the window instead of a conversation. A run's page shows over either. */
   goalsOpen: boolean;
   /** Playbooks for goals, also those waiting for your approval; null until loaded. Once there is one, Swan opens on the goals. */
@@ -237,9 +233,8 @@ const DEFAULT_UI: UiPrefs = {
   highlight: true,
   editor: "text",
   planOpen: true,
-  suggestionsOpen: true,
   dock: null,
-  widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT, runs: DOCK_DEFAULT },
+  widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT, runs: DOCK_DEFAULT },
 };
 
 /** Saved prefs hold every width, chosen or not; 400 and 440 were earlier defaults, so they move to the new one. */
@@ -293,7 +288,6 @@ function initState(): State {
     importFile: null,
     usageRev: {},
     memoryRev: {},
-    trackerRev: {},
     triggersRev: {},
     changesRev: {},
     toasts: [],
@@ -304,7 +298,6 @@ function initState(): State {
     runPage: null,
     runStepRev: {},
     playbooksRev: {},
-    suggestions: [],
     goalsOpen: false,
     goalPlaybooks: null,
     runDialog: null,
@@ -328,7 +321,7 @@ type Action =
   | { type: "migration"; note: MigrationNote | null }
   | { type: "ruleOrder"; note: RuleOrderNote | null }
   | { type: "list"; open: boolean }
-  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen" | "suggestionsOpen">> }
+  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">> }
   | { type: "mentions"; personaId: string; mentions: Mention[] }
   | { type: "palette"; open: boolean }
   | { type: "rewind.ask"; sessionId: string; itemId: string }
@@ -370,13 +363,12 @@ type Action =
   | { type: "focus.approval"; sessionId: string; toolUseId: string }
   | { type: "focus.item"; sessionId: string; itemId: string }
   | { type: "personaMenu.open" }
-  | { type: "rev"; which: "usageRev" | "memoryRev" | "trackerRev" | "triggersRev" | "changesRev"; personaId: string }
+  | { type: "rev"; which: "usageRev" | "memoryRev" | "triggersRev" | "changesRev"; personaId: string }
   | { type: "runs"; runs: RunSummary[] }
   | { type: "run.upsert"; run: RunSummary }
   | { type: "run.page"; id: string | null }
   | { type: "run.step"; id: string }
   | { type: "playbooks.rev"; personaId: string }
-  | { type: "suggestions"; suggestions: Suggestion[] }
   | { type: "goals.open"; open: boolean }
   | { type: "goals.playbooks"; playbooks: PlaybookSummary[] }
   | { type: "run.dialog"; dialog: { personaId: string; name: string } | null }
@@ -617,8 +609,6 @@ function reducer(state: State, a: Action): State {
       return { ...state, runStepRev: { ...state.runStepRev, [a.id]: (state.runStepRev[a.id] ?? 0) + 1 } };
     case "playbooks.rev":
       return { ...state, playbooksRev: { ...state.playbooksRev, [a.personaId]: (state.playbooksRev[a.personaId] ?? 0) + 1 } };
-    case "suggestions":
-      return { ...state, suggestions: a.suggestions };
     case "run.dialog":
       return { ...state, runDialog: a.dialog };
     case "dock.width":
@@ -757,7 +747,6 @@ export interface Actions {
   openRunDialog(dialog: { personaId: string; name: string } | null): void;
   /** Start a run; its page opens. False when it was refused (the toast says why). */
   startRun(personaId: string, name: string, inputs: Record<string, unknown>): Promise<boolean>;
-  answerSuggestion(id: string, action: string, comment?: string): Promise<void>;
   /** Opens an empty conversation of the persona, starting one only if it has none. */
   newConversation(personaId: string): Promise<void>;
   renameConversation(sessionId: string, title: string): Promise<boolean>;
@@ -767,7 +756,7 @@ export interface Actions {
   deleteConversation(personaId: string, sessionId: string): Promise<boolean>;
   archiveConversation(personaId: string, sessionId: string, archived: boolean): Promise<boolean>;
   toggleList(open?: boolean): void;
-  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen" | "suggestionsOpen">>): void;
+  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">>): void;
   setMentions(personaId: string, mentions: Mention[]): void;
   /** The command palette (⌘K). */
   openPalette(open: boolean): void;
@@ -966,7 +955,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Servers before playbooks have no runs: nothing to show.
       void api.runs(true).then((runs) => dispatch({ type: "runs", runs }), () => {});
       const goals = refreshGoals();
-      void api.suggestions().then((list) => dispatch({ type: "suggestions", suggestions: list }), () => {});
       if (personas.status === "fulfilled") {
         dispatch({ type: "personas", personas: personas.value });
         await goals; // they decide which screen opens
@@ -1182,14 +1170,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } catch (e) {
           reportError(e, `Could not start ${name}`);
           return false;
-        }
-      },
-      answerSuggestion: async (id, action, comment) => {
-        try {
-          await api.answerSuggestion(id, action, comment);
-          dispatch({ type: "suggestions", suggestions: stateRef.current.suggestions.filter((x) => x.id !== id) });
-        } catch (e) {
-          reportError(e, "Could not answer the suggestion");
         }
       },
       newConversation: async (personaId) => {
@@ -1565,9 +1545,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case "memory.updated":
         dispatch({ type: "rev", which: "memoryRev", personaId: ev.personaId });
         break;
-      case "tracker.updated":
-        dispatch({ type: "rev", which: "trackerRev", personaId: ev.personaId });
-        break;
       case "triggers.updated":
         dispatch({ type: "rev", which: "triggersRev", personaId: ev.personaId });
         break;
@@ -1583,9 +1560,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case "playbooks.updated":
         dispatch({ type: "playbooks.rev", personaId: ev.personaId });
         void refreshGoals();
-        break;
-      case "suggestions.updated":
-        dispatch({ type: "suggestions", suggestions: ev.suggestions });
         break;
     }
   };

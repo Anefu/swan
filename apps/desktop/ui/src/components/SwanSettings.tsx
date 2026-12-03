@@ -732,12 +732,11 @@ function Notifications() {
             <div className="toggle-list">
               <Toggle label="Needs you" checked={s.needsYou} onChange={(v) => change({ needsYou: v })} />
               <Toggle label="Finished or failed" checked={s.finished} onChange={(v) => change({ finished: v })} />
-              <Toggle label="Playbook suggestions" checked={s.suggestions} onChange={(v) => change({ suggestions: v })} />
               <Toggle label="Sound when done" checked={s.sound} onChange={(v) => change({ sound: v })} />
             </div>
           )}
           <div className="toggle-list">
-            <Toggle label="Count on the Dock icon" hint="Decisions and suggestions waiting for you" checked={s.badge} onChange={(v) => change({ badge: v })} />
+            <Toggle label="Count on the Dock icon" hint="Decisions and questions waiting for you" checked={s.badge} onChange={(v) => change({ badge: v })} />
           </div>
           {error && <p className="field-error">{error}</p>}
         </>

@@ -5,7 +5,6 @@ export interface NotifySettings {
   when: "off" | "background" | "always";
   needsYou: boolean;
   finished: boolean;
-  suggestions: boolean;
   sound: boolean;
   badge: boolean;
 }

@@ -23,12 +23,10 @@ export async function harness(body: string, env: Partial<RunEnv> = {}, meta = GO
     agent: async () => ({ value: { ok: true }, turns: 1 }),
     approve: async () => true,
     notify: async () => {},
-    suggest: async () => "sg",
-    decisions: async () => [],
     playbook: async () => ({ status: "done" }),
     spend: () => ({ week: 0, total: 0 }),
     now: () => Date.now(),
-    wait: (_t, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
+    wait: (t, signal) => new Promise((res, rej) => (t <= Date.now() ? res() : undefined, signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true }))),
     timer: (_t, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
     ...env,
   };

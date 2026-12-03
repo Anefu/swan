@@ -1,6 +1,6 @@
 # Design: playbooks
 
-Status: built on the `playbooks` branch (all seven stages below). What changed while building is
+Status (0.7.1: `suggest()`, `decisions()` and the suggestion inbox below are gone, `ask()` took their place; docs/design/goals.md): built on the `playbooks` branch (all seven stages below). What changed while building is
 under "Decisions while building" at the end.
 
 Agents forget steps. Asked to "deploy the new snapshot and keep an eye on it", an agent may skip the CI

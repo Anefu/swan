@@ -5,8 +5,9 @@
 // was. A run that has checkpointed starts its body again from the top with the saved state, after
 // any wait it was in (docs/design/playbooks.md, "Decisions while building").
 
-import type { Decision, GoalState, PendingApproval, RunChecks, RunDetail, RunIteration, RunNeed, RunStatus, RunStep, RunStepKind, RunSummary } from "@ph/shared";
+import type { GoalState, PendingApproval, RunChecks, RunDetail, RunIteration, RunNeed, RunStatus, RunStep, RunStepKind, RunSummary } from "@ph/shared";
 import { errMsg, log, nowIso, randomId, truncateMiddle } from "../util.js";
+import { GONE } from "./gone.js";
 import { Engine, FatalError, HostError, stableHash, type EngineResult } from "./engine.js";
 import { checkoutOf, describeStages, endStages, enterStage, nextStage, openStages, setStages, StageError } from "./goal.js";
 import type { Playbook } from "./source.js";
@@ -117,14 +118,6 @@ export interface Wait {
   ms: number;
 }
 
-export interface SuggestRequest {
-  title: string;
-  detail?: string;
-  kind: string;
-  key: string;
-  actions: { id: string; label: string }[];
-}
-
 /** What a run needs from Swan; tests give it fakes. */
 export interface RunEnv {
   command(r: CommandRequest): Promise<CommandResult>;
@@ -132,10 +125,6 @@ export interface RunEnv {
   approve(r: { question: string; timeoutMs?: number; signal: AbortSignal }): Promise<boolean>;
   /** `quiet`: noted where it belongs; what the run waits with is announced on its own. */
   notify(text: string, quiet?: boolean): Promise<void>;
-  suggest(r: SuggestRequest): Promise<string>;
-  decisions(): Promise<Decision[]>;
-  /** These answers were read by steps that will run again: decisions() returns them once more. */
-  redeliver?(suggestionIds: string[]): Promise<void>;
   /** `o.id`: a run it already started before a restart; `o.started` hears the id of a new one. */
   playbook(name: string, inputs: Record<string, unknown>, signal: AbortSignal, o?: { id?: string; started: (id: string) => Promise<void> }): Promise<{ status: RunStatus; value?: unknown; reason?: string }>;
   /** Model spend of this run: over the last 7 days and in total (null: some of it has no price). */
@@ -230,19 +219,6 @@ function callKey(kind: string, args: unknown): string {
   return stableHash({ kind, args });
 }
 
-const ACTION_LABELS: Record<string, string> = { accept: "Accept", dismiss: "Dismiss", close: "Close", apply: "Apply" };
-function actionsOf(raw: unknown): { id: string; label: string }[] {
-  const list = Array.isArray(raw) ? raw : ["accept", "dismiss"];
-  const out = list.slice(0, 4).map((a) => {
-    if (typeof a === "string") return { id: a, label: ACTION_LABELS[a] ?? a.charAt(0).toUpperCase() + a.slice(1).replace(/[-_]/g, " ") };
-    const o = a as { id?: unknown; label?: unknown };
-    if (typeof o?.id !== "string") throw new HostError("PlaybookError", "suggest(): each action is a string or { id, label }");
-    return { id: o.id, label: typeof o.label === "string" ? o.label : o.id };
-  });
-  if (!out.length) throw new HostError("PlaybookError", "suggest(): give at least one action");
-  return out;
-}
-
 /** A replay that went another way than the record. */
 class ReplayError extends FatalError {}
 
@@ -278,7 +254,7 @@ export class PlaybookRun {
   private wakeEarly: (() => void) | null = null;
   private wakeOnAnswer = false; // in a sleep() (not an until()): an answer ends it
   private unreadAnswer = false; // answered while the run was busy: its next sleep() ends at once
-  private accepted = false; // acting on a suggestion the user accepted: until the next decisions() or checkpoint()
+  private accepted = false; // acting on an answer or a comment of the user's: until the next of those calls, or checkpoint()
   private pendingWake: { t: number; onAnswer: boolean } | null = null; // a checkpointed run resumed in a wait: finish it first
   private done: Promise<void> | null = null;
   private turnsUsed = 0;
@@ -361,9 +337,6 @@ export class PlaybookRun {
     if (this.saved?.n) {
       const last = this.record.at(-1);
       if (last?.kind === "sleep" && !last.done && last.wakeAt) this.pendingWake = { t: Date.parse(last.wakeAt), onAnswer: !(last.input as { until?: string } | undefined)?.until };
-      // Answers read since that checkpoint go back first: the steps acting on them may not have finished.
-      const read = this.record.filter((e) => e.kind === "decisions" && e.done).flatMap((e) => (e.result as Decision[] | undefined) ?? []);
-      if (read.length) await this.env.redeliver?.(read.map((d) => d.suggestion));
       for (const e of this.record) {
         if (e.kind === "playbook" && !e.done && e.ref) this.children.set(e.key, e.ref);
         if (!e.done || !e.result) continue;
@@ -428,7 +401,8 @@ export class PlaybookRun {
       if (r.ok) return this.finish("done", r.value === null || r.value === undefined ? "Finished" : oneLine(typeof r.value === "string" ? r.value : JSON.stringify(r.value), 200), r.value);
       const where = r.error?.line ? ` (line ${r.error.line})` : "";
       const text = `${r.error?.name && r.error.name !== "Error" ? `${r.error.name}: ` : ""}${r.error?.message ?? "failed"}${where}`;
-      if (!this.summary.goal) return this.finish("failed", text);
+      // A playbook that still makes a call Swan had until 0.7.0 waits too: its state may be weeks old.
+      if (!this.summary.goal && r.error?.message !== GONE) return this.finish("failed", text);
       await this.retryFrom(r.error!, text);
       if (this.refused) return this.finish("failed", text);
       if (this.stopping) return this.finish("stopped", "Stopped by you");
@@ -587,11 +561,11 @@ export class PlaybookRun {
   }
 
   /**
-   * The user answered one of its suggestions: a run that reads answers wakes to act on it. Each answer
-   * ends at most one sleep, so a body that skips decisions() on some rounds can't spin.
+   * The user said something: a run that reads comments() wakes for it. Each comment ends at most one sleep,
+   * so a body that skips comments() on some rounds can't spin.
    */
-  answered(call: "decisions" | "comments" = "decisions") {
-    if (!this.reads(call)) return;
+  private commented() {
+    if (!this.reads("comments")) return;
     if (this.wakeEarly && this.wakeOnAnswer) this.wakeEarly();
     else this.unreadAnswer = true;
   }
@@ -626,7 +600,7 @@ export class PlaybookRun {
     this.env.said?.({ text: said });
     this.comments.push({ text: said, at: nowIso(), ...(steered ? { steered } : {}) });
     await this.files.saveComments(this.comments);
-    if (!steered) this.answered("comments");
+    if (!steered) this.commented();
   }
 
   /** The user, or the goal's agent, set the stages that haven't started. */
@@ -760,8 +734,6 @@ export class PlaybookRun {
 
   private summarize(it: RunIteration, ending?: string): string {
     const s = it.steps;
-    const sug = s.filter((x) => x.kind === "suggest").at(-1);
-    if (sug) return `Suggested: ${sug.label}`;
     const note = s.filter((x) => x.kind === "notify").at(-1);
     if (note) return note.label;
     if (ending) return ending;
@@ -805,7 +777,6 @@ export class PlaybookRun {
       if (rec.kind !== kind || rec.key !== key) throw new ReplayError(`On resume the playbook made a different call at step ${seq + 1} (recorded ${rec.kind}, now ${kind}); it can't continue from its record.`);
       if (rec.done) {
         if (seq === this.record.length - 1) this.replaying = false;
-        if (kind === "decisions") this.noteAccepted(rec.result);
         if (kind === "ask") this.accepted = !!rec.result;
         if (kind === "nextStage") this.claimed = true;
         if (rec.error) throw new HostError(rec.error.name as HostError["kind"], rec.error.message, rec.error.extra);
@@ -821,7 +792,7 @@ export class PlaybookRun {
     if (seq >= calls && (await this.hitLimit(`${calls} calls without a checkpoint(): a long-running loop needs checkpoint() in each iteration.`))) this.moreCalls += GOAL_CALLS;
     for (let over = this.overLimit(); over; over = this.overLimit()) if (await this.hitLimit(over)) this.moreLimits();
     const entry: RecordEntry = { seq, kind, key, at: nowIso(), done: false };
-    if ((kind !== "now" || args) && kind !== "decisions") entry.input = kind === "run" ? { line: commandLine((args as { strings: string[] }).strings, (args as { values: unknown[] }).values) } : args;
+    if (kind !== "now" || args) entry.input = kind === "run" ? { line: commandLine((args as { strings: string[] }).strings, (args as { values: unknown[] }).values) } : args;
     this.record.push(entry);
     await this.files.appendRecord(entry);
     return this.execute(entry, args);
@@ -1071,14 +1042,8 @@ export class PlaybookRun {
           return this.settle(entry, null);
         }
         case "suggest":
-          return await this.doSuggest(entry, args as Record<string, unknown>);
-        case "decisions": {
-          this.unreadAnswer = false;
-          const d = await this.env.decisions();
-          this.noteAccepted(d);
-          if (d.length) this.addStep("decisions", `${d.length} answer${d.length === 1 ? "" : "s"}: ${d.map((x) => `${x.title} → ${x.action}${x.comment ? ` (“${oneLine(x.comment, 200)}”)` : ""}`).join("; ")}`, undefined, "done");
-          return this.settle(entry, d);
-        }
+        case "decisions":
+          throw new HostError("PlaybookError", GONE);
         case "sleep":
           return await this.doSleep(entry, args as { ms?: number; until?: string; label: string });
         case "checkpoint":
@@ -1231,7 +1196,7 @@ export class PlaybookRun {
       const late = new Set(unread);
       this.comments = this.comments.filter((c) => !c.steered || late.has(c.text)).map(({ steered: _s, ...c }) => c);
       await this.files.saveComments(this.comments);
-      if (late.size) this.answered("comments");
+      if (late.size) this.commented();
     };
     if (named) this.busyAgents.add(named);
     const dl = this.deadline();
@@ -1331,16 +1296,6 @@ export class PlaybookRun {
     }
   }
 
-  private async doSuggest(entry: RecordEntry, a: Record<string, unknown>) {
-    const actions = actionsOf(a.actions);
-    const title = String(a.title).slice(0, 300);
-    const key = String(a.key ?? title).slice(0, 200);
-    const id = await this.env.suggest({ title, detail: typeof a.detail === "string" ? a.detail.slice(0, 2000) : undefined, kind: String(a.kind ?? "suggestion").slice(0, 40), key, actions });
-    this.addStep("suggest", title, typeof a.detail === "string" ? a.detail : undefined, "done");
-    this.set({ lastSuggestion: title });
-    return this.settle(entry, id);
-  }
-
   private async sleepUntil(t: number, onAnswer: boolean): Promise<void> {
     if (onAnswer && this.unreadAnswer) {
       this.unreadAnswer = false;
@@ -1384,13 +1339,9 @@ export class PlaybookRun {
   }
 
   /**
-   * Accepting a suggestion is the user asking for it, so what the run does about it may ask them, also
-   * in a run a schedule or watcher started. (Away from Swan, the session still applies the unattended rules.)
+   * An answer or a comment is the user asking for what follows, so that may ask them, also in a run a schedule or
+   * watcher started. (Away from Swan, the session still applies the unattended rules.)
    */
-  private noteAccepted(decisions: unknown) {
-    this.accepted = Array.isArray(decisions) && (decisions as Decision[]).some((d) => d.action !== "dismiss");
-  }
-
   private unattended() {
     return !this.accepted && ["schedule", "watcher"].includes(this.summary.origin.kind);
   }

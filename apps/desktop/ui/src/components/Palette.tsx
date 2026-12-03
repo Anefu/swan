@@ -36,7 +36,6 @@ const DOCKS: [DockMode, string, string?][] = [
   ["usage", "Show usage", "tokens cost"],
   ["network", "Show network", "egress hosts requests"],
   ["attachments", "Show attachments", "files"],
-  ["tracker", "Show tracked work", "tracker tickets merge requests"],
   ["triggers", "Show schedules and watchers", "triggers"],
   ["runs", "Show runs", "playbooks automation"],
 ];

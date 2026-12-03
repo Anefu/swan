@@ -62,12 +62,7 @@ declare function nextStage(): Promise<string | null>;
 /** Show that the run waits on someone or something else ("Ines to approve"), until its next agent step or stage, or waiting(""). */
 declare function waiting(what: string): Promise<null>;
 declare function notify(text: string): Promise<void>;
-/** A card in the suggestion inbox; the answers come back through decisions(), and what each one does is up to your code. Returns its id. */
-declare function suggest(s: { title: string; detail?: string; kind?: string; key?: string; actions?: (string | { id: string; label: string })[] }): Promise<string>;
-/** The answers since the last call. The "dismiss" button asks the user why: `comment`, when they say. An answer ends the sleep() the run is in, so call this right after sleeping.
- * After an accept, a run a schedule or watcher started may ask the user for approvals until the next decisions() or checkpoint(). */
-declare function decisions(): Promise<{ suggestion: string; key: string; kind: string; title: string; action: string; comment?: string; at: string }[]>;
-/** Durable waits: stored wake-up times that survive restarts. An answered suggestion ends a sleep() early, never an until(). */
+/** Durable waits: stored wake-up times that survive restarts. A comment on its page ends the sleep() of a run that reads comments() early, never an until(). */
 declare function sleep(d: Duration): Promise<void>;
 declare function until(date: Date | string): Promise<void>;
 /** Save `state` (checked against meta.state) and start a fresh record. */

@@ -74,7 +74,7 @@ to use one of the persona's skills.
 
 - **Persona**: an agent set up for a kind of work, with its own model, instructions, folders,
   skills, credentials, allowed websites and permissions. A persona can have many conversations, which share its
-  memory, tracker and folders; long ones continue in a fresh context with a summary, and nothing is lost.
+  memory and folders; long ones continue in a fresh context with a summary, and nothing is lost.
 - **Folders**: the only parts of your Mac an agent sees, at `/workspace/<name>`. Swan refuses
   folders that would expose your whole home folder, system folders or its own data.
 - **Permissions**: per tool, `allow`, `ask` or `deny`, and for commands patterns such as `cd *` or
@@ -124,11 +124,9 @@ to use one of the persona's skills.
   conversations stay in Swan's trash for 30 days. **Fork** makes a copy to take in another
   direction ("X 2"): the same messages and files, and the agent picks up where the original was,
   with a sandbox of its own and nothing you had allowed "for this conversation". Each keeps working
-  in the background with its own sandbox, and shows its status in the list. They share the persona's folders, so Swan warns when two are at work in them. Each
-  run of a schedule or watcher gets its own conversation, and its sandbox stops when the run ends.
-  Agents can manage them with the `conversations` tool: list, rename and delete them, and send a
+  in the background with its own sandbox, and shows its status in the list. They share the persona's folders, so Swan warns when two are at work in them. Agents can manage them with the `conversations` tool: list, rename and delete them, and send a
   result to another one, in the same persona or another (a new conversation there, or one you
-  name). A run that found nothing can delete itself. Changing a conversation you started, and
+  name). Changing a conversation you started, and
   sending to another persona, ask you first; an unattended run may still send, but can't rename or
   delete what you started.
 - **Questions**: when the agent needs you to choose, it shows options in the conversation and waits.
@@ -137,10 +135,7 @@ to use one of the persona's skills.
 - **Writing while it works**: Enter sends a message the agent reads before its next step; Tab keeps
   it until the turn ends, then starts a turn with it. Until it's read it waits, dimmed, with Edit and
   Remove; Stop (beside Send) puts it back in the message box.
-- **Tracker**: the merge requests, tickets, docs and deploys the agent creates or follows, with
-  their status (in progress, waiting, done, dropped). Open it from the Overview; you can add items
-  and change their status too.
-- **Schedules and watchers**: turns that start without you. See below.
+- **Schedules and watchers**: work that starts without you. See below.
 - **Playbooks**: procedures Swan runs step by step, the same way every time. See below.
 
 ### Schedules and watchers
@@ -149,21 +144,24 @@ Ask the agent ("remind me at 17:00 to…"; it has `schedule` and `watch` tools),
 persona's Settings under **Schedules and watchers** (with GitLab, GitHub and Jira
 starting points), or in its YAML. A watcher checks an API every so often from the persona's sandbox,
 so its requests use the persona's allowed hosts and credentials like the agent's own; it remembers
-what it has seen (the first check only records), and starts one turn for everything new.
+what it has seen (the first check only records), and starts one run for everything new.
 
-Each triggered turn is a run with a page of its own on the **Runs** pane (not in the conversation
-list); it keeps to itself unless the agent passes the result on. Sending to another
-conversation starts a turn there, once it is free. That agent is told the message came from the
-tool, not from you; the turn runs under the same unattended rules, can reply or pass it on (up to 3 sends in one chain), counts toward
-`maxTurnsPerDay`, and clears anything you had allowed there "for this conversation". To route results, say so in
-the prompt ("if this affects the release, send it to the conversation called Release work").
+Each start is a run of one agent step, with a page of its own on the **Runs** pane (not in the conversation list). Its
+agent ends with a sentence or two that you are notified with, or nothing when there is nothing to tell. A run goes on
+after a restart. To start a playbook instead, put the schedule or watcher in its `meta.on` (below): a watcher then
+starts one run for each new item.
+
+An agent can pass a result on to another conversation: say so in the prompt ("if this affects the release, send it to the
+conversation called Release work"). That starts a turn there, once it is free. Its agent is told the message came from the
+tool, not from you; the turn runs under the same unattended rules, can reply or pass it on (up to 3 sends in one chain),
+counts toward `maxTurnsPerDay`, and clears anything you had allowed there "for this conversation".
 
 ```yaml
 schedules:
   - name: morning
     at: "09:00"                # or every: 1h, or once: "2026-11-03 17:00" for a reminder
     days: [mon, tue, wed, thu, fri]
-    prompt: Check the tracker, update each open item, and summarise what needs me today.
+    prompt: Look at my open merge requests and tickets, and summarise what needs me today.
 
 watchers:
   - name: assigned-tickets
@@ -171,16 +169,14 @@ watchers:
     get: https://jira.example.com/rest/api/3/search?jql=assignee%3DcurrentUser()&fields=summary
     items: issues              # where the list is in the response ("" for the top level)
     id: key                    # what identifies an item
-    prompt: "Assigned to you: {{item.key}} {{item.fields.summary}}. Track it and say how you'd approach it."
+    prompt: "Assigned to you: {{item.key}} {{item.fields.summary}}. Say how you'd approach it."
 
-  - name: mr-comments          # every MR in the tracker that is in progress or waiting
-    every: 2m
-    forEach: { tracker: { kind: mr } }
-    get: "{{gitlabApi tracker.url}}/notes?sort=desc&per_page=50"   # githubApi for GitHub PRs
-    skip: { system: true }
-    prompt: "New comment on {{tracker.title}} from {{item.author.username}}: {{item.body}}"
+  - name: reviews
+    every: 5m
+    get: https://gitlab.example.com/api/v4/merge_requests?scope=all&state=opened&reviewer_username=me
+    prompt: "You were asked to review {{item.title}} ({{item.web_url}}). Say what you would raise."
 
-unattended:                    # what a triggered turn may do; anything else that would ask is refused
+unattended:                    # what a triggered run may do; anything else that would ask is refused
                                # (always allowed: watch, and conversations(send); permissions.deny still wins)
   allow: [read, "bash(git *)"]
   credentials:
@@ -189,7 +185,7 @@ unattended:                    # what a triggered turn may do; anything else tha
 ```
 
 `changed: fields.updated` makes an edited item count as new again; `run: [script, args]` instead of
-`get` runs a command in the sandbox that prints one JSON object per line. Triggered turns never
+`get` runs a command in the sandbox that prints one JSON object per line. Triggered runs never
 reach new hosts, and text from watched items is treated as data, not instructions. The Triggers
 screen in the Overview shows each one's last and next run and errors, with Test, Run now and a
 switch to pause them. A schedule missed while Swan was closed runs once on start if it was missed
@@ -209,21 +205,19 @@ workspaces, and stop at their limits whatever the code says.
 export const meta = {
   name: "ticket-shepherd",
   inputs: { ticket: "string" },
-  state: { seen: "string = ''", suggested: "string[] = []" },
+  state: { seen: "string = ''", asked: "string[] = []" },
   limits: { time: "60d", usdPerWeek: 5 },
 };
 
 for (;;) {
-  for (const d of await decisions()) {  // your answers; answering wakes the run
-    if (d.action === "accept") await agent({ prompt: `Carry out this accepted suggestion for ${inputs.ticket}`, sees: { suggestion: d.title }, output: { done: "boolean", text: "string" } });
-  }
   const t = await run`jira issue view ${inputs.ticket} --raw`.json();  // every ${} is shell-quoted
   if (t.fields.status.statusCategory.key === "done") break;
   if (hash(t.fields.updated) !== state.seen) {
     const a = await agent({ prompt: "What would move this ticket forward?", sees: { t }, output: { kind: "close|fix|nothing", key: "string", text: "string" } });
-    if (a.kind !== "nothing" && !state.suggested.includes(a.key)) {
-      await suggest({ title: a.text, kind: a.kind, key: a.key, actions: ["accept", "dismiss"] });
-      state.suggested.push(a.key);
+    if (a.kind !== "nothing" && !state.asked.includes(a.key)) {
+      const said = await ask(a.text, { options: ["Do it", "No"], timeout: "1d" });  // null when nobody answered in time
+      if (said?.option === "Do it") await agent({ prompt: `Carry this out for ${inputs.ticket}`, sees: { proposal: a.text }, output: { done: "boolean", text: "string" } });
+      if (said) state.asked.push(a.key);
     }
     state.seen = hash(t.fields.updated);
   }
@@ -243,9 +237,12 @@ for (;;) {
   proxy, credentials and rules. `.approval("never")` pre-approves a command (deny rules still
   hold), `"always"` waits for you, `"when-present"` asks if you're at Swan and otherwise follows
   `meta.whenAway` (`deny` by default).
-- **What you see**: the Runs card and pane, a page per run (its steps, one row per check-in for long
-  runs, its state, which you can edit, Pause, Resume and Stop), a Suggestions card for what runs
-  suggest, counted on the Overview button and the Dock icon (an answer wakes the run, and its code decides what accepting does; a triggered run may ask you while it acts on one you accepted), and notifications.
+- **What you see**: the Runs card and pane, and a page per run: what it waits for you with, a box for comments, its steps
+  (one row per check-in for long runs), its state, which you can edit, Pause, Resume and Stop. `ask()` puts a question in
+  **Waiting for you** on the Goals screen, on the Dock icon and in a notification; a run a schedule or watcher started may
+  ask for approvals while it acts on your answer.
+- **Writing one**: ask the persona. Its `playbooks` tool has the reference and an example, and checks a draft; it lands in
+  `.swan/playbooks` of a project for you to approve. Or **Add** one in Settings, which starts from a goal.
 - **Testing**: `swan playbook test deploy-snapshot.ts` runs one against fakes for its commands and
   agent steps, with virtual time (`pnpm swan playbook test …` in this repository). Two examples
   with tests: [examples/playbooks/](examples/playbooks/).
@@ -337,7 +334,10 @@ for (;;) {
   has uncommitted changes (its page then shows where, and can remove it); the branch stays. Swan never merges.
 - **Restarts**: questions keep waiting, an agent goes on where it was, and a check runs again. Any other
   command that was running waits for you to say Resume.
-- `ask()` replaces `suggest()`; that, its inbox and the tracker still work, and will be removed once goals have settled in.
+- **Changes**: the goal's page shows what its branch changed so far; a comment on a line goes to the agent.
+- The tracker, `suggest()` and `decisions()` are gone since 0.7.1. A goal holds its ticket and its merge request, and `ask()`
+  asks. A playbook that still uses them waits and says what to write instead; what was in the tracker stays in
+  `~/.swan/tracker/`.
 
 ## Models
 
@@ -434,7 +434,7 @@ Everything is in `~/.swan`:
 | `secrets.yaml`, `secrets.env` | Keys and credential values (readable only by you) |
 | `personas/<id>.yaml` | Personas (also editable in Settings) |
 | `personas/<id>/playbooks/` | A persona's playbooks |
-| `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash, the suggestion inbox, how long runs waited for you |
+| `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash, how long runs waited for you |
 | `skills/` | Skills |
 | `sessions/` | Conversations, and the hidden ones of runs (removed with their run 60 days after it ended) |
 | `memory/` | Each persona's memory |

@@ -100,8 +100,6 @@ async function harness(pb: Playbook, env: Partial<RunEnv> = {}) {
     agent: async () => ({ value: {}, turns: 1 }),
     approve: async () => true,
     notify: async () => {},
-    suggest: async () => "sg_1",
-    decisions: async () => [],
     playbook: async () => ({ status: "done" }),
     spend: () => ({ week: 0, total: 0 }),
     now: () => clock,
@@ -317,138 +315,17 @@ describe("resuming a run", () => {
   });
 });
 
-describe("an answered suggestion", () => {
-  const answer = { suggestion: "sg_1", key: "k", kind: "fix", title: "Fix it?", action: "accept", at: "2026-01-05T09:00:00Z" };
-  const reads = "for (;;) { for (const d of await decisions()) await run`do ${d.action}`; await run`check`; await checkpoint(); await sleep('4h'); }";
-
-  it("wakes a sleeping run, which reads it, and then it sleeps again", async () => {
-    const inbox: (typeof answer)[] = [];
-    const h = await harness(await pbOf(reads), { decisions: async () => inbox.splice(0) });
+describe("a playbook from before 0.7.1", () => {
+  it("that still calls suggest() or decisions() waits with what to use, and goes on from its state once corrected", async () => {
+    const meta = `{ name: "t", state: { n: "number = 0" } }`;
+    const h = await harness(await pbOf("for (;;) { if (state.n) await decisions(); state.n++; await checkpoint(); }", meta));
     const run = await h.make();
-    void run.start();
-    await h.until(() => run.summary.status === "sleeping");
-    inbox.push(answer);
-    run.answered();
-    await h.until(() => h.ran.length === 3 && run.summary.status === "sleeping");
-    await h.settle();
-    expect(h.ran).toEqual(["check", "do accept", "check"]);
-    run.stop();
-  });
-
-  it("wakes a run resumed in its sleep after a restart", async () => {
-    const inbox: (typeof answer)[] = [];
-    const h = await harness(await pbOf(reads), { decisions: async () => inbox.splice(0) });
-    const first = await h.make();
-    void first.start();
-    await h.until(() => first.summary.status === "sleeping");
-    const second = await h.make();
-    void second.start();
-    await h.settle();
-    inbox.push(answer);
-    second.answered();
-    await h.until(() => h.ran.length === 3);
-    expect(h.ran).toEqual(["check", "do accept", "check"]);
-    first.stop();
-    second.stop();
-  });
-
-  it("given while the run is busy ends its next sleep, once", async () => {
-    let release = () => {};
-    const ran: string[] = [];
-    // Never reads the answer: it must not spin.
-    const h = await harness(await pbOf("for (;;) { await run`check`; await checkpoint(); await sleep('4h'); if (false) await decisions(); }"), {
-      command: async (r) => {
-        r.started();
-        ran.push(r.line);
-        if (ran.length === 1) await new Promise<void>((res) => (release = res));
-        return { code: 0, stdout: "", stderr: "" };
-      },
-    });
-    const run = await h.make();
-    void run.start();
-    await h.until(() => ran.length === 1);
-    run.answered();
-    release();
-    await h.until(() => ran.length === 2 && run.summary.status === "sleeping");
-    await h.settle();
-    expect(ran).toEqual(["check", "check"]);
-    run.stop();
-  });
-
-  it("doesn't end an until(), or the sleep of a run that never reads answers", async () => {
-    for (const body of ["await until('2026-01-06T09:00:00Z'); await decisions(); await run`late`;", "await sleep('4h'); await run`late`;"]) {
-      const h = await harness(await pbOf(body));
-      const run = await h.make();
-      void run.start();
-      await h.until(() => run.summary.status === "sleeping");
-      run.answered();
-      await h.settle();
-      expect(run.summary.status, body).toBe("sleeping");
-      expect(h.ran).toEqual([]);
-      run.stop();
-    }
-  });
-
-  it("lets a watcher's run ask the user while it acts on what they accepted, and no longer", async () => {
-    const body = "for (;;) { for (const d of await decisions()) { await run`act ${d.action}`; await sleep('1m'); await run`more`; } await checkpoint(); await run`check`; await sleep('4h'); }";
-    const inbox: (typeof answer)[] = [];
-    const asks: [string, boolean][] = [];
-    const h = await harness(await pbOf(body), {
-      decisions: async () => inbox.splice(0),
-      redeliver: async (ids) => void inbox.push(...ids.map(() => answer)),
-      command: async (r) => {
-        r.started();
-        asks.push([r.line, !r.unattended]);
-        return { code: 0, stdout: "", stderr: "" };
-      },
-    });
-    const make = async () => {
-      const r = await h.make();
-      r.summary.origin = { kind: "watcher", label: "watcher w" };
-      return r;
-    };
-    const first = await make();
-    void first.start();
-    await h.until(() => asks.length === 1 && first.summary.status === "sleeping");
-    inbox.push(answer);
-    first.answered();
-    await h.until(() => asks.length === 2 && first.summary.status === "sleeping");
-    // A restart in the middle of acting on it: the round starts over, with the answer.
-    const second = await make();
-    void second.start();
-    await h.until(() => second.summary.status === "sleeping");
-    await h.settle();
-    second.wake();
-    await h.until(() => asks.length === 3 && second.summary.status === "sleeping");
-    second.wake();
-    await h.until(() => asks.length === 5 && second.summary.status === "sleeping");
-    inbox.push({ ...answer, action: "dismiss" });
-    second.answered();
-    await h.until(() => asks.length === 6);
-    expect(asks).toEqual([["check", false], ["act accept", true], ["act accept", true], ["more", true], ["check", false], ["act dismiss", false]]);
-    first.stop();
-    second.stop();
-  });
-
-  it("keeps asking after a restart that replays the record", async () => {
-    const asks: boolean[] = [];
-    const h = await harness(await pbOf("await decisions(); await sleep('1h'); await run`act`;"), {
-      decisions: async () => [answer],
-      command: async (r) => {
-        r.started();
-        asks.push(!r.unattended);
-        return { code: 0, stdout: "", stderr: "" };
-      },
-    });
-    const first = await h.make();
-    first.summary.origin = { kind: "schedule", label: "schedule s" };
-    void first.start();
-    await h.until(() => first.summary.status === "sleeping");
-    h.advance(3_600_001);
-    const second = await h.make();
-    second.summary.origin = { kind: "schedule", label: "schedule s" };
-    await second.start();
-    expect(asks).toEqual([true]);
-    first.stop();
+    const done = run.start();
+    await h.until(() => run.summary.status === "paused");
+    expect(run.summary.need).toMatchObject({ kind: "paused", what: expect.stringMatching(/Ask instead: const a = await ask/) });
+    h.setLatest(await pbOf("return state.n;", meta));
+    run.resume();
+    await done;
+    expect(run.summary).toMatchObject({ status: "done", result: 1 });
   });
 });

@@ -5,7 +5,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Decision, RunStatus, RunSummary } from "@ph/shared";
+import type { RunStatus, RunSummary } from "@ph/shared";
 import { nowIso, randomId, wildcardMatch } from "../util.js";
 import { HostError } from "./engine.js";
 import { goalOf } from "./goal.js";
@@ -48,7 +48,6 @@ export interface TestCase {
   state?: Record<string, unknown>;
   fakes?: Fake[];
   record?: RecordEntry[]; // a real run's record: answers in order, exactly
-  decisions?: Decision[][]; // what decisions() returns, call by call
   comments?: string[]; // what the user said on the run's page before it started
   away?: boolean; // nobody at Swan: when-present approvals follow whenAway
   origin?: RunSummary["origin"]["kind"];
@@ -60,7 +59,6 @@ export interface TestCase {
     result?: unknown;
     calls?: string[]; // globs, in order (other calls may come between)
     notify?: string[];
-    suggest?: string[];
     state?: Record<string, unknown>;
     iterations?: number;
     stages?: string[]; // a goal's stages at the end, as "name: status"
@@ -74,7 +72,6 @@ export interface TestOutcome {
   result: unknown;
   calls: string[]; // "run <line>", "agent <prompt>", "fix <check>", "ask <question>", "approve <question>", "playbook <name>", "paused <why>"
   notifications: string[];
-  suggestions: string[];
   state: Record<string, unknown> | null;
   iterations: number;
   stages: string[];
@@ -92,13 +89,11 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "swan-playbook-test-"));
   const calls: string[] = [];
   const notifications: string[] = [];
-  const suggestions: string[] = [];
   const failures: string[] = [];
   const used = new Set<Fake>();
   let clock = c.start ? Date.parse(c.start) : Date.parse("2026-01-05T09:00:00Z");
   const timers: { t: number; fire: () => void }[] = [];
   const recorded = c.record ? [...c.record].filter((e) => e.done) : null;
-  let decisionCalls = 0;
 
   const take = (kind: "run" | "agent" | "ask" | "approve" | "playbook" | "paused", text: string): Fake | null => {
     for (const f of c.fakes ?? []) {
@@ -179,13 +174,6 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
     async notify(text) {
       notifications.push(text);
     },
-    async suggest(s) {
-      suggestions.push(s.title);
-      return randomId("sg_", 4);
-    },
-    async decisions() {
-      return c.decisions?.[decisionCalls++] ?? [];
-    },
     async playbook(name) {
       calls.push(`playbook ${name}`);
       const f = take("playbook", name);
@@ -262,7 +250,6 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
     result: run.summary.result ?? null,
     calls,
     notifications,
-    suggestions,
     state: d.state,
     iterations: run.summary.iterations,
     stages: run.summary.goal?.stages.map((s) => `${s.name}: ${s.status}`) ?? [],
@@ -286,7 +273,6 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
   };
   inOrder("calls", calls, e.calls);
   inOrder("notify", notifications, e.notify);
-  inOrder("suggest", suggestions, e.suggest);
   if (e.state && !equal(out.state, { ...out.state, ...e.state })) failures.push(`state: expected ${JSON.stringify(e.state)} in ${JSON.stringify(out.state)}`);
   if (e.stages && !equal(out.stages, e.stages)) failures.push(`stages: expected ${JSON.stringify(e.stages)}, got ${JSON.stringify(out.stages)}`);
   if (e.iterations !== undefined && out.iterations !== e.iterations) failures.push(`iterations: expected ${e.iterations}, got ${out.iterations}`);
