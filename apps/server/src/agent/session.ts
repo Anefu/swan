@@ -291,7 +291,7 @@ function allowedByDefault(name: string): string | null {
 /**
  * What tools showed an agent, and what it concluded, it may save without asking, also while nobody is there:
  * a goal that learns how a repository's tests run is the last one to find out. What the user said is theirs to
- * confirm, and so is changing it.
+ * confirm, and so is changing it. Only the agent's own calls: a command's child process could be anyone's code.
  */
 async function ownMemory(name: string, i: Record<string, unknown>, get: (id: string) => Promise<MemoryRecord | undefined>): Promise<string | null> {
   if (i.origin === "user") return null;
@@ -1027,7 +1027,7 @@ export class Session {
   /** One model call outside the conversation (checkpoint, /dream), not cached: nothing reads it back. Usage is recorded under its purpose. */
   private async auxCall(system: string, prompt: string, purpose: UsagePurpose): Promise<{ text: string; result: TurnResult }> {
     const m = this.currentModel();
-    const auxId = `${this.id}:${purpose}`;
+    const auxId = `${this.id}:${purpose}:${randomId("", 4)}`; // of its own: two contexts may be condensed at once
     const ac = new AbortController();
     const abortAux = () => ac.abort();
     this.abort?.signal.addEventListener("abort", abortAux, { once: true });
@@ -1639,7 +1639,7 @@ export class Session {
    * get the unattended rules while the turn is unattended or any unattended run's agent is at work.
    */
   private unattendedNow() {
-    return this.unattended || this.away() || [...this.agents.values()].some((a) => a.sub.active && a.origin.unattended);
+    return this.unattended || this.unattendedSteps > 0 || this.away() || [...this.agents.values()].some((a) => a.sub.active && a.origin.unattended);
   }
 
   /** `message` is the user message that started these turns, sent again if an overflow forces a new context before any reply. */
@@ -2511,7 +2511,7 @@ export class Session {
     const gated = permissionView(tool);
     let perm = policy.evaluate(gated, v.value);
     // Some tools are allowed unless a rule says otherwise; conversations only for calls that wouldn't ask.
-    const byDefault = perm.rule.startsWith("default") ? (allowedByDefault(tool.name) ?? (tool.source === "builtin" ? await ownMemory(tool.name, v.value, (id) => this.deps.memory.get(this.personaId, id)) : null)) : null;
+    const byDefault = perm.rule.startsWith("default") ? (allowedByDefault(tool.name) ?? (perm.mode === "ask" && !via && tool.source === "builtin" ? await ownMemory(tool.name, v.value, (id) => this.deps.memory.get(this.personaId, id)) : null)) : null;
     if (byDefault && (tool.name !== CONVERSATIONS || !conversationAsks(v.value as Record<string, unknown>, { selfId: this.id, personaId: this.personaId, all: this.deps.conversations?.list(this.personaId) ?? [], personas: this.deps.conversations?.personas() ?? [] })))
       perm = { mode: "allow", rule: byDefault };
     if (perm.mode === "deny") return finish("denied", { text: `Denied by the persona's permission policy (${perm.rule}).`, isError: true }, { denyReason: perm.rule });
@@ -2745,6 +2745,7 @@ export class Session {
         "set -e",
         `cd ${q(root.stdout.trim())}`,
         `want=${q(o.base ?? "")}`,
+        `from=refs/remotes/origin/\${want:-HEAD}`,
         `if [ -n "$want" ]; then start=$(git rev-parse --verify --quiet "refs/remotes/origin/$want^{commit}" || git rev-parse --verify --quiet "$want^{commit}") || { echo "no branch, tag or commit $want" >&2; exit 1; }`,
         `else start=$(git rev-parse --verify --quiet "refs/remotes/origin/HEAD^{commit}" || git rev-parse --verify "HEAD^{commit}"); fi`,
         `branch=${q(o.branch)}; b=$branch; n=2`,
@@ -2753,7 +2754,7 @@ export class Session {
         `common=$(git rev-parse --git-common-dir); mkdir -p "$common/info"`,
         `grep -qxF /.swan/goals/ "$common/info/exclude" 2>/dev/null || echo /.swan/goals/ >> "$common/info/exclude"`,
         `git worktree add --quiet --no-track -b "$b" "$dir" "$start" >&2`,
-        `printf %s "$start" > "$(git -C "$dir" rev-parse --git-dir)/swan-base"`,
+        `printf '%s\\n%s\\n' "$from" "$start" > "$(git -C "$dir" rev-parse --git-dir)/swan-base"`,
         `printf '%s\n%s\n' "$dir" "$b"`,
       ].join("\n"),
       180_000,
@@ -2774,8 +2775,10 @@ export class Session {
     // A copy of the index, so an agent at work in the checkout isn't disturbed.
     const command = [
       "set -e",
-      'start=$(cat "$(git rev-parse --git-dir)/swan-base" 2>/dev/null || git rev-parse HEAD)',
-      'base=$(git merge-base HEAD refs/remotes/origin/HEAD 2>/dev/null || echo "$start")',
+      // Where it parted from the branch it started from, as that is now: what was merged or rebased from there isn't the goal's.
+      'f="$(git rev-parse --git-dir)/swan-base"',
+      'from=$(sed -n 1p "$f" 2>/dev/null || :); start=$(sed -n 2p "$f" 2>/dev/null || :)',
+      'base=$(git merge-base HEAD "${from:-refs/remotes/origin/HEAD}" 2>/dev/null || echo "${start:-HEAD}")',
       'index=$(mktemp)',
       "trap 'rm -f \"$index\"' EXIT",
       'cp "$(git rev-parse --git-path index)" "$index"',
@@ -2892,7 +2895,8 @@ export class Session {
     o.started();
     const started = Date.now();
     const timeoutMs = o.timeoutMs ?? Math.max(this.deps.settings.bashTimeoutMs, o.goal || o.check ? LONG_COMMAND_MS : 0);
-    const r = await this.deps.runtime.execShell(this.container!, o.line, { cwd: this.workdir, timeoutMs, signal: o.signal, maxOutput: 4_000_000 });
+    if (o.unattended) this.unattendedSteps++;
+    const r = await this.deps.runtime.execShell(this.container!, o.line, { cwd: this.workdir, timeoutMs, signal: o.signal, maxOutput: 4_000_000 }).finally(() => void (o.unattended && this.unattendedSteps--));
     // Said with its output, or an agent takes a test run that was cut off for a failed one.
     if (r.timedOut) r.stderr = `${r.stderr.trimEnd()}\n[Swan stopped this command after ${showDuration(timeoutMs)}: it had not finished. Give it longer with .timeout("…").]`.trim();
     const shown = [r.stdout.trimEnd(), r.stderr.trim() ? `[stderr]\n${r.stderr.trimEnd()}` : "", `[exit code ${r.code}]`].filter(Boolean).join("\n");
@@ -2962,6 +2966,7 @@ export class Session {
     const effort = this.deps.personas.get(this.personaId)?.config?.model?.effort;
     if (effort && !o.model) model.effort = effort;
     // Only what a step can use: the rest would be read on every turn and then refused.
+    let asking = 0; // questions it waits for the user with
     const all = !!o.tools?.includes("*");
     const left = (name: string) => (NOT_IN_A_STEP.has(name) && !(all && name === CONVERSATIONS)) || (name === ASK_USER && !o.goal) || (!o.tools && NOT_FOR_A_STEP.has(name)) || name === STAGES || name === STEP_RESULT;
     let defs: ToolDef[] = e.frozen.tools
@@ -2969,7 +2974,7 @@ export class Session {
       .map((f) => {
         const live = this.liveTools.get(f.name);
         const def = live ? { ...live, description: f.description, inputSchema: f.inputSchema } : this.unavailableTool(f);
-        return f.name === ASK_USER ? { ...def, run: async (i) => ({ text: await o.goal!.askUser(i as AskInput) }) } : def;
+        return f.name === ASK_USER ? { ...def, run: async (i) => (asking++, { text: await o.goal!.askUser(i as AskInput).finally(() => asking--) }) } : def;
       });
     if (o.tools && !all) defs = defs.filter((d) => o.tools!.includes(d.name) || d.name === ASK_USER);
     if (o.goal) defs.push(o.goal.stages);
@@ -3003,7 +3008,7 @@ export class Session {
       await fresh(next ? undefined : message);
     } else await fresh();
     const fitting = await this.keepFitting({ label: o.label, model, messages, system: () => system, fresh });
-    const endsAt = o.timeMs ? Date.now() + o.timeMs : 0;
+    let spent = 0;
     const unread: string[] = [];
     let limit: string | null = null;
     let turns = 0;
@@ -3050,13 +3055,26 @@ export class Session {
       };
       const onAbort = () => sub.stop();
       o.signal.addEventListener("abort", onAbort, { once: true });
-      const timer = endsAt ? setTimeout(() => ((limit = `the step's time limit (${Math.round(o.timeMs! / 60_000)}m) is reached`), sub.stop()), Math.max(0, endsAt - Date.now())) : undefined;
+      // Its time, without what it waits for the user.
+      let last = Date.now();
+      const look = () => {
+        const now = Date.now();
+        if (!this.approvals.size && !asking) spent += now - last;
+        last = now;
+        if (spent < o.timeMs! || limit) return;
+        limit = `the step's time limit (${showDuration(o.timeMs!)}) is reached`;
+        sub.stop();
+      };
+      const timer = o.timeMs ? setInterval(look, Math.min(1000, Math.max(5, o.timeMs / 10))) : undefined;
       sub.steeredBy = "the user";
       o.reachable?.((text) => sub.message(text) === "queued");
+      if (o.sessionKey) this.heldSessions = this.heldSessions.filter((k) => k !== `${this.id}:${o.sessionKey}`); // in use again
+      if (o.unattended) this.unattendedSteps++;
       sub.start();
       const out = await sub.next();
+      if (o.unattended) this.unattendedSteps--;
       unread.push(...sub.unread());
-      clearTimeout(timer);
+      clearInterval(timer);
       o.signal.removeEventListener("abort", onAbort);
       turns += sub.run.turns;
       return out;
@@ -3100,6 +3118,7 @@ export class Session {
     return fail("The agent ended twice without a valid answer.", "failed");
   }
 
+  private unattendedSteps = 0; // of a run nobody started by hand, at work now
   private heldSessions: string[] = [];
 
   /** The provider's session of an agent that answered stays for a while: a failed check goes on in it. */

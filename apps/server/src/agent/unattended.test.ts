@@ -97,6 +97,17 @@ describe("unattended runs", () => {
     for (const x of m.list()) await m.remove(x.id);
   });
 
+  it("keep their credential rules in a schedule's step while a window is open", async () => {
+    const { m, s } = setup();
+    s.deps.personas.get("p").config.unattended.credentials = { "c/tok": ["get *"] };
+    s.notice = vi.fn();
+    s.unattendedSteps = 1;
+    expect(await s.requestCredentialUse("c/tok", { rule: "get *", op: { description: "get pods" } })).toBe(true);
+    expect(await s.requestNetwork("example.com", 443)).toBe(false);
+    s.unattendedSteps = 0;
+    for (const x of m.list()) await m.remove(x.id);
+  });
+
   it("report a run's background agent in an unattended turn of its own, which can't send further", async () => {
     const { m, s } = setup();
     s.runLoop = vi.fn();
@@ -310,6 +321,12 @@ describe("what an agent may save to memory without asking", () => {
     expect(await save("memory_propose", { origin: "user" })).toContain("Not allowed");
     expect(await save("memory_update", { id: "mem_user", origin: "observation" })).toContain("Not allowed");
     expect(await save("memory_update", { id: "mem_pin", origin: "observation" })).toContain("Not allowed");
+    // A program an allowed command runs isn't the agent.
+    const viaCommand = await s.runOne({ id: "tu_via", name: "memory_propose", input: { origin: "observation" } }, s.policy(false), new AbortController().signal, true, undefined, new Map([["memory_propose", tool("memory_propose")]]), "tu_bash");
+    expect(text(viaCommand)).toContain("Not allowed");
+    s.deps.personas.get("p").config.permissions.default = "deny";
+    expect(await save("memory_propose", { origin: "observation" })).toContain("Denied");
+    s.deps.personas.get("p").config.permissions.default = "ask";
     s.deps.personas.get("p").config.permissions.deny = ["memory_propose"];
     expect(await save("memory_propose", { origin: "observation" })).toContain("Denied");
     s.deps.presence.away = false;

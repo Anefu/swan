@@ -19,3 +19,12 @@ describe("the memory brief", () => {
     expect(about.slice(0, 2)).toEqual(["Pinned: never push to main", "The payouts service needs a seeded database for its e2e tests"]);
   });
 });
+
+describe("a memory the user rewrote", () => {
+  it("is theirs from then on", async () => {
+    const m = new MemoryStore();
+    const r = await m.add("own", { content: "Deploy with make deploy", type: "observation", origin: "observation", sources: [], by: "agent" });
+    await m.edit("own", r.id, { content: "Never deploy without asking me" });
+    expect((await m.get("own", r.id))!.origin).toBe("user");
+  });
+});

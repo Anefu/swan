@@ -77,7 +77,9 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
 
   /** Runs on disk: live ones resume (an overdue one wakes once), finished ones are listed. */
   async load() {
+    const resumed: PlaybookRun[] = [];
     for (const s of await this.lib.store.list()) {
+      if (this.runs.has(s.id) || this.finished.has(s.id)) continue; // started since Swan did
       if (!RUN_LIVE.includes(s.status) && Date.now() - Date.parse(s.endedAt ?? s.updatedAt) > KEEP_MS && !s.goal?.checkout?.kept) {
         await this.hosts.forget(s.sessionId).catch((e) => log.warn("playbooks", `${s.id}: ${errMsg(e)}`));
         await this.lib.store.files(s.id).remove();
@@ -98,10 +100,10 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
         this.finished.set(s.id, ended);
         continue;
       }
-      this.attach(s, files);
+      resumed.push(this.attach(s, files));
     }
     // Only once all are known: a run may wait for one it started.
-    for (const r of [...this.runs.values()]) if (r.summary.status !== "queued") void r.start();
+    for (const r of resumed) if (r.summary.status !== "queued") void r.start();
     for (const r of this.runs.values()) if (r.summary.status === "queued") this.startQueued(r);
   }
 

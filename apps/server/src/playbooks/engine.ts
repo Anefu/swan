@@ -218,7 +218,7 @@ export interface EngineResult {
   ok: boolean;
   value?: unknown; // what the body returned
   ended?: { reason: string }; // end() was called
-  error?: { name: string; message: string; line?: number };
+  error?: { name: string; message: string; line?: number; out?: string }; // out: hash of the output an OutputError is about
 }
 
 /**
@@ -346,7 +346,7 @@ export class Engine {
     const wrapped = `(async () => { try { const __v = await (async () => {\n${body}\n})(); return { ok: true, value: __v === undefined ? null : JSON.parse(JSON.stringify(__v)) }; } catch (e) {
   if (e instanceof __EndSignal) return { ok: true, ended: { reason: e.reason === undefined ? "" : String(e.reason) } };
   const m = /:(\\d+)(?::\\d+)?\\)?\\s*$/m.exec(String(e && e.stack || "").split("\\n").find((l) => l.includes("playbook.js")) || "");
-  return { ok: false, error: { name: String(e && e.name || "Error"), message: String(e && e.message !== undefined ? e.message : e), line: m ? Number(m[1]) - 1 : undefined } };
+  return { ok: false, error: { name: String(e && e.name || "Error"), message: String(e && e.message !== undefined ? e.message : e), line: m ? Number(m[1]) - 1 : undefined, out: e && typeof e.stdout === "string" && e.name === "OutputError" ? hash(e.stdout) : undefined } };
 } })()`;
     let h: QuickJSHandle;
     try {

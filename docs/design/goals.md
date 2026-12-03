@@ -203,10 +203,12 @@ From the review in review-2026-12.md, batch 1.
 1. **Approvals wait**, the agent's too, not only the playbook's. An agent that works around a refusal may do the job
    badly; one that waits loses a night at most. `unattended.allow` still lets calls through, deny rules hold, and new
    websites and credentials that ask are refused while nobody is there, because they hold a request open.
-2. **An uncaught error pauses.** Trying again opens the call it came from in the record and replays the rest. Calls that
-   followed from the failure are dropped; calls in other branches that were still open are made again. After a
-   `checkpoint()` the body starts from the top with its state, as after a restart.
-3. **A corrected playbook** is tried at Try again: if it makes the same calls up to there, the goal goes on with it;
+2. **An uncaught error pauses.** Trying again opens the call it came from in the record and replays the rest, its answers in
+   the order they first came, so parallel branches take the same path. Calls that followed from the failure are dropped;
+   calls in other branches that were still open are made again. A command that finished after the failure isn't run a second
+   time unasked: its result can be used. After a `checkpoint()` the body starts from the top with its state, as after a
+   restart, and says so. A restart never goes on by itself with a goal that was waiting or paused.
+3. **A corrected playbook** is tried at Try again: if it makes the same calls up to the one that failed, which may differ, the goal goes on with it;
    otherwise with its own version. Its limits count when they are higher.
 4. **At a limit** the goal waits too; Go on gives what the playbook gives from the start. `LimitError` is for other runs.
    An agent step in a goal has 200 turns by default (60 elsewhere).

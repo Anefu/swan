@@ -3,7 +3,7 @@ import { planVisible, type PlaybookSummary } from "@ph/shared";
 import { api } from "../api";
 import { remember, searchPalette, type PaletteItem } from "../palette";
 import { isWorking } from "../status";
-import { conversationSession, shownSessionId, useStore, type DockMode } from "../store";
+import { conversationSession, hasGoals, shownSessionId, useStore, type DockMode } from "../store";
 import { cls, loadPref, savePref } from "../util";
 import { IconDiff, IconMessage, IconPlay, IconPlus, IconRewind, IconSearch, IconSettings, IconUser } from "./icons";
 import { MOD } from "./ui";
@@ -111,6 +111,7 @@ export function Palette() {
   // On the goals or a run, the conversation behind them isn't what its actions should be about.
   const sid = pid && !state.goalsOpen && !state.runPage ? state.conversations[pid] : undefined;
   const changes = shownSessionId(state);
+  const goals = hasGoals(state);
   const items = sid ? state.transcripts[sid]?.items : undefined;
   const lastMessage = useMemo(() => [...(items ?? [])].reverse().find((it) => it.kind === "user" && !it.trigger), [items]);
   const names = useMemo(() => new Map(state.personas.map((p) => [p.id, p.name])), [state.personas]);
@@ -125,7 +126,7 @@ export function Palette() {
       if (personaId !== actions.getState().selectedPersonaId) actions.selectPersona(personaId);
       void actions.openConversation(personaId, sessionId);
     };
-    if (state.goalPlaybooks?.length) out.push({ id: "a:goals", group: "Actions", label: "Goals", keywords: "home tickets start goal", icon: "action", run: () => actions.openGoals(true) });
+    if (goals) out.push({ id: "a:goals", group: "Actions", label: "Goals", keywords: "home tickets start goal", icon: "action", run: () => actions.openGoals(true) });
     if (pid) out.push({ id: "a:new", group: "Actions", label: "New conversation", hint: `${MOD} N`, icon: "plus", run: () => void actions.newConversation(pid) });
     if (changes) out.push({ id: "a:changes", group: "Actions", label: "Show changes", keywords: "diff keep undo review", icon: "diff", run: () => actions.openDock("changes") });
     if (sid && lastMessage) out.push({ id: "a:rewind", group: "Actions", label: "Rewind…", hint: "Esc Esc", keywords: "undo restore checkpoint", icon: "rewind", run: () => actions.askRewind(sid, lastMessage.id) });
@@ -179,7 +180,7 @@ export function Palette() {
         },
       });
     return out;
-  }, [state.sessions, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, changes, persona, session, lastMessage, names, actions, playbooks]);
+  }, [state.sessions, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, changes, goals, persona, session, lastMessage, names, actions, playbooks]);
 
   const sections = useMemo(() => searchPalette(query, all, recent), [query, all, recent]);
   const flat = sections.flatMap((s) => s.items);

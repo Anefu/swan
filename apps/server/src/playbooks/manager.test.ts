@@ -286,6 +286,15 @@ describe("durable runs", () => {
     expect(await lib.store.list().then((l) => l.some((x) => x.id === r.id))).toBe(false);
   });
 
+  it("aren't started a second time when they began before the others were loaded", async () => {
+    const { m, agents } = await setup();
+    const r = await m.startPrompt("p", "schedule late", "Post the standup", "schedule");
+    await m.load();
+    await ended(m, r.id);
+    await new Promise((res) => setTimeout(res, 30));
+    expect(agents).toHaveLength(1);
+  });
+
   it("take your edit of the state at once", async () => {
     const ran: string[] = [];
     const { lib, m } = await setup(async (r) => (ran.push(r.line), { code: 0, stdout: "", stderr: "" }));

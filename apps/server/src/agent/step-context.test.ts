@@ -139,6 +139,24 @@ describe("an agent step's context", () => {
     await t.done();
   });
 
+  it("doesn't count the time it waits for the user, and isn't lost to an error that only says it is the network", async () => {
+    const t = setup();
+    const inner = t.s as unknown as { approvals: Map<string, unknown>; unattendedSteps: number; liveTools: Map<string, ToolDef> };
+    let during = 0;
+    const slow = { ...inner.liveTools.get("look")!, name: "slow", run: async () => (during = inner.unattendedSteps, inner.approvals.set("x", {}), await new Promise((r) => setTimeout(r, 250)), inner.approvals.delete("x"), { text: "ok" }) };
+    inner.liveTools.set("slow", slow);
+    t.script((n) => (n === 1 ? { tool: "slow" } : answer));
+    expect((await t.step("x", { timeMs: 150, unattended: true })).out.ok).toBe(true);
+    expect([during, inner.unattendedSteps]).toEqual([1, 0]);
+    let kept: StepContext | null = null;
+    const u = setup();
+    u.script((n) => (n < 3 ? { tool: "look", text: `found ${n}` } : { error: new ProviderError("Copilot could not list models: fetch failed") }));
+    expect((await u.step("x", { keep: async (c) => void (kept = structuredClone(c)) })).out).toMatchObject({ ok: false, why: "temporary" });
+    expect(JSON.stringify(kept)).toContain("found 2");
+    await t.done();
+    await u.done();
+  });
+
   it("keeps the provider's session for another try, at most three, until the sandbox stops", async () => {
     const t = setup();
     t.script(() => answer);

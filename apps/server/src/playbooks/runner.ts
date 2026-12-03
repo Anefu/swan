@@ -210,6 +210,7 @@ function callKey(kind: string, args: unknown): string {
     const a = args as { strings: string[]; values: unknown[] };
     return stableHash({ kind, line: commandLine(a.strings, a.values) });
   }
+  if (kind === "suggest") return kind; // gone; a record from before 0.7.1 has its arguments in the key
   if (kind === "now" || kind === "decisions" || kind === "comments" || kind === "nextStage") return kind;
   if (kind === "sleep") {
     const a = args as { ms?: number; until?: string };
@@ -241,7 +242,12 @@ export class PlaybookRun {
   private abort = new AbortController();
   private pass = new AbortController(); // this pass of the body: aborted when it failed while calls were still open
   private open = new Set<Promise<unknown>>(); // calls not answered yet
-  private before: Playbook | null = null; // the version a goal goes back to when the new one takes another path
+  private before: { pb: Playbook; state: Record<string, unknown> } | null = null; // what a goal goes back to when the new version takes another path
+  private reopened: RecordEntry | null = null; // the call that failed, made once more in this pass
+  private redo = new Map<string, unknown>(); // commands that finished after the failure: their results, by key
+  private turns = new Map<RecordEntry, { mine: Promise<void>; next: () => void }>(); // when each replayed answer may be given
+  private order = 0;
+  private pausedWith: { what: string; detail?: string } | undefined; // what it was waiting with when Swan stopped
   private refused = false; // a test ended it at a pause
   private moreCalls = 0;
   private pausedSince: string | undefined; // it was waiting with an error when Swan stopped
@@ -277,7 +283,10 @@ export class PlaybookRun {
     private env: RunEnv,
     private hooks: RunHooks,
   ) {
-    if (summary.need?.kind === "paused") this.pausedSince = summary.need.since;
+    if (summary.need?.kind === "paused") {
+      this.pausedSince = summary.need.since;
+      this.pausedWith = summary.need;
+    } else if (summary.status === "paused") this.resumeGate = gate(); // paused by the user: it stays so
     this.summary = { ...summary, need: undefined }; // whatever it still waits for is asked again
     this.turnsUsed = summary.turnsUsed ?? 0;
   }
@@ -350,6 +359,8 @@ export class PlaybookRun {
 
   private async drive() {
     await this.load();
+    // From a checkpoint it would start its work again by itself: it was waiting for the user, and still is.
+    if (this.pausedWith && this.saved?.n) await this.waitAfterError(this.pausedWith.what, this.pausedWith.detail);
     for (;;) {
       if (this.stopping) return this.finish("stopped", "Stopped by you");
       if (this.pendingWake !== null) {
@@ -360,8 +371,9 @@ export class PlaybookRun {
         });
         if (this.stopping) return this.finish("stopped", "Stopped by you");
       }
-      this.set({ status: "running", statusDetail: undefined, wakeAt: undefined });
+      this.set({ status: this.resumeGate ? "paused" : "running", statusDetail: this.resumeGate ? "Paused by you" : undefined, wakeAt: undefined });
       this.seq = 0;
+      this.replayInOrder();
       this.accepted = false;
       this.claimed = false;
       this.pass = new AbortController();
@@ -378,15 +390,21 @@ export class PlaybookRun {
         r = await this.engine.run(this.pb.body, { inputs: this.summary.inputs, state: this.state, meta: this.pb.meta });
       } catch (e) {
         if (e instanceof Restart) {
-          this.pb = e.pb;
+          this.use(e.pb);
           this.set({ hash: e.pb.hash });
           continue;
         }
         if (this.stopping) return this.finish("stopped", "Stopped by you");
         if (e instanceof ReplayError && this.before) {
-          this.pb = this.before;
-          this.before = null;
+          await this.endPass();
+          this.goBack();
           this.addStep("log", "The new version takes another path before this point, so the goal goes on with the one it started with. Start the goal again to use the new one.", undefined, "done");
+          continue;
+        }
+        if (e instanceof ReplayError && this.summary.goal) {
+          await this.retryFrom({ name: "ReplayError", message: e.message }, e.message);
+          if (this.refused) return this.finish("failed", e.message);
+          if (this.stopping) return this.finish("stopped", "Stopped by you");
           continue;
         }
         if (e instanceof FatalError) return this.finish("failed", e.message);
@@ -416,8 +434,45 @@ export class PlaybookRun {
    * Try again replays what is done and makes the call that failed once more, with the playbook's newest
    * version if that takes the same path.
    */
-  private async retryFrom(error: { name: string; message: string }, text: string) {
-    // Calls still open in other branches end with this pass; the next one makes them again.
+  private async retryFrom(error: NonNullable<EngineResult["error"]>, text: string) {
+    await this.endPass();
+    const at = this.failedCall(error);
+    if (this.before) {
+      if (this.seq >= this.record.length) this.takeVersion();
+      else this.goBack();
+    }
+    const hint = this.saved?.n ? "Trying again goes on from its last checkpoint, so what it did since then runs again." : at >= 0 ? undefined : "The playbook itself failed: save a corrected version, then try again.";
+    await this.waitAfterError(text, hint);
+    if (this.stopping || this.refused) return;
+    this.limitHit = null;
+    this.callsAfterLimit = 0;
+    if (this.saved?.n) await this.fromTop();
+    else {
+      const e = this.record[at];
+      if (e) {
+        if (e.kind === "agent") e.again = error.message;
+        if (e.kind === "playbook") delete e.ref; // that run is over: a new one
+        Object.assign(e, { done: false, phase: undefined, at: nowIso() });
+        delete e.result;
+        delete e.error;
+        delete e.order;
+        const keep = Math.max(at + 1, Math.min(e.next ?? at + 1, this.record.length));
+        // Commands that finished after the failure, perhaps in another branch: asked about before they run again.
+        if (!["TimeoutError", "CheckError"].includes(error.name)) for (const x of this.record.slice(keep)) if (x.kind === "run" && x.done && !x.error && !x.check) this.redo.set(x.key, x.result);
+        this.record.length = keep;
+        this.reopened = e;
+      }
+      await this.files.rewriteRecord(this.record);
+    }
+    const latest = await this.hooks.latest().catch(() => null);
+    if (latest && latest.hash !== this.pb.hash) {
+      this.before = { pb: this.pb, state: structuredClone(this.state) };
+      this.use(latest);
+    }
+  }
+
+  /** The body is over while calls in other branches are open: they end, and the next pass makes them again. */
+  private async endPass() {
     const open = this.record.filter((e) => !e.done).map((e) => [e, e.phase] as const);
     this.pass.abort();
     await Promise.allSettled([...this.open]);
@@ -426,50 +481,61 @@ export class PlaybookRun {
       Object.assign(e, { done: false, phase });
       delete e.result;
       delete e.error;
+      delete e.order;
     }
-    if (this.before) {
-      if (this.seq >= this.record.length) this.takeVersion();
-      else {
-        this.pb = this.before;
-        this.before = null;
-      }
-    }
-    await this.waitAfterError(text, this.failedCall(error) >= 0 || !!this.saved?.n ? undefined : "The playbook itself failed: save a corrected version, then try again.");
-    if (this.stopping || this.refused) return;
-    this.limitHit = null;
-    this.callsAfterLimit = 0;
-    if (this.saved?.n) await this.fromTop();
-    else {
-      const at = this.failedCall(error);
-      const e = this.record[at];
-      if (e) {
-        if (e.kind === "agent") e.again = error.message;
-        Object.assign(e, { done: false, phase: undefined, at: nowIso() });
-        delete e.result;
-        delete e.error;
-        this.record.length = Math.max(at + 1, Math.min(e.next ?? at + 1, this.record.length));
-      }
-      await this.files.rewriteRecord(this.record);
-    }
-    const latest = await this.hooks.latest().catch(() => null);
-    if (latest && latest.hash !== this.pb.hash) {
-      this.before = this.pb;
-      this.pb = latest;
+    // On disk too, before it waits for the user: their ends aren't failures of their own.
+    if (open.length) await this.files.rewriteRecord(this.record);
+  }
+
+  /** Run this version from now on, its state completed with fields it adds. */
+  private use(pb: Playbook) {
+    this.pb = pb;
+    this.stateFields = pb.state;
+    try {
+      const next = withDefaults(pb.state, Object.fromEntries(Object.entries(this.state).filter(([k]) => k in pb.state)), "state");
+      this.state = next;
+    } catch {
+      // It no longer fits: checkpoint() says how.
     }
   }
 
-  /** The call an uncaught error came from: the last one that failed with it, or whose answer was no good. */
-  private failedCall(error: { name: string; message: string }): number {
+  private goBack() {
+    const b = this.before!;
+    this.before = null;
+    this.pb = b.pb;
+    this.stateFields = b.pb.state;
+    this.state = b.state;
+  }
+
+  /** The call an uncaught error came from: the last one that failed with it, or whose answer was no good. Never a guess. */
+  private failedCall(error: NonNullable<EngineResult["error"]>): number {
     const at = this.record.findLastIndex((e) => e.error?.name === error.name && e.error.message === error.message);
     if (at >= 0) return at;
     if (error.name === "TimeoutError") return this.record.findLastIndex((e) => (e.input as { poll?: boolean } | undefined)?.poll === true);
-    return ["OutputError", "CheckError"].includes(error.name) ? this.record.findLastIndex((e) => e.kind === "run" && e.done) : -1;
+    if (error.name === "CheckError") return this.record.findLastIndex((e) => e.kind === "checks" && (e.input as ChecksArgs | undefined)?.status === "running");
+    if (error.name === "OutputError" && error.out) return this.record.findLastIndex((e) => e.kind === "run" && e.done && stableHash((e.result as { stdout?: string } | undefined)?.stdout ?? null) === error.out);
+    return -1;
+  }
+
+  /** Answers from the record are given in the order they first came, so parallel branches make their next calls in it too. */
+  private replayInOrder() {
+    this.turns.clear();
+    const done = this.record.filter((e) => e.done && e.order !== undefined).sort((a, b) => a.order! - b.order!);
+    this.order = done.at(-1)?.order ?? 0;
+    let mine = Promise.resolve();
+    for (const e of done) {
+      let next!: () => void;
+      const after = new Promise<void>((res) => (next = res));
+      this.turns.set(e, { mine, next });
+      mine = after;
+    }
   }
 
   /** The goal goes on with the version just tried: what came before it is the same in both. */
   private takeVersion() {
     if (!this.before) return;
     this.before = null;
+    this.reopened = null;
     const l = this.summary.limits;
     const n = limitsOf(this.pb);
     const limits = Object.fromEntries(Object.entries(n).map(([k, v]) => [k, Math.max(v as number, l[k as keyof typeof l] ?? 0)])) as unknown as RunSummary["limits"];
@@ -593,8 +659,9 @@ export class PlaybookRun {
    * never calls that.
    */
   async comment(text: string): Promise<void> {
-    const said = text.trim().slice(0, MAX_COMMENT);
+    const said = text.trim();
     if (!said) throw new Error("Write a comment first.");
+    if (said.length > MAX_COMMENT) throw new Error(`That is ${said.length} characters: a comment has at most ${MAX_COMMENT}.`);
     const stuck = this.needs.find((n) => n.kind === "stuck");
     if (stuck) return this.reply(stuck.id, { comment: said });
     this.addStep("comment", `You: ${oneLine(said, 280)}`, said.length > 280 ? said : undefined, "done");
@@ -775,9 +842,22 @@ export class PlaybookRun {
     const seq = this.seq++;
     const key = callKey(kind, args);
     const rec = this.record[seq];
+    if (rec && rec === this.reopened && this.before && (rec.kind !== kind || rec.key !== key)) {
+      // The corrected version makes another call where the old one failed.
+      Object.assign(rec, { kind, key, input: this.inputOf(kind, args) });
+      delete rec.ref;
+      delete rec.again;
+      await this.files.appendRecord(rec);
+    }
     if (rec) {
+      if (kind === "suggest" && rec.kind === kind) rec.key = key;
       if (rec.kind !== kind || rec.key !== key) throw new ReplayError(`On resume the playbook made a different call at step ${seq + 1} (recorded ${rec.kind}, now ${kind}); it can't continue from its record.`);
       if (rec.done) {
+        const turn = this.turns.get(rec);
+        if (turn) {
+          await turn.mine;
+          setImmediate(turn.next); // once the body has gone on with this answer
+        }
         if (seq === this.record.length - 1) this.replaying = false;
         if (kind === "ask") this.accepted = !!rec.result;
         if (kind === "nextStage") this.claimed = true;
@@ -785,7 +865,8 @@ export class PlaybookRun {
         return rec.result;
       }
       this.replaying = false;
-      this.takeVersion();
+      // Only past the call that failed is it sure that the new version takes the same path.
+      if (!this.reopened || seq >= this.record.indexOf(this.reopened)) this.takeVersion();
       return this.resumeEntry(rec, args);
     }
     this.replaying = false;
@@ -794,10 +875,16 @@ export class PlaybookRun {
     if (seq >= calls && (await this.hitLimit(`${calls} calls without a checkpoint(): a long-running loop needs checkpoint() in each iteration.`))) this.moreCalls += GOAL_CALLS;
     for (let over = this.overLimit(); over; over = this.overLimit()) if (await this.hitLimit(over)) this.moreLimits();
     const entry: RecordEntry = { seq, kind, key, at: nowIso(), done: false };
-    if (kind !== "now" || args) entry.input = kind === "run" ? { line: commandLine((args as { strings: string[] }).strings, (args as { values: unknown[] }).values) } : args;
+    const input = this.inputOf(kind, args);
+    if (input !== undefined) entry.input = input;
     this.record.push(entry);
     await this.files.appendRecord(entry);
     return this.execute(entry, args);
+  }
+
+  private inputOf(kind: string, args: unknown): unknown {
+    if (kind === "now" && !args) return undefined;
+    return kind === "run" ? { line: commandLine((args as RunArgs).strings, (args as RunArgs).values) } : args;
   }
 
   /**
@@ -894,6 +981,7 @@ export class PlaybookRun {
   private async settle(entry: RecordEntry, result: unknown) {
     entry.done = true;
     entry.result = result;
+    entry.order = ++this.order;
     entry.next = this.record.length;
     await this.files.appendRecord(entry);
     return result;
@@ -902,6 +990,7 @@ export class PlaybookRun {
   private async settleError(entry: RecordEntry, e: HostError): Promise<never> {
     entry.done = true;
     entry.error = { name: e.kind, message: e.message, ...(e.extra ? { extra: e.extra } : {}) };
+    entry.order = ++this.order;
     entry.next = this.record.length;
     await this.files.appendRecord(entry);
     throw e;
@@ -913,7 +1002,7 @@ export class PlaybookRun {
     while (this.resumeGate && !this.stopping && !pass.aborted) {
       await Promise.race([this.resumeGate.promise, new Promise<void>((res) => pass.addEventListener("abort", () => res(), { once: true }))]);
     }
-    if (this.stopping || pass.aborted) throw new HostError("StopError", "The run was stopped.");
+    if (this.stopping || pass.aborted || this.abort.signal.aborted) throw new HostError("StopError", "The run was stopped.");
   }
 
   /** Run `fn`; after a temporary error it is tried again, by itself where that is safe, then when the user resumes. */
@@ -1126,6 +1215,14 @@ export class PlaybookRun {
   private async doRun(entry: RecordEntry, a: RunArgs) {
     const line = commandLine(a.strings, a.values);
     if (!line) throw new HostError("PlaybookError", "run`` with an empty command");
+    const check = !!this.summary.checks?.list.some((c) => c.status === "running");
+    if (check) entry.check = true;
+    if (this.redo.has(entry.key)) {
+      const before = this.redo.get(entry.key);
+      this.redo.delete(entry.key);
+      const said = await this.waitReply({ kind: "ask", what: `It already ran: ${oneLine(line, 120)}`, detail: "It finished after the call that failed, before you tried again.", options: ["Use its result", "Run it again"], since: nowIso() });
+      if (said?.option !== "Run it again") return this.settle(entry, before);
+    }
     const step = this.addStep("run", line);
     const started = Date.now();
     const dl = this.deadline();
@@ -1144,8 +1241,15 @@ export class PlaybookRun {
           whenAway: this.pb.meta.whenAway,
           unattended: this.unattended(),
           goal: !!this.summary.goal,
-          check: !!this.summary.checks?.list.some((c) => c.status === "running"),
+          check,
           signal: dl.signal,
+        }).catch(async (e: unknown) => {
+          // It never got through, so a restart needn't ask whether it did.
+          if (e instanceof TemporaryError && e.auto) {
+            entry.phase = undefined;
+            await this.files.appendRecord(entry);
+          }
+          throw e;
         }),
       );
       const why = dl.why();
@@ -1177,6 +1281,7 @@ export class PlaybookRun {
     const prompt = String(a.prompt);
     // Why it goes on in a context it already has, besides a failed check.
     let again = entry.again !== undefined ? `Your last try ended with an error: ${entry.again}. The user asks you to try again.` : entry.ref ? RESTARTED : "";
+    let goOn = false; // a limit was reached in this step, and the user said go on
     let inContext = false; // its context has this step's task already
     const named = typeof a.as === "string" ? a.as : undefined;
     if (named && this.busyAgents.has(named)) throw new HostError("PlaybookError", `agent() as: "${named}" is already working. Give agents that work at the same time different names.`);
@@ -1215,6 +1320,8 @@ export class PlaybookRun {
       }
       const r = await this.retrying(step, async () => {
         this.set({ statusDetail: oneLine(step.label, 120) });
+        if (goOn && this.overLimit()) this.moreLimits();
+        goOn = false;
         const followUp = [a.failed && !inContext ? followUpText(a.failed, a.said) : "", again].filter(Boolean).join("\n\n") || undefined;
         const notes = takeNotes();
         return this.env.agent({
@@ -1247,7 +1354,11 @@ export class PlaybookRun {
               }
             : {}),
         }).catch(async (e: unknown) => {
-          if (!(e instanceof StepError)) throw e;
+          if (!(e instanceof StepError)) {
+            // It never began: what it was to hear waits for the next try.
+            for (const c of this.comments) if (notes.includes(c.text)) c.steered = undefined;
+            throw e;
+          }
           this.steer = null;
           // Without a kept context, the next try hasn't heard any of it.
           await ended(e.turns, ref ? e.unread : this.comments.filter((c) => c.steered).map((c) => c.text));
@@ -1257,6 +1368,7 @@ export class PlaybookRun {
             throw new TemporaryError(e.message, true);
           }
           if (e.why === "limit" && this.summary.goal) {
+            goOn = true;
             again = "You had used up what this step may use, and the user lets you go on. Finish the work you were on.";
             throw new TemporaryError(e.message, false, "Go on");
           }
@@ -1387,14 +1499,20 @@ export class PlaybookRun {
     const dl = this.deadline();
     entry.ref ??= this.children.get(entry.key);
     this.children.delete(entry.key);
+    // Another branch failing doesn't stop the run it started: the next pass waits for it again.
+    const pass = this.pass.signal;
+    const stop = new AbortController();
+    dl.signal.addEventListener("abort", () => !pass.aborted && stop.abort(), { once: true });
+    const left = new Promise<never>((_res, rej) => pass.addEventListener("abort", () => rej(new HostError("StopError", "The run was stopped.")), { once: true }));
+    left.catch(() => {});
     try {
-      const r = await this.env.playbook(a.name, a.inputs ?? {}, dl.signal, {
+      const r = await Promise.race([left, this.env.playbook(a.name, a.inputs ?? {}, stop.signal, {
         ...(entry.ref ? { id: entry.ref } : {}),
         started: async (id) => {
           entry.ref = id;
           await this.files.appendRecord(entry);
         },
-      });
+      })]);
       if (r.status !== "done") {
         this.endStep(step, "error", r.reason);
         throw new HostError("PlaybookError", `playbook ${a.name} ${r.status}${r.reason ? `: ${r.reason}` : ""}`);
@@ -1444,7 +1562,7 @@ interface AskArgs {
   timeout?: number;
 }
 
-const MAX_COMMENT = 4000;
+const MAX_COMMENT = 10_000; // with the lines it is about
 const INTERRUPTED = "The model provider failed while you were working on this, and works again. A command that was running may or may not have finished: check what is there, then go on.";
 const RESTARTED = "Swan stopped while you were working on this, and has started again. A command that was running may or may not have finished: check what is there, then go on.";
 

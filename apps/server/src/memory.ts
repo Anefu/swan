@@ -133,6 +133,7 @@ export class MemoryStore extends TypedEmitter<{ changed: [string] }> {
     r.version += 1;
     r.updatedAt = nowIso();
     if (by === "user" && r.status === "tentative") r.status = "active"; // a person's edit confirms it
+    if (by === "user" && r.content !== before) r.origin = "user"; // their words now: an agent asks before changing them
     this.log(m, { recordId: id, action: "edited", summary: r.content.slice(0, 120), by, before, after: r.content });
     await this.save(personaId);
     return r;

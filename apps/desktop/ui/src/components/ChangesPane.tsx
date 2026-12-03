@@ -479,11 +479,20 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
   // Comments wait in the draft with quotes from the conversation, and go with the next message; a run's are sent from here.
   const draft = run ? `run:${run.id}` : persona?.id;
   const quotes = state.quotes[draft ?? ""] ?? [];
-  const setQuotes = (q: DraftQuote[]) => draft && actions.setQuotes(draft, q);
+  const quotesRef = useRef(quotes);
+  quotesRef.current = quotes;
+  const setQuotes = (q: DraftQuote[]) => {
+    quotesRef.current = q;
+    if (draft) actions.setQuotes(draft, q);
+  };
   const [sending, setSending] = useState(false);
   const send = async () => {
     setSending(true);
-    if (await actions.commentOnRun(run!.id, composeMessage(quotes, ""))) setQuotes([]);
+    // One by one: each fits, and one that can't be sent stays.
+    for (const q of quotes) {
+      if (!(await actions.commentOnRun(run!.id, composeMessage([q], "")))) break;
+      setQuotes(quotesRef.current.filter((x) => x.id !== q.id));
+    }
     setSending(false);
   };
   const diffKey = TRACKED(choice) ? `tracked:${choice}` : (view?.id ?? "");
@@ -493,8 +502,6 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
   const trackedRef = useRef<TrackedChanges | null>(null);
   const linesRef = useRef<(p: Pick) => ChangeLine[] | undefined>(() => undefined);
   linesRef.current = (p) => (TRACKED(choice) ? trackedRef.current : view)?.files.find((f) => f.path === p.path)?.hunks[p.hunk]?.lines;
-  const quotesRef = useRef(quotes);
-  quotesRef.current = quotes;
   // Releasing the mouse anywhere ends the pick and opens a comment on those lines; Enter on a line's button does it at once.
   const finish = (p: Pick) => {
     setPick(null);
@@ -566,12 +573,29 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
           </>
         )}
       </div>
-      {run && quotes.length > 0 && RUN_LIVE.includes(run.status) && (
-        <div className="row gap end changes-send">
-          <span className="grow small muted">The agent reads them before its next step.</span>
-          <button type="button" className="btn sm primary" disabled={sending} onClick={() => void send()}>
-            Send {quotes.length} {quotes.length === 1 ? "comment" : "comments"}
-          </button>
+      {run && quotes.length > 0 && (
+        <div className="changes-send">
+          {/* On a diff that has been read anew since, or of a goal that is over. */}
+          {quotes
+            .filter((q) => !commenting.comments.includes(q))
+            .map((q) => (
+              <div key={q.id} className="row gap">
+                <span className="grow small muted">
+                  {q.on?.label ?? "Earlier changes"}: {q.reply.trim() || "(empty)"}
+                </span>
+                <button type="button" className="icon-btn sm" aria-label={`Remove the comment on ${q.on?.label ?? "earlier changes"}`} onClick={() => commenting.onRemove(q.id)}>
+                  <IconX size={14} />
+                </button>
+              </div>
+            ))}
+          <div className="row gap end">
+            <span className="grow small muted">{RUN_LIVE.includes(run.status) ? "The agent reads them before its next step." : "Not sent: it is over."}</span>
+            {RUN_LIVE.includes(run.status) && (
+              <button type="button" className="btn sm primary" disabled={sending} onClick={() => void send()}>
+                Send {quotes.length} {quotes.length === 1 ? "comment" : "comments"}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

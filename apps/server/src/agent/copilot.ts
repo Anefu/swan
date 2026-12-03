@@ -347,7 +347,7 @@ export class CopilotProvider {
     try {
       return await entry.models!.p;
     } catch (e) {
-      throw new ProviderError(`Copilot could not list models: ${errMsg(e)}`);
+      throw new ProviderError(`Copilot could not list models: ${errMsg(e)}`, "temporary");
     }
   }
 
@@ -362,7 +362,7 @@ export class CopilotProvider {
   /** Abort in-flight work and delete the runtime session (its transcript on disk included). */
   private async dispose(st: SdkSessionState) {
     st.dirty = true;
-    st.fail?.(new ProviderError("Copilot session was released"));
+    st.fail?.(new ProviderError("Copilot session was released", "temporary"));
     st.offAbort?.();
     st.offAbort = undefined;
     st.offEvents();

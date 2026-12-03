@@ -91,13 +91,13 @@ export function troubleOfStatus(status: number | undefined): ProviderTrouble | u
   return status >= 400 ? "rejected" : undefined;
 }
 
-/** The trouble behind any error of a model request; undefined when it isn't known. */
+/** The trouble behind any error of a model request: its type or status, else what it says; undefined when that tells nothing. */
 export function troubleOf(e: unknown): ProviderTrouble | undefined {
-  if (e instanceof ProviderError) return e.trouble;
+  if (e instanceof ProviderError && e.trouble) return e.trouble;
   const status = (e as { status?: unknown } | undefined)?.status;
   if (typeof status === "number") return troubleOfStatus(status);
   const cause = (e as { cause?: unknown } | undefined)?.cause;
-  return /ECONN(RESET|REFUSED|ABORTED)|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|^terminated$|connection error|timed out/i.test(`${errMsg(e)} ${cause ? errMsg(cause) : ""}`) ? "temporary" : undefined;
+  return /ECONN(RESET|REFUSED|ABORTED)|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|^terminated$|connection error|\bnetwork\b|timed? ?out|overloaded|rate.?limit|too many requests|\b(429|50[0234]|529)\b/i.test(`${errMsg(e)} ${cause ? errMsg(cause) : ""}`) ? "temporary" : undefined;
 }
 
 export interface Provider {

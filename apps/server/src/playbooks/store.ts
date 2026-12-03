@@ -20,6 +20,8 @@ export interface RecordEntry {
   error?: { name: string; message: string; extra?: Record<string, unknown> };
   ref?: string; // agent: the name its context is kept under; playbook: the run it started
   next?: number; // calls made when it ended: those after it may have followed from its answer
+  order?: number; // its answer was the nth: a replay gives them in this order, so parallel branches make the same calls again
+  check?: boolean; // a command of one of an agent step's checks
   again?: string; // agent: why its last try failed, and the user said to try again
   wakeAt?: string; // sleep: when it ends, fixed when it starts
 }

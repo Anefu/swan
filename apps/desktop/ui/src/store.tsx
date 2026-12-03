@@ -26,6 +26,7 @@ import type {
   ServerEvent,
   SessionSummary,
   SkillSummary, PlaybookSummary, RunSummary } from "@ph/shared";
+import { RUN_LIVE } from "@ph/shared";
 import { api, ApiError, configureApi, probeToken, readToken, uploadAttachment, type ApiHealth, type ConnectionAction } from "./api";
 import { errorMessage, isMissingEndpoint, loadPref, newerRun, savePref } from "./util";
 import { isEmptyConversation } from "./conversations";
@@ -242,7 +243,8 @@ function loadUi(): UiPrefs {
   const ui = loadPref(PREFS_KEY, DEFAULT_UI);
   const widths = { ...DEFAULT_UI.widths, ...ui.widths };
   for (const k of Object.keys(widths) as DockMode[]) if (widths[k] === 400 || widths[k] === 440) widths[k] = DOCK_DEFAULT;
-  return { ...DEFAULT_UI, ...ui, widths };
+  // A pane an earlier version had (the tracker) is closed.
+  return { ...DEFAULT_UI, ...ui, widths, dock: ui.dock && ui.dock in DEFAULT_UI.widths ? ui.dock : null };
 }
 
 function initState(): State {
@@ -1645,6 +1647,9 @@ export function useSelectedPersona(): PersonaSummary | null {
   const { state } = useStore();
   return state.personas.find((p) => p.id === state.selectedPersonaId) ?? null;
 }
+
+/** Whether the Goals screen has something to offer: a goal playbook, a goal at work, or any run that waits for the user. */
+export const hasGoals = (s: State) => !!s.goalPlaybooks?.length || Object.values(s.runs).some((r) => RUN_LIVE.includes(r.status) && (r.goal || (r.need && r.kind === "playbook")));
 
 /** The run on screen, if any: what the header and shortcuts are about then. */
 export const shownRun = (state: State): RunSummary | null => (state.runPage ? (state.runs[state.runPage] ?? null) : null);

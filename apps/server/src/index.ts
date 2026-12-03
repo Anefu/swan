@@ -195,17 +195,19 @@ async function main() {
   log.info("main", `harness home: ${paths.home}`);
   void tellLauncher({ type: "ready", url: `http://127.0.0.1:${port}/`, port, proxyPort: settings.proxyPort, home: paths.home, version: VERSION });
 
-  // Runs resume once the sandbox runtime is up (an overdue one wakes once).
+  // Runs resume once the sandbox runtime is up (an overdue one wakes once); only then does anything new start by itself.
   void runtime
     .init()
     .then(() => runtime.removeOrphans())
     .catch((e) => log.warn("main", `sandbox runtime: ${errMsg(e)}`))
-    .finally(() => runs.load().catch((e) => log.error("playbooks", `could not resume runs: ${errMsg(e)}`)));
-  triggers.start();
+    .finally(() => runs.load().catch((e) => log.error("playbooks", `could not resume runs: ${errMsg(e)}`)))
+    .finally(() => triggers.start());
   void dropOldFiles(paths.audit, AUDIT_DAYS).catch((e) => log.warn("main", `could not tidy ${paths.audit}: ${errMsg(e)}`));
 
   let stopping = false;
-  const shutdown = async () => {
+  const shutdown = async (signal?: string) => {
+    // A second Ctrl-C means now. A second TERM doesn't: a machine going down sends one to everybody, and so does swan-server.
+    if (stopping && signal === "SIGTERM") return;
     if (stopping) process.exit(1);
     stopping = true;
     log.info("main", "shutting down: stopping session containers");
@@ -214,10 +216,10 @@ async function main() {
     await providers.shutdown().catch(() => {});
     process.exit(0);
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", (s) => void shutdown(s));
+  process.on("SIGTERM", (s) => void shutdown(s));
   // The launcher went away (quit or crashed): do not outlive it.
-  process.on("disconnect", shutdown);
+  process.on("disconnect", () => void shutdown("SIGTERM"));
 }
 
 // `swan playbook test …` runs a playbook against fakes instead of starting the server.
