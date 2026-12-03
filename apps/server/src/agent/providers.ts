@@ -71,7 +71,34 @@ export interface TurnResult {
   contextLost?: string;
 }
 
-export class ProviderError extends Error {}
+/** What kind of trouble it is: temporary (try again later), the sign-in, a used-up quota, or the request itself. */
+export type ProviderTrouble = "temporary" | "auth" | "quota" | "rejected";
+
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly trouble?: ProviderTrouble,
+  ) {
+    super(message);
+  }
+}
+
+export function troubleOfStatus(status: number | undefined): ProviderTrouble | undefined {
+  if (status === undefined) return undefined;
+  if (status === 408 || status === 409 || status === 429 || status >= 500) return "temporary";
+  if (status === 401 || status === 403) return "auth";
+  if (status === 402) return "quota";
+  return status >= 400 ? "rejected" : undefined;
+}
+
+/** The trouble behind any error of a model request; undefined when it isn't known. */
+export function troubleOf(e: unknown): ProviderTrouble | undefined {
+  if (e instanceof ProviderError) return e.trouble;
+  const status = (e as { status?: unknown } | undefined)?.status;
+  if (typeof status === "number") return troubleOfStatus(status);
+  const cause = (e as { cause?: unknown } | undefined)?.cause;
+  return /ECONN(RESET|REFUSED|ABORTED)|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|^terminated$|connection error|timed out/i.test(`${errMsg(e)} ${cause ? errMsg(cause) : ""}`) ? "temporary" : undefined;
+}
 
 export interface Provider {
   runTurn(req: TurnRequest, cb: TurnCallbacks): Promise<TurnResult>;
@@ -96,7 +123,7 @@ class AnthropicProvider implements Provider {
     try {
       client = new Anthropic({ apiKey: this.apiKey(), baseURL: this.cfg.baseURL, maxRetries: 3 });
     } catch (e) {
-      throw new ProviderError(`No Anthropic credentials: add ${this.cfg.apiKeySecret ?? "ANTHROPIC_API_KEY"} to secrets.yaml (read live, no restart needed). ${errMsg(e)}`);
+      throw new ProviderError(`No Anthropic credentials: add ${this.cfg.apiKeySecret ?? "ANTHROPIC_API_KEY"} to secrets.yaml (read live, no restart needed). ${errMsg(e)}`, "auth");
     }
     const modern = MODERN.test(req.model);
     const officialApi = !this.cfg.baseURL;
@@ -166,13 +193,14 @@ class AnthropicProvider implements Provider {
         };
       } catch (e) {
         if (req.signal.aborted) throw e;
-        if (e instanceof Anthropic.AuthenticationError) throw new ProviderError(`Anthropic rejected the API key (${this.cfg.apiKeySecret}): ${e.message}`);
-        if (e instanceof Anthropic.PermissionDeniedError) throw new ProviderError(`Anthropic permission denied: ${e.message}`);
-        if (e instanceof Anthropic.RateLimitError) throw new ProviderError(`Rate limited after retries: ${e.message}`);
-        if (e instanceof Anthropic.BadRequestError) throw new ProviderError(`Anthropic rejected the request: ${e.message}`);
-        if (e instanceof Anthropic.APIError) throw new ProviderError(`Anthropic API error ${e.status ?? ""}: ${e.message}`);
+        if (e instanceof Anthropic.AuthenticationError) throw new ProviderError(`Anthropic rejected the API key (${this.cfg.apiKeySecret}): ${e.message}`, "auth");
+        if (e instanceof Anthropic.PermissionDeniedError) throw new ProviderError(`Anthropic permission denied: ${e.message}`, "auth");
+        if (e instanceof Anthropic.RateLimitError) throw new ProviderError(`Rate limited after retries: ${e.message}`, "temporary");
+        if (e instanceof Anthropic.BadRequestError) throw new ProviderError(`Anthropic rejected the request: ${e.message}`, "rejected");
+        if (e instanceof Anthropic.APIError) throw new ProviderError(`Anthropic API error ${e.status ?? ""}: ${e.message}`, e.status === undefined ? "temporary" : troubleOfStatus(e.status));
         // Anything else while consuming the stream is a tool input that could not be parsed
         // (eager input streaming). The turn was never appended, so re-issuing is safe.
+        if (attempt >= 2 && troubleOf(e) === "temporary") throw new ProviderError(`The connection to Anthropic broke off 3 times: ${errMsg(e)}`, "temporary");
         if (attempt >= 2) throw new ProviderError(`Model produced unparseable tool input 3 times: ${errMsg(e)}`);
       }
     }
@@ -238,8 +266,8 @@ class OpenAIProvider implements Provider {
       );
     } catch (e) {
       if (req.signal.aborted) throw e;
-      if (e instanceof OpenAI.APIError) throw new ProviderError(`${this.cfg.baseURL}: ${e.status ?? ""} ${e.message}`);
-      throw new ProviderError(`cannot reach ${this.cfg.baseURL}: ${errMsg(e)}`);
+      if (e instanceof OpenAI.APIError) throw new ProviderError(`${this.cfg.baseURL}: ${e.status ?? ""} ${e.message}`, e.status === undefined ? "temporary" : troubleOfStatus(e.status));
+      throw new ProviderError(`cannot reach ${this.cfg.baseURL}: ${errMsg(e)}`, "temporary");
     }
     let text = "";
     let thinkingOpen = false;

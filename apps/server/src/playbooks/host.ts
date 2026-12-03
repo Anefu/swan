@@ -10,16 +10,19 @@ import { errMsg, log } from "../util.js";
 import { HostError } from "./engine.js";
 import type { RunHosts } from "./manager.js";
 import { StageError } from "./goal.js";
-import { TemporaryError, type AgentRequest, type RunEnv } from "./runner.js";
+import { StepError, TemporaryError, type AgentRequest, type RunEnv } from "./runner.js";
 import { jsonSchemaFor } from "./spec.js";
 import type { SuggestionInbox } from "./suggestions.js";
 
-// A command's error that is probably temporary (the network, a gateway, an expired sign-in): the run
-// pauses and Resume retries, instead of failing a run that has been going for weeks.
-const TEMPORARY = /could not resolve host|temporary failure in name resolution|connection (refused|reset|timed out)|network is unreachable|\b50[234]\b.{0,20}(bad gateway|service unavailable|gateway time-?out)|\b(token|session|sign-?in) (has )?expired|X-Swan-Denied: .*expired/i;
+// A command's error that is probably temporary. Where the request never got through, the run tries again by
+// itself; after a gateway's error it may have, so the run pauses and Resume retries.
+const UNSENT = /could not resolve host|temporary failure in name resolution|no such host|connection refused|network is unreachable|no route to host|dial tcp\b.*(timeout|refused|unreachable)|tls handshake timeout|\b429\b.{0,20}too many requests/i;
+const UNSURE = /connection (reset|timed out)|i\/o timeout|\b50[234]\b.{0,20}(bad gateway|service unavailable|gateway time-?out)/i;
+const SIGN_IN = /\b(token|session|sign-?in) (is |has )?expired|X-Swan-Denied: .*expired/i;
 
-export function isTemporary(stderr: string) {
-  return TEMPORARY.test(stderr);
+/** "unsent": safe to try again at once; null: the command's own failure. */
+export function temporary(stderr: string): "unsent" | "unsure" | "sign-in" | null {
+  return SIGN_IN.test(stderr) ? "sign-in" : UNSURE.test(stderr) ? "unsure" : UNSENT.test(stderr) ? "unsent" : null;
 }
 
 const MAX_WAIT = 2 ** 31 - 1;
@@ -150,7 +153,7 @@ export class SessionRunHosts implements RunHosts {
       try {
         await session().stepReady();
       } catch (e) {
-        throw new TemporaryError(`the sandbox couldn't start: ${errMsg(e)}`);
+        throw new TemporaryError(`The sandbox couldn't start: ${errMsg(e)}`, true);
       }
     };
     return {
@@ -158,7 +161,9 @@ export class SessionRunHosts implements RunHosts {
         await ready();
         const res = await session().stepCommand(r);
         if ("denied" in res) throw new HostError("ApprovalError", res.denied, { itemId: res.itemId });
-        if (res.code !== 0 && isTemporary(res.stderr)) throw new TemporaryError(res.stderr.trim().split("\n").at(-1)!.slice(0, 200));
+        const t = res.code === 0 ? null : temporary(res.stderr);
+        // A check that can't connect may be showing what is wrong with the work: that is for its agent.
+        if (t && (!r.check || t === "sign-in")) throw new TemporaryError(res.stderr.trim().split("\n").at(-1)!.slice(0, 200), t === "unsent");
         return res;
       },
       agent: async (r) => {
@@ -210,9 +215,7 @@ export class SessionRunHosts implements RunHosts {
             : {}),
         });
         if (out.ok) return { value, turns: out.turns, itemId: out.itemId, unread: out.unread };
-        if (out.limit) throw new HostError("LimitError", out.error);
-        if (out.temporary) throw new TemporaryError(out.error.slice(0, 200));
-        throw new HostError(r.signal.aborted ? "StopError" : "OutputError", out.error);
+        throw new StepError(out.error.slice(0, 500), out.why, out.turns, out.unread);
       },
       approve: async (r) => (await session().stepApprove(r.question, r.signal, r.timeoutMs)).ok,
       notify: async (text) => {
@@ -238,7 +241,8 @@ export class SessionRunHosts implements RunHosts {
         try {
           return await session().stepCheckout(o);
         } catch (e) {
-          if (isTemporary(errMsg(e))) throw new TemporaryError(errMsg(e));
+          const t = temporary(errMsg(e));
+          if (t) throw new TemporaryError(errMsg(e), t === "unsent");
           throw e;
         }
       },
@@ -268,6 +272,7 @@ export class SessionRunHosts implements RunHosts {
   /** The run ended: `clean`, its checkout goes too, unless it holds uncommitted changes. */
   async ended(sessionId: string, clean: boolean) {
     const s = this.sessions.get(sessionId);
+    s?.resetAllowances();
     await s?.stepEndDream().catch((e) => log.warn("playbooks", `could not consolidate memory: ${errMsg(e)}`));
     if (clean && s?.summary.checkout) await s.stepReleaseCheckout().catch((e) => log.warn("playbooks", `could not remove a goal's checkout: ${errMsg(e)}`));
     this.idle(sessionId);

@@ -275,37 +275,53 @@ do {
   if (answer.comment) notes.push(answer.comment);
 } while (answer.option !== "Approve plan");
 
+// Its own checkout is new: set it up here (npm ci, cp ../../../.env .). flock: one e2e run at a time, whichever goal.
+const check = { "Unit tests": () => run`./gradlew test`, "e2e": () => run`flock /tmp/e2e.lock ./gradlew e2eTest`.timeout("2h") };
 let s;
 while ((s = await nextStage())) {
-  await agent({
-    prompt: `Do this stage of the plan, and commit it: ${s}`,
-    sees: { t, plan, notes },
-    output: { summary: "string" },
-    check: { "Unit tests": () => run`./gradlew test`, "e2e": () => run`./gradlew e2eTest` },
-  });
+  await agent({ prompt: `Do this stage of the plan, and commit it: ${s}`, sees: { t, plan, notes }, output: { summary: "string" }, check });
 }
 
 await stage("MR");
 const mr = await agent({ prompt: "Push the branch and open a merge request for the ticket.", sees: { t, plan }, output: { url: "string" } });
 await stage("MR", { link: mr.url });
+const handled = [];
 for (;;) {
   const m = await run`glab mr view ${mr.url} --output json`.json();
   if (m.state !== "opened") return m.state;
+  const threads = await run`glab api ${`projects/:fullpath/merge_requests/${m.iid}/discussions?per_page=100`}`.json();
+  const open = threads.map((d) => d.notes.at(-1)).filter((n) => !n.system && !n.resolved && n.author.username !== m.author.username);
+  const news = [
+    ...open.map((n) => `comment ${n.id} by ${n.author.name}`),
+    ...(m.head_pipeline?.status === "failed" ? [`pipeline ${m.head_pipeline.id} failed`] : []),
+    ...(m.has_conflicts ? [`conflicts with ${m.target_branch} at ${m.sha}`] : []),
+  ].filter((n) => !handled.includes(n));
   const said = await comments();
-  if (said.length) await agent({ prompt: "Do what the user asks on this merge request.", sees: { mr, said }, output: { summary: "string" } });
+  if (news.length || said.length) {
+    await agent({ prompt: "Handle what is new on this merge request and what the user asks (glab shows the comments and job logs). Push what you change, and answer the comments.", sees: { mr, news, said }, output: { summary: "string" }, check });
+    handled.push(...news);
+  }
   await waiting("a review");
-  await sleep("1h"); // a comment wakes it sooner
+  await sleep("15m"); // a comment wakes it sooner
 }
 ```
 
 - **Checks** are your commands, run by Swan, not the agent's word. The first that fails goes back to the
   same agent with what it printed, then all of them run again. After `tries` (5) the goal is stuck and
-  waits; what you say starts a new round. The agent can't change which checks run.
+  waits: what you say starts a new round, and **Go on without** leaves that check out for the rest of the goal.
+  The agent can't change which checks run. A goal's commands may take 30 minutes, or what `.timeout("2h")` says.
 - **Stages** belong to the goal. You name the ones your code runs, and `"..."` is where the agent's go; it
   can add, rename, reorder or drop those that haven't started, and so can you. Without `stages`, all are
   the agent's.
-- **Comments** on a goal's page reach the agent at work before its next step. A goal's agent may also ask
-  you something itself.
+- **Comments** on a goal's page reach the agent at work before its next step, or the next agent that works;
+  `comments()` returns what none has read. A goal's agent may also ask you something itself.
+- **While you're away** a goal waits where a conversation's agent would be refused: what needs your approval stays in
+  **Waiting for you**, except what `unattended.allow` permits, which goes ahead. New websites and credentials that
+  ask are still refused, because they hold a request open. "Allow for this goal" lasts until the goal ends.
+- **Errors** don't end a goal. It waits, and **Try again** repeats only the call that failed. After a mistake in the
+  playbook, save a corrected version first: the goal goes on with it if it takes the same path up to there. A model
+  provider's trouble, or a command that couldn't connect, is tried again after 1, 5 and 15 minutes first. At a limit
+  (`limits`: 30 days and 2,000 agent turns by default), **Go on** gives as much again.
 - **Memory and context**: each agent step starts fresh, with the persona's memory as it is then, the step's
   prompt and what you pass in `sees`. Give steps the same name, `as: "builder"`, to go on in one
   context: the agent remembers its earlier stages, at the price of a longer history on every turn. Leave a
@@ -397,6 +413,7 @@ awayAfterSeconds: 60     # no Swan window for this long: you're away
 - **While you're away**, anything that would ask you follows each persona's `unattended` rules, as
   in a scheduled run, including asks that were waiting when you left. Allowed calls go ahead; the
   rest are refused and the agent works around them. When a window connects again, Swan asks you.
+  [Goals](#goals) wait for you instead.
 - **Coder may stop the workspace on its schedule** while an agent works: Coder counts only open
   sessions (SSH, terminals, IDEs) as activity, and nothing inside the workspace can extend it
   without your Coder token. Turn autostop off for that workspace from your Mac with

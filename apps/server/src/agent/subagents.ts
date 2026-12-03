@@ -3,13 +3,13 @@
 import type { AgentRun, Effort } from "@ph/shared";
 import { z } from "zod";
 import { errMsg, nowIso, truncateMiddle } from "../util.js";
-import { ProviderError, type ContentBlockParam, type MessageParam, type SystemPrompt, type ToolUse, type TurnResult } from "./providers.js";
+import { ProviderError, troubleOf, type ProviderTrouble, type ContentBlockParam, type MessageParam, type SystemPrompt, type ToolUse, type TurnResult } from "./providers.js";
 import { zodTool, type ToolDef, type ToolOutput } from "./tools.js";
 
 export type Outcome =
   | { kind: "report"; text: string; cutShort?: boolean }
   | { kind: "question"; question: string }
-  | { kind: "error"; text: string }
+  | { kind: "error"; text: string; trouble?: ProviderTrouble }
   | { kind: "stopped" };
 
 export interface SubAgentHost {
@@ -195,7 +195,7 @@ export class SubAgent {
       }
     } catch (e) {
       if (signal.aborted) return this.finish({ kind: "stopped" }, "stopped");
-      return this.finish({ kind: "error", text: `Sub-agent failed: ${e instanceof ProviderError ? e.message : errMsg(e)}` }, "error");
+      return this.finish({ kind: "error", text: `Sub-agent failed: ${e instanceof ProviderError ? e.message : errMsg(e)}`, trouble: troubleOf(e) }, "error");
     }
   }
 

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { SessionManager, type SessionDeps } from "../agent/session.js";
-import { isTemporary } from "./host.js";
+import { temporary } from "./host.js";
 
 // A run's command goes through the persona's rules on its hidden session; the approval mode only
 // decides what would otherwise ask. Deny rules always hold.
@@ -14,6 +14,7 @@ function setup(perms: { default?: string; allow?: string[]; ask?: string[]; deny
       skills: [],
       model: undefined,
       connections: {},
+      network: { allow: [] },
       permissions: { default: "ask", allow: [], ask: [], deny: [], ...perms },
       unattended: { allow: unattendedAllow, credentials: {}, maxTurnsPerDay: 30 },
     },
@@ -21,7 +22,7 @@ function setup(perms: { default?: string; allow?: string[]; ask?: string[]; deny
   const ran: string[] = [];
   const presence = { away: false };
   const deps = {
-    personas: { get: (id: string) => (id === "p" ? persona : undefined) },
+    personas: { get: (id: string) => (id === "p" ? persona : undefined), namedRefs: () => [] },
     settings: { defaultModel: { provider: "fake", id: "m" }, toolOutputLimit: 10_000, bashTimeoutMs: 5_000 },
     proxy: { register: vi.fn(), unregister: vi.fn() },
     connections: new EventEmitter(),
@@ -110,6 +111,39 @@ describe("a run's commands", () => {
     expect(await cmd(s, { approval: "always", approvalTimeoutMs: 20 })).toMatchObject({ denied: "No answer in time." });
   });
 
+  it("in a goal, wait for you instead of being refused when you are away or a watcher started it", async () => {
+    for (const how of ["away", "watcher", "when-present"]) {
+      const { s, presence, ran } = setup({ ask: ["helm *"] });
+      if (how !== "watcher") presence.away = true;
+      const p = cmd(s, { goal: true, unattended: how === "watcher", ...(how === "when-present" ? { approval: how } : {}) });
+      await tick();
+      expect(ran, how).toEqual([]);
+      s.goneAway(); // leaving again changes nothing
+      const [card] = s.pendingApprovals();
+      s.approve(card.toolUseId, { decision: "allow_session" });
+      expect(await p, how).toMatchObject({ code: 0 });
+      // Its sandbox stops while it sleeps: the permission stays for the rest of the goal.
+      await s.stop();
+      s.container = "c";
+      if (how !== "when-present") expect(await cmd(s, { goal: true, unattended: how === "watcher" }), how).toMatchObject({ code: 0 });
+    }
+    const ok = setup({ ask: ["helm *"] }, ["helm upgrade *"]);
+    ok.presence.away = true;
+    expect(await cmd(ok.s, { goal: true })).toMatchObject({ code: 0 }); // what unattended.allow permits goes ahead
+    const no = setup({ deny: ["helm *"] });
+    expect(await cmd(no.s, { goal: true })).toMatchObject({ denied: expect.stringMatching(/Denied/) });
+  });
+
+  it("have half an hour as a check, and say so when they were cut off", async () => {
+    const { s } = setup({ allow: ["helm *"] });
+    const times: number[] = [];
+    s.deps.runtime.execShell = async (_c: string, _l: string, o: { timeoutMs: number }) => (times.push(o.timeoutMs), { code: 124, stdout: "12 tests so far", stderr: "", timedOut: true });
+    expect((await cmd(s)).stderr).toMatch(/stopped this command after 5s: it had not finished/);
+    expect((await cmd(s, { check: true })).stderr).toMatch(/after 30m: it had not finished/);
+    await cmd(s, { goal: true, timeoutMs: 60_000 });
+    expect(times).toEqual([5_000, 30 * 60_000, 60_000]);
+  });
+
   it("approve() waits for an answer", async () => {
     const { s } = setup();
     const p = s.stepApprove("Close PROJ-1?", new AbortController().signal);
@@ -123,9 +157,12 @@ describe("a run's commands", () => {
 
 describe("temporary errors", () => {
   it("are the network, a gateway or an expired sign-in", () => {
-    expect(isTemporary("curl: (6) Could not resolve host: jira.example.com")).toBe(true);
-    expect(isTemporary("Error: 503 Service Unavailable")).toBe(true);
-    expect(isTemporary("401: token has expired")).toBe(true);
-    expect(isTemporary("error: pathspec 'x' did not match")).toBe(false);
+    expect(temporary("curl: (6) Could not resolve host: jira.example.com")).toBe("unsent");
+    expect(temporary("dial tcp: lookup gitlab.example.com: no such host")).toBe("unsent");
+    expect(temporary("Error: 503 Service Unavailable")).toBe("unsure");
+    expect(temporary('Get "https://gitlab.example.com/api": read tcp 10.0.0.1: i/o timeout')).toBe("unsure");
+    expect(temporary("401: token has expired")).toBe("sign-in");
+    expect(temporary("Token is expired. You can either do re-authentication")).toBe("sign-in");
+    expect(temporary("error: pathspec 'x' did not match")).toBe(null);
   });
 });

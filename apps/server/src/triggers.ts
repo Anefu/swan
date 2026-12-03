@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { TrackerItem, TriggersInfo, TriggerStatus, WatcherTestResult } from "@ph/shared";
+import { RunRefused } from "./playbooks/manager.js";
 import { intervalMs, type PersonaConfig, type PersonaStore } from "./personas.js";
 import { paths } from "./settings.js";
 import type { TrackerStore } from "./tracker.js";
@@ -269,24 +270,24 @@ export class TriggerManager extends EventEmitter {
   }
 
   /** A playbook run from a trigger, within the persona's daily limit; inputs rendered from the item. */
-  private async startPlaybook(personaId: string, st: PState, name: string, playbook: string, inputs: Record<string, unknown>, ctx: Record<string, unknown>, origin: { kind: "schedule" | "watcher"; label: string }): Promise<boolean> {
+  private async startPlaybook(personaId: string, st: PState, name: string, playbook: string, inputs: Record<string, unknown>, ctx: Record<string, unknown>, origin: { kind: "schedule" | "watcher"; label: string }): Promise<"started" | "later" | "never"> {
     if (st.day !== today()) Object.assign(st, { day: today(), turnsToday: 0 });
     const t = this.ts(st, name);
     const max = this.max(personaId);
     if (st.turnsToday >= max) {
       t.lastError = `Not started: this persona reached its ${max} triggered turns and runs for today (unattended.maxTurnsPerDay).`;
-      return false;
+      return "later";
     }
     const rendered = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, typeof v === "string" ? render(v, ctx) : v]));
     try {
       await this.playbooks!.start(personaId, playbook, rendered, origin);
     } catch (e) {
       t.lastError = `Not started: ${errMsg(e)}`;
-      return false;
+      return e instanceof RunRefused && e.final ? "never" : "later";
     }
     st.turnsToday++;
     t.firedToday++;
-    return true;
+    return "started";
   }
 
   private async firePlaybookSchedule(personaId: string, playbook: string, on: PbSchedule, now: Date) {
@@ -294,7 +295,7 @@ export class TriggerManager extends EventEmitter {
     const name = pbKey(playbook, on.name);
     const t = this.ts(st, name);
     t.lastRun = now.toISOString();
-    if (await this.startPlaybook(personaId, st, name, playbook, on.inputs, {}, { kind: "schedule", label: `schedule ${name}` })) t.lastError = null;
+    if ((await this.startPlaybook(personaId, st, name, playbook, on.inputs, {}, { kind: "schedule", label: `schedule ${name}` })) === "started") t.lastError = null;
     await this.save(personaId);
   }
 
@@ -310,10 +311,16 @@ export class TriggerManager extends EventEmitter {
       t.failures = 0;
       t.retryAt = null;
       t.lastError = r.errors.length ? r.errors.join("; ") : null;
-      let started = 0;
-      for (const m of r.matching.slice(0, BATCH_MAX)) if (await this.startPlaybook(personaId, st, name, playbook, w.inputs, m.ctx, { kind: "watcher", label: `watcher ${name} · ${m.label}` })) started++;
-      if (r.matching.length > BATCH_MAX) t.lastError = `${r.matching.length - BATCH_MAX} more new items were left for the next check.`;
-      void started;
+      const left = r.matching.slice(BATCH_MAX);
+      for (const m of r.matching.slice(0, BATCH_MAX)) if ((await this.startPlaybook(personaId, st, name, playbook, w.inputs, m.ctx, { kind: "watcher", label: `watcher ${name} · ${m.label}` })) === "later") left.push(m);
+      // Not started yet, so still new to the next check.
+      for (const m of left) {
+        const seen = t.seen[m.scope];
+        if (!seen) continue;
+        if (m.was === undefined) delete seen[m.label];
+        else seen[m.label] = m.was;
+      }
+      if (r.matching.length > BATCH_MAX) t.lastError = `${left.length} new items are left for the next check.`;
     } catch (e) {
       t.failures++;
       t.lastError = errMsg(e);
@@ -405,7 +412,7 @@ export class TriggerManager extends EventEmitter {
   /** Fetch every scope; return what's new against `seen` and the updated record. */
   private async poll(personaId: string, w: AnyWatcher, seen: TState["seen"]) {
     const next: TState["seen"] = {};
-    const matching: { label: string; text: string; ctx: Record<string, unknown> }[] = [];
+    const matching: { label: string; text: string; ctx: Record<string, unknown>; scope: string; was: string | undefined }[] = [];
     const errors: string[] = [];
     let checked = 0;
     let found = 0;
@@ -430,7 +437,7 @@ export class TriggerManager extends EventEmitter {
         found++;
         const changed = w.changed ? show(lookup(it, w.changed)) : "";
         const k = String(id);
-        if (before && mine[k] !== changed) matching.push({ label: k, text: w.prompt ? render(w.prompt, { ...sc.ctx, item: it }) : "", ctx: { ...sc.ctx, item: it } });
+        if (before && mine[k] !== changed) matching.push({ label: k, text: w.prompt ? render(w.prompt, { ...sc.ctx, item: it }) : "", ctx: { ...sc.ctx, item: it }, scope: sc.key, was: mine[k] });
         delete mine[k];
         mine[k] = changed; // most recent last, for trimming
       }

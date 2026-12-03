@@ -1,16 +1,12 @@
 import { promises as fs } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import type { RunSummary } from "@ph/shared";
 import { describe, expect, it } from "vitest";
 import { checkoutOf, enterStage, goalOf, nextStage, openStages, setStages } from "./goal.js";
-import { limitsOf, PlaybookRun, type AgentRequest, type RunEnv, type Wait } from "./runner.js";
+import { GOAL, harness, pbOf } from "./goal-harness.js";
+import type { AgentRequest } from "./runner.js";
 import { parsePlaybook } from "./source.js";
-import { RunFiles } from "./store.js";
 import { runCase } from "./testing.js";
 
-const GOAL = `{ name: "t", inputs: { ticket: "string" }, goal: { from: "ticket", stages: ["Plan", "...", "Review", "MR"] } }`;
-const pbOf = (body: string, meta = GOAL) => parsePlaybook(`export const meta = ${meta};\n${body}`);
 const show = (g: { stages: { name: string; status: string }[] }) => g.stages.map((s) => `${s.name}:${s.status}`).join(" ");
 
 describe("a goal's stages", () => {
@@ -96,44 +92,6 @@ describe("agent() checks", () => {
     expect((await runCase(await pbOf("await agent({ prompt: 'b', output: { ok: 'boolean' }, check: {} });"), { name: "x", inputs: { ticket: "x" } })).detail).toMatch(/named checks/);
   });
 });
-
-async function harness(body: string, env: Partial<RunEnv> = {}, meta = GOAL, origin: RunSummary["origin"]["kind"] = "hand") {
-  const pb = await pbOf(body, meta);
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "goal-run-"));
-  const waits: Wait[] = [];
-  const inputs = { ticket: "PROJ-1" };
-  const ts = new Date().toISOString();
-  const base: RunEnv = {
-    command: async (r) => (r.started(), { code: 0, stdout: "", stderr: "" }),
-    agent: async () => ({ value: { ok: true }, turns: 1 }),
-    approve: async () => true,
-    notify: async () => {},
-    suggest: async () => "sg",
-    decisions: async () => [],
-    playbook: async () => ({ status: "done" }),
-    spend: () => ({ week: 0, total: 0 }),
-    now: () => Date.now(),
-    wait: (_t, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
-    timer: (_t, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true })),
-    ...env,
-  };
-  const first: RunSummary = { id: "run_1", personaId: "p", playbook: "t", kind: "playbook", inputs, hash: pb.hash, version: 1, status: "queued", origin: { kind: origin, label: "x" }, sessionId: "s", startedAt: ts, updatedAt: ts, iterations: 0, turnsUsed: 0, usdWeek: 0, usdTotal: 0, limits: limitsOf(pb), goal: goalOf(pb, inputs) };
-  const make = async () => {
-    const files = new RunFiles(dir);
-    await files.ensure();
-    await files.flush();
-    const s = await files.loadSummary().catch(() => first);
-    return new PlaybookRun(s, files, base, { changed: () => {}, stepsChanged: () => {}, latest: async () => null, version: async () => pb, waited: (w) => waits.push(w) });
-  };
-  const until = async (cond: () => boolean, what: string) => {
-    for (let i = 0; i < 600; i++) {
-      if (cond()) return;
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    throw new Error(`timed out waiting for ${what}`);
-  };
-  return { make, until, waits, files: new RunFiles(dir) };
-}
 
 describe("asking the user", () => {
   it("waits with the question, takes one of its answers, and records the wait", async () => {
@@ -358,6 +316,9 @@ return did;`;
 
   it("works as the README shows it", async () => {
     const readme = await fs.readFile(path.resolve(import.meta.dirname, "../../../../README.md"), "utf8");
+    const mr = (o: object) => ({ state: "opened", iid: 9, target_branch: "main", author: { username: "me" }, ...o });
+    const thread = (id: number, username: string, o: object = {}) => ({ notes: [{ id, author: { username, name: username === "ines" ? "Ines" : username }, system: false, resolved: false, ...o }] });
+    const news: string[][] = [];
     const src = /```ts\n(export const meta = \{\n  name: "ticket-to-mr"[\s\S]*?)```/.exec(readme)![1]!;
     const o = await runCase(await parsePlaybook(src), {
       name: "x",
@@ -369,14 +330,24 @@ return did;`;
         { agent: "Plan this*", output: { text: "v2" } },
         { ask: "Approve the plan", option: "Approve plan" },
         { agent: "Do this stage*", output: { summary: "ok" }, repeat: true },
-        { run: "./gradlew e2eTest", code: 1 },
+        { run: "flock *", code: 1 },
+        { run: "flock *", repeat: true },
         { run: "./gradlew *", repeat: true },
         { agent: "Push the branch*", output: { url: "https://gitlab.example.com/a/b/-/merge_requests/9" } },
-        { run: "glab mr view *", json: { state: "opened" } },
+        { run: "glab mr view *", json: mr({ head_pipeline: { id: 5, status: "failed" } }) },
+        { run: "glab api *", json: [thread(1, "ines"), thread(2, "me"), thread(3, "bot", { system: true }), thread(4, "ines", { resolved: true })] },
+        { agent: "Handle what is new*", fn: (r) => (news.push((r as { sees: { news: string[] } }).sees.news), { summary: "ok" }) },
+        // Nothing new: the same comment and the same failed pipeline.
+        { run: "glab mr view *", json: mr({ head_pipeline: { id: 5, status: "failed" } }) },
+        { run: "glab api *", json: [thread(1, "ines")] },
+        { run: "glab mr view *", json: mr({ has_conflicts: true, sha: "abc" }) },
+        { run: "glab api *", json: [thread(1, "me")] },
+        { agent: "Handle what is new*", fn: (r) => (news.push((r as { sees: { news: string[] } }).sees.news), { summary: "ok" }) },
         { run: "glab mr view *", json: { state: "merged" } },
       ],
-      expect: { status: "done", result: "merged", stages: ["Plan: done", "API: done", "Dashboard: done", "MR: done"], calls: ["ask Approve the plan", "agent Plan*", "agent Do this stage of the plan, and commit it: API", "fix e2e", "agent Do*Dashboard"] },
+      expect: { status: "done", result: "merged", stages: ["Plan: done", "API: done", "Dashboard: done", "MR: done"], calls: ["ask Approve the plan", "agent Plan*", "agent Do this stage of the plan, and commit it: API", "fix e2e", "agent Do*Dashboard", "run glab api 'projects/:fullpath/merge_requests/9/discussions?per_page=100'"] },
     });
+    expect(news).toEqual([["comment 1 by Ines", "pipeline 5 failed"], ["conflicts with main at abc"]]);
     expect(o.failures).toEqual([]);
   });
 });

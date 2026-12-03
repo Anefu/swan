@@ -52,6 +52,21 @@ describe("unattended runs", () => {
     for (const x of m.list()) await m.remove(x.id);
   });
 
+  it("wait for the user in a goal, even once they have left", async () => {
+    const { m, s } = setup();
+    ran.mockClear();
+    s.deps.presence.away = true;
+    const p = call(s, { unattended: true, delivered: false, goal: true } as never);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(s.pendingApprovals()).toHaveLength(1);
+    s.goneAway();
+    expect(s.pendingApprovals()).toHaveLength(1);
+    s.approve(s.pendingApprovals()[0].toolUseId, { decision: "allow" });
+    expect(text(await p)).toContain("deployed");
+    s.deps.presence.away = false;
+    for (const x of m.list()) await m.remove(x.id);
+  });
+
   it("don't use what the user allowed until stopped", async () => {
     const { m, s } = setup();
     s.summary.allowances = ["deploy"];

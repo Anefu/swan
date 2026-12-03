@@ -221,7 +221,7 @@ function blankConfig(): PersonaConfigView {
     networkInternal: [],
     networkOtherCredentials: [],
     connections: {},
-    permissions: { default: "ask", allow: ["read_file", "list_dir", "glob", "grep", "load_skill"], ask: ["bash", "write_file", "edit_file"], deny: [] },
+    permissions: { default: "ask", allow: ["read_file", "list_dir", "glob", "grep", "load_skill"], ask: [], deny: [] },
     skills: [],
     mcpServers: {},
     memory: { autoBrief: true, briefTokens: 2000, autoDream: true },

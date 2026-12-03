@@ -221,6 +221,25 @@ describe("durable runs", () => {
     expect(ran).toEqual(["tick 0", "tick 1", "tick 2"]);
   });
 
+  it("wait for the run they started after a restart, instead of starting it again", async () => {
+    let hang = true;
+    const ran: string[] = [];
+    const cmds = async (r: CommandRequest) => (ran.push(r.line), hang && r.line === "work" ? new Promise<never>(() => {}) : { code: 0, stdout: "", stderr: "" });
+    const lib = new PlaybookLibrary(personas());
+    await lib.save("p", "kid", `export const meta = { name: "kid", inputs: { t: "string" }, goal: { from: "t" } };\nawait agent({ prompt: "x", output: { ok: "boolean" }, check: { work: () => run\`work\` } }); return "made";`);
+    await lib.save("p", "mum", `export const meta = { name: "mum", state: { n: "number = 0" } };\nif (!state.n) { state.n = 1; await checkpoint(); }\nreturn (await playbook("kid", { t: "a" })).value;`);
+    const a = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    const r = await a.start("p", "mum", {}, { kind: "hand", label: "you" });
+    await vi.waitFor(() => expect(ran).toEqual(["work"]));
+    a.detachAll();
+    hang = false;
+    const b = new RunManager(lib, fakeHosts(cmds).hosts, new SuggestionInbox());
+    await b.load();
+    expect(await b.waitFor(r.id)).toMatchObject({ status: "done", result: "made" });
+    expect(b.list({ all: true }).filter((x) => x.playbook === "kid")).toHaveLength(1);
+    expect(ran).toEqual(["work", "work"]);
+  });
+
   it("take your edit of the state at once", async () => {
     const ran: string[] = [];
     const { lib, m } = await setup(async (r) => (ran.push(r.line), { code: 0, stdout: "", stderr: "" }));

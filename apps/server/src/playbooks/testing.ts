@@ -37,6 +37,7 @@ export interface Fake {
   reason?: string;
   denied?: boolean; // the command's approval is refused
   temporary?: string; // fails with an error that pauses the run
+  paused?: string; // a glob over why it paused (a temporary error, a limit, an error in a goal): the user resumes it
   repeat?: boolean;
   fn?: (req: unknown) => unknown; // from a .ts or .mjs test file: compute the answer
 }
@@ -71,7 +72,7 @@ export interface TestOutcome {
   status: RunStatus;
   detail: string;
   result: unknown;
-  calls: string[]; // "run <line>", "agent <prompt>", "fix <check>", "ask <question>", "approve <question>", "playbook <name>"
+  calls: string[]; // "run <line>", "agent <prompt>", "fix <check>", "ask <question>", "approve <question>", "playbook <name>", "paused <why>"
   notifications: string[];
   suggestions: string[];
   state: Record<string, unknown> | null;
@@ -99,7 +100,7 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
   const recorded = c.record ? [...c.record].filter((e) => e.done) : null;
   let decisionCalls = 0;
 
-  const take = (kind: "run" | "agent" | "ask" | "approve" | "playbook", text: string): Fake | null => {
+  const take = (kind: "run" | "agent" | "ask" | "approve" | "playbook" | "paused", text: string): Fake | null => {
     for (const f of c.fakes ?? []) {
       const pat = f[kind];
       if (pat === undefined || (used.has(f) && !f.repeat)) continue;
@@ -170,6 +171,10 @@ export async function runCase(pb: Playbook, c: TestCase): Promise<TestOutcome> {
       if (f.unanswered) return null;
       const computed = (await answer(f, n)) as Reply | undefined;
       return computed ?? { ...(f.option !== undefined ? { option: f.option } : {}), ...(f.comment !== undefined ? { comment: f.comment } : {}) };
+    },
+    onPause: (what) => {
+      calls.push(`paused ${firstLine(what)}`);
+      return !!take("paused", what);
     },
     async notify(text) {
       notifications.push(text);

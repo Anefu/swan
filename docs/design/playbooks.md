@@ -138,7 +138,8 @@ Everything that touches the world goes through these, so it is checked, recorded
 A thrown error (non-zero exit, timeout, denied approval, bad output, limit reached) fails the run
 unless the code catches it. `try`/`catch`/`finally` are the failure handlers; there is no separate
 `on_failure` syntax. Errors that are probably temporary (network, 5xx, an expired credential) **pause**
-the run and tell the user instead of failing it; "Resume" retries the step.
+the run and tell the user instead of failing it; "Resume" retries the step. In a goal nothing uncaught ends
+the run: see docs/design/goals.md, "Goals you leave alone".
 
 ### Limits
 
@@ -324,14 +325,16 @@ Recorded as each stage was built; these override the text above where they diffe
    against the hash when loaded.
 6. **Limits.** Defaults when `meta.limits` says nothing: `time` 7 days, `iterations` 10,000
    (`iterations` counts checkpoints), `turns` 500, no dollar limit; an `agent()` step defaults to 60
-   turns. A record of more than 5,000 calls without a checkpoint is a `LimitError`. A body that keeps
+   turns. A record of more than 5,000 calls without a checkpoint is a `LimitError` (20,000 in a goal, which waits for you at any limit); the rounds of a `.until()` don't count. A body that keeps
    calling after a limit (catching `LimitError` in a loop) is stopped after 20 more calls. Spend
    limits count priced usage only (Anthropic rates in `usage.ts`); usage without a price (a
    subscription, a local model) can't be counted against a dollar limit.
-7. **Temporary errors** that pause a run: the sandbox can't start; a model provider error that
-   looks transient (overloaded, rate limit, 5xx, network); and a command whose stderr says the name
-   didn't resolve, the connection was refused, reset or timed out, a gateway answered 502/503/504,
-   or a token or sign-in expired. Anything else is an error the body can catch.
+7. **Temporary errors**: the sandbox can't start; a model provider's rate limit, 5xx or lost connection (by the
+   error's type and status, not its words); and a command whose stderr says the name didn't resolve or the
+   connection was refused. These are tried again after 1, 5 and 15 minutes, then pause the run. A command whose
+   connection broke off or whose gateway answered 502/503/504 may have done its work, and an expired sign-in needs
+   you, so those pause at once. A check's failure is for its agent, whatever it says. Anything else is an error
+   the body can catch. An agent step goes on in its kept context in a goal, or with checks or a name.
 8. **Testing format.** `swan playbook test <playbook.ts> [<tests>]` (in the repo:
    `pnpm swan playbook test …`; on the Linux server package: `bin/swan-server playbook test …`).
    Tests default to `<name>.test.json` (or `.test.ts`/`.test.mjs`, whose default export may use

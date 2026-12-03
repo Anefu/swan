@@ -5,12 +5,12 @@ import { nowIso } from "../util.js";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryStore } from "../memory.js";
 import { SessionManager, STEP_RESULT, type Session, type SessionDeps, type StepContext } from "./session.js";
-import { systemText, type MessageParam, type SystemPrompt } from "./providers.js";
+import { ProviderError, systemText, type MessageParam, type SystemPrompt } from "./providers.js";
 import { zodTool, type ToolDef } from "./tools.js";
 import { z } from "zod";
 
 type Req = { system: SystemPrompt; messages: MessageParam[]; tools: ToolDef[] };
-type Reply = { tool?: string; input?: unknown; text?: string; tokens?: number; error?: string };
+type Reply = { tool?: string; input?: unknown; text?: string; tokens?: number; error?: string | Error };
 let personas = 0;
 
 function setup(o: { autoDream?: boolean; limit?: number } = {}) {
@@ -40,7 +40,7 @@ function setup(o: { autoDream?: boolean; limit?: number } = {}) {
         }
         reqs.push({ system: r.system, tools: r.tools, messages: structuredClone(r.messages) });
         const a = script(reqs.length, r);
-        if (a.error) throw new Error(a.error);
+        if (a.error) throw typeof a.error === "string" ? new Error(a.error) : a.error;
         const use = a.tool ? [{ type: "tool_use" as const, id: `tu_${reqs.length}_${Math.random()}`, name: a.tool, input: a.input ?? {} }] : [];
         return { content: [...(a.text ? [{ type: "text", text: a.text }] : []), ...use], toolUses: use, stopReason: use.length ? "tool_use" : "end_turn", usage: { inputTokens: a.tokens ?? 100, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 } };
       }),
@@ -123,6 +123,23 @@ describe("an agent step's context", () => {
     expect(text(t.reqs[2]!)).toContain("one");
     expect(text(t.reqs[2]!)).toContain("Next: three");
     await t.done();
+  });
+
+  it("is kept when the provider fails, and nothing is tried at once", async () => {
+    const t = setup();
+    let kept: StepContext | null = null;
+    t.script((n) => (n < 3 ? { tool: "look", text: `found ${n}` } : n === 3 ? { error: new ProviderError("Copilot: you have been rate limited", "temporary") } : answer));
+    const { out } = await t.step("The task", { keep: async (c) => void (kept = structuredClone(c)) });
+    expect(out).toMatchObject({ ok: false, why: "temporary", turns: 2, error: "Copilot: you have been rate limited" });
+    expect(t.reqs).toHaveLength(3);
+    expect((await t.step("The task", { resume: { context: kept, message: "go on" } })).out.ok).toBe(true);
+    expect(text(t.reqs[3]!)).toContain("found 2");
+    expect(text(t.reqs[3]!)).toContain("go on");
+    const u = setup();
+    u.script(() => ({ tool: "look" }));
+    expect((await u.step("x", { maxTurns: 4 })).out).toMatchObject({ ok: false, why: "limit", error: "the step's 4 turns are used" });
+    await t.done();
+    await u.done();
   });
 
   it("a named agent's first step is an ordinary one", async () => {

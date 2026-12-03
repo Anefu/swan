@@ -73,7 +73,7 @@ memory:
 permissions:
   default: ask
   allow: [read_file, list_dir, glob, grep, load_skill, "cd *", "ls *", "git status*", "git diff*", "npm test*", "mcp__github__get_*", "mcp__github__list_*"]
-  ask: [bash, write_file, edit_file, "mcp__github__create_*"]
+  ask: ["mcp__github__create_*", "git push*"]   # these ask even where an allow rule matches; don't list bash here
   deny: ["mcp__github__delete_*", "mcp__github__merge_*"]
 
 sandbox:

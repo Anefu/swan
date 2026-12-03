@@ -884,6 +884,7 @@ function DecisionCard({
   /** Tooltip for "Allow for this conversation": what it covers. */
   sessionTitle: string;
 }) {
+  const scope = useScope(sessionId);
   const ref = useRef<HTMLDivElement>(null);
   const handle = useRef<DecideHandle | null>(null);
   const onKeyDown = useDecisionKeys(handle);
@@ -910,11 +911,18 @@ function DecisionCard({
       {details && showDetails && <div className="decision-details small">{details}</div>}
       {focus.inside && (
         <p className="prompt-keys">
-          <Kbd>A</Kbd> allow · <Kbd>⇧A</Kbd> for this conversation · <Kbd>D</Kbd> deny
+          <Kbd>A</Kbd> allow · <Kbd>⇧A</Kbd> for this {scope.name} · <Kbd>D</Kbd> deny
         </p>
       )}
     </div>
   );
+}
+
+/** What a permission "for this …" lasts for: a run's are its own, until it ends. */
+function useScope(sessionId: string): { name: string; until: string } {
+  const { state } = useStore();
+  const run = Object.values(state.runs).find((r) => r.sessionId === sessionId);
+  return run ? { name: run.goal ? "goal" : "run", until: `the ${run.goal ? "goal" : "run"} ends` } : { name: "conversation", until: "the conversation is stopped" };
 }
 
 /** The agent's question, inline: a number or a click answers; "Type an answer" goes to the message box. */
@@ -1006,6 +1014,7 @@ function ApprovalPrompt({
   persona: PersonaSummary | null;
   showInput: boolean;
 }) {
+  const scope = useScope(sessionId);
   const path = str(item.input, ["path", "file_path"]);
   const folder = path ? mountFor(path, persona) : null;
   const tool = toolDisplayName(item.name).tool;
@@ -1025,7 +1034,7 @@ function ApprovalPrompt({
       sessionId={sessionId}
       headline={headline}
       more={more}
-      sessionTitle={`Allows ${patterns.length ? `${listed}, with any arguments,` : command !== null ? "this exact command" : item.name} until the conversation is stopped. It never edits the persona.`}
+      sessionTitle={`Allows ${patterns.length ? `${listed}, with any arguments,` : command !== null ? "this exact command" : item.name} until ${scope.until}. It never edits the persona.`}
       details={
         <dl className="facts small">
           <dt>Rule</dt>
@@ -1056,13 +1065,14 @@ function ApprovalPrompt({
 
 /** The sandbox asked for a host that is not on the allowlist; the request waits. */
 function NetworkPrompt({ item, sessionId }: { item: ToolItem; sessionId: string }) {
+  const scope = useScope(sessionId);
   const host = str(item.input, ["host"]) ?? item.inputPreview;
   const target = item.inputPreview || host;
   const name = useContext(PersonaName) || "this persona";
   const wildcard = item.allowPatterns?.[0];
   const more: MenuChoice[] = [
     { label: `Always allow for ${name}`, hint: "Adds it to the persona's hosts", decision: "allow_always" },
-    ...(wildcard ? [{ label: <>Allow <span className="mono">{wildcard}</span> for this conversation</>, decision: "allow_session" as const, pattern: wildcard }] : []),
+    ...(wildcard ? [{ label: <>Allow <span className="mono">{wildcard}</span> for this {scope.name}</>, decision: "allow_session" as const, pattern: wildcard }] : []),
   ];
   return (
     <DecisionCard
@@ -1074,7 +1084,7 @@ function NetworkPrompt({ item, sessionId }: { item: ToolItem; sessionId: string 
         </>
       }
       more={more}
-      sessionTitle={`Allows ${host} until the conversation is stopped. Allow alone lasts until this turn ends.`}
+      sessionTitle={`Allows ${host} until ${scope.until}. Allow alone lasts until this turn ends.`}
     >
       <p className="muted">Not on this persona's hosts; the request waits. Deny blocks it until the agent is stopped.</p>
     </DecisionCard>
@@ -1083,6 +1093,7 @@ function NetworkPrompt({ item, sessionId }: { item: ToolItem; sessionId: string 
 
 /** A credential ask: an `ask` rule matched and the request waits. */
 function CredentialPrompt({ item, sessionId }: { item: ToolItem; sessionId: string }) {
+  const scope = useScope(sessionId);
   const credential = str(item.input, ["credential"]) ?? "";
   const operation = str(item.input, ["operation"]) ?? item.inputPreview;
   const rule = str(item.input, ["rule"]);
@@ -1097,7 +1108,7 @@ function CredentialPrompt({ item, sessionId }: { item: ToolItem; sessionId: stri
         </>
       }
       more={[{ label: `Always allow for ${name}`, hint: rule ? `Makes “${rule}” an allow rule` : "Makes the rule an allow rule", decision: "allow_always" }]}
-      sessionTitle="Allows requests that match this rule until the conversation is stopped. It never edits the persona."
+      sessionTitle={`Allows requests that match this rule until ${scope.until}. It never edits the persona.`}
       details={
         rule ? (
           <dl className="facts small">
@@ -1127,6 +1138,7 @@ function DecisionButtons({
   sessionTitle: string;
   details?: { open: boolean; toggle: () => void };
 }) {
+  const scope = useScope(sessionId);
   const { actions } = useStore();
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
   const [denying, setDenying] = useState(false);
@@ -1205,7 +1217,7 @@ function DecisionButtons({
       <div className="split-btn">
         <button type="button" className="btn sm" disabled={busy !== null} title={sessionTitle} onClick={() => void decide("allow_session")}>
           {busy === "allow_session" && <Spinner size={10} />}
-          Allow for this conversation
+          Allow for this {scope.name}
         </button>
         {more.length > 0 && (
           <button

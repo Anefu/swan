@@ -150,6 +150,24 @@ describe("playbook triggers (meta.on)", () => {
     expect(started[0]!.label).toBe("watcher shepherd.new-tickets · A-2");
   });
 
+  it("tries items again whose run couldn't start, or that were too many at once", async () => {
+    const items = (n: number) => () => ({ code: 0, stdout: Array.from({ length: n }, (_, i) => JSON.stringify({ key: `A-${i}` })).join("\n"), stderr: "" });
+    const { m, started, refuseWith } = await setup([{ name: "new", every: "5m", run: ["jira"], id: "key", inputs: { ticket: "{{item.key}}" } }], [items(1), items(3), items(3), items(9), items(9)]);
+    await m.runNow("p", "shepherd.new");
+    refuseWith("shepherd changed outside Swan.");
+    await m.runNow("p", "shepherd.new");
+    expect(started).toEqual([]);
+    refuseWith(null);
+    await m.runNow("p", "shepherd.new");
+    expect(started.map((s) => s.inputs.ticket)).toEqual(["A-1", "A-2"]);
+    expect((await m.info("p")).triggers[0]!.lastError).toBeNull();
+    await m.runNow("p", "shepherd.new"); // at most 5 a day here: three start, three stay new
+    expect(started).toHaveLength(5);
+    expect((await m.info("p")).triggers[0]!.lastError).toMatch(/reached its 5/);
+    await m.runNow("p", "shepherd.new");
+    expect((await m.info("p")).triggers[0]!.lastError).toMatch(/reached its 5/);
+  });
+
   it("says why a run didn't start (changed outside Swan)", async () => {
     const { m, refuseWith } = await setup([{ name: "nightly", every: "1h", inputs: {} }]);
     refuseWith("shepherd changed outside Swan. Review the change in the persona's Playbooks settings and approve it before it runs.");

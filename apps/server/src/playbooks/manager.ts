@@ -23,7 +23,7 @@ export interface RunHosts {
   /** What the turn's agent said last, for the end of a turn run. */
   lastText(sessionId: string): string;
   interrupt(sessionId: string): void;
-  env(run: () => RunSummary, extras: { playbook: (name: string, inputs: Record<string, unknown>, signal: AbortSignal) => ReturnType<RunEnv["playbook"]>; spend: RunEnv["spend"]; plan: (steps: RunStep[]) => void; context: { load: (ref: string) => Promise<StepContext | null>; save: (ref: string, c: StepContext) => Promise<void> } }): RunEnv;
+  env(run: () => RunSummary, extras: { playbook: RunEnv["playbook"]; spend: RunEnv["spend"]; plan: (steps: RunStep[]) => void; context: { load: (ref: string) => Promise<StepContext | null>; save: (ref: string, c: StepContext) => Promise<void> } }): RunEnv;
   items(sessionId: string): ChatItem[];
   approvals(sessionId: string): PendingApproval[];
   /** The conversation a run reports to, and the plan list there. */
@@ -40,7 +40,12 @@ export interface RunHosts {
   remember(sessionId: string): void;
 }
 
-export class RunRefused extends Error {}
+export class RunRefused extends Error {
+  /** `final`: asking again won't help (bad inputs, skipped for a run that has its key). */
+  constructor(message: string, readonly final = false) {
+    super(message);
+  }
+}
 
 interface Spend {
   byDay: Record<string, number>;
@@ -89,15 +94,16 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
         this.finished.set(s.id, ended);
         continue;
       }
-      const run = this.attach(s, files);
-      if (s.status !== "queued") void run.start();
+      this.attach(s, files);
     }
+    // Only once all are known: a run may wait for one it started.
+    for (const r of [...this.runs.values()]) if (r.summary.status !== "queued") void r.start();
     for (const r of this.runs.values()) if (r.summary.status === "queued") this.startQueued(r);
   }
 
   private attach(s: RunSummary, files: RunFiles): PlaybookRun {
     const env = this.hosts.env(() => run.summary, {
-      playbook: (name, inputs, signal) => this.child(run.summary, name, inputs, signal),
+      playbook: (name, inputs, signal, o) => this.child(run.summary, name, inputs, signal, o),
       spend: () => this.spendOf(run.summary.id),
       plan: (steps) => this.plan(run.summary, steps),
       context: { load: (ref) => files.loadContext<StepContext>(ref), save: (ref, c) => files.saveContext(ref, c) },
@@ -122,7 +128,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
 
   private changed(r: RunSummary) {
     this.emit("updated", this.withSpend(r));
-    if (r.status === "sleeping" && r.wakeAt && Date.parse(r.wakeAt) - Date.now() > LONG_SLEEP_MS) this.hosts.idle(r.sessionId);
+    if (r.status === "sleeping" && r.wakeAt && Date.parse(r.wakeAt) - Date.now() > LONG_SLEEP_MS && !this.runs.get(r.id)?.working) this.hosts.idle(r.sessionId);
     this.idleWhileAsking(r);
     if (RUN_LIVE.includes(r.status)) return;
     // Ended.
@@ -231,11 +237,11 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     try {
       inputs = withDefaults(pb.inputs, given, "inputs");
     } catch (e) {
-      throw new RunRefused(errMsg(e));
+      throw new RunRefused(errMsg(e), true);
     }
     const key = pb.meta.concurrency ? concurrencyKey(pb.meta.concurrency.key, inputs) : undefined;
     const holders = key ? [...this.runs.values()].filter((r) => this.keyOf(r.summary) === key) : [];
-    if (holders.length && pb.meta.concurrency!.ifRunning === "skip") throw new RunRefused(`Skipped: ${holders[0]!.summary.playbook} (${holders[0]!.id}) is already running for "${key}".`);
+    if (holders.length && pb.meta.concurrency!.ifRunning === "skip") throw new RunRefused(`Skipped: ${holders[0]!.summary.playbook} (${holders[0]!.id}) is already running for "${key}".`, true);
     if (holders.length && pb.meta.concurrency!.ifRunning === "cancel") for (const h of holders) h.stop();
 
     const id = randomId("run_", 5);
@@ -287,16 +293,19 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   }
 
   /** A run as a step of another (playbook()): one level deep, its result back to the parent. */
-  private async child(parent: RunSummary, name: string, inputs: Record<string, unknown>, signal: AbortSignal) {
-    let r: RunSummary;
-    try {
-      r = await this.start(parent.personaId, name, inputs, { kind: "playbook", label: `playbook ${parent.playbook}`, parentRunId: parent.id });
-    } catch (e) {
-      return { status: "failed" as const, reason: errMsg(e) };
+  private async child(parent: RunSummary, name: string, inputs: Record<string, unknown>, signal: AbortSignal, o?: Parameters<RunEnv["playbook"]>[3]) {
+    let id = o?.id && (this.runs.has(o.id) || this.finished.has(o.id)) ? o.id : undefined;
+    if (!id) {
+      try {
+        id = (await this.start(parent.personaId, name, inputs, { kind: "playbook", label: `playbook ${parent.playbook}`, parentRunId: parent.id })).id;
+        await o?.started(id);
+      } catch (e) {
+        return { status: "failed" as const, reason: errMsg(e) };
+      }
     }
-    const onAbort = () => this.runs.get(r.id)?.stop();
+    const onAbort = () => this.runs.get(id)?.stop();
     signal.addEventListener("abort", onAbort, { once: true });
-    const end = await this.waitFor(r.id);
+    const end = await this.waitFor(id);
     signal.removeEventListener("abort", onAbort);
     return { status: end.status, value: end.result, reason: end.statusDetail };
   }

@@ -21,7 +21,7 @@ interface Command<T = CommandResult> extends PromiseLike<T> {
   until(pred: (v: T) => boolean | Promise<boolean>, o?: { every?: Duration; timeout?: Duration }): Command<T>;
   /** always: wait for the user; when-present: ask if they are at Swan, otherwise meta.whenAway; never: pre-approved. */
   approval(mode: "always" | "when-present" | "never", o?: { timeout?: Duration }): Command<T>;
-  /** The command's own timeout. */
+  /** The command's own timeout: 30 minutes by default for a check or a goal's command, otherwise `bashTimeoutMs` (2 minutes). */
   timeout(d: Duration): Command<T>;
   /** Return a non-zero exit instead of throwing RunError. */
   nothrow(): Command<T>;
@@ -46,14 +46,14 @@ declare function agent<T = any>(o: {
   check?: Record<string, Command | (() => unknown)>;
   /** How often the agent may try (5). */
   tries?: number;
-  /** After the last try: "wait" for the user, whose comment starts a new round (the default), or "throw" CheckError. */
+  /** After the last try: "wait" for the user (the default), whose comment starts a new round and who can also go on without that check, or "throw" CheckError. */
   stuck?: "wait" | "throw";
 }): Promise<T>; // eslint-disable-line @typescript-eslint/no-explicit-any
 /** A decision with no command attached; a denial throws ApprovalError. */
 declare function approve(question: string, o?: { timeout?: Duration }): Promise<true>;
 /** Ask the user and wait: they pick an option, write a comment, or both. With a timeout, the question is withdrawn and this returns null. `detail` is markdown. */
 declare function ask(question: string, o?: { detail?: string; options?: string[]; timeout?: Duration }): Promise<{ option?: string; comment?: string } | null>;
-/** What the user said on the run's page since the last call; a new comment ends the sleep() the run is in. A playbook that never calls this leaves them to its next agent step. */
+/** What the user said on the run's page that no agent has read; a new comment ends the sleep() the run is in. In a goal, the next agent step reads what is waiting, also when the playbook calls this. */
 declare function comments(): Promise<{ text: string; at: string }[]>;
 /** Goals (meta.goal): move to a stage your code runs; also sets the goal's title, and the link to its merge request. */
 declare function stage(name: string, o?: { title?: string; link?: string | { url: string; label?: string } }): Promise<null>;

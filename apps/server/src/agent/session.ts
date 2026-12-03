@@ -37,10 +37,12 @@ import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
 import { isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
 import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ProviderRegistry, type SystemPrompt, type ToolUse, type TurnResult } from "./providers.js";
 import { z } from "zod";
+import { showDuration } from "../playbooks/spec.js";
 import { LiveOutputBuffer } from "./live-output.js";
 import { builtinTools, skillTool, zodTool, type ToolContext, type ToolDef, type ToolOutput } from "./tools.js";
 
 const DEFAULT_SUBAGENT_TURNS = 60;
+const LONG_COMMAND_MS = 30 * 60_000; // a check or a goal's command: an e2e suite takes a while
 // Tools that manage sub-agents: allowed by default for the main agent, refused inside a sub-agent.
 const AGENT_TOOLS = new Set(["agent", "agent_message", "agent_status", "agent_stop"]);
 /** Sends one chain of conversations may make, so two that keep replying to each other stop. */
@@ -52,8 +54,12 @@ export const UNATTENDED_DEFAULTS = ["watch", "conversations(send)"];
 interface Origin {
   unattended: boolean; // started by a schedule, a watcher or another conversation
   delivered: boolean; // started by another conversation
+  goal?: boolean; // a goal's agent: what would be refused because nobody is there waits for the user instead
   hops?: number; // sends in the chain of conversations that led here; at MAX_SEND_HOPS it can't send further
 }
+
+/** What happens to a waiting approval once the user has left; null: it goes on waiting. */
+type WhenAway = () => ApprovalBody | null;
 
 /** How long an `agent` call waits for the report before handing the agent off to the background. */
 const HANDOFF_MS = 15_000;
@@ -293,7 +299,7 @@ export class Session {
   /** bash calls running now, by id: what a swan-tool call from inside one runs under. */
   /** Output so far of the commands running now, by call id, for windows that open the conversation meanwhile. */
   private live = new Map<string, LiveOutputBuffer>();
-  private scriptCalls = new Map<string, { signal: AbortSignal; policy: PermissionPolicy; unattended: boolean; parentId?: string; tools?: Map<string, ToolDef> }>();
+  private scriptCalls = new Map<string, { signal: AbortSignal; policy: PermissionPolicy; unattended: boolean; parentId?: string; tools?: Map<string, ToolDef>; waits: boolean }>();
   private workdir = "/workspace";
   private starting: Promise<void> | null = null;
   private startedWith: Record<string, string> | null = null; // what the running container took at its start
@@ -317,7 +323,7 @@ export class Session {
   private dreaming = false;
   private idleDream: ReturnType<typeof setTimeout> | null = null;
   private abort: AbortController | null = null;
-  private approvals = new Map<string, { resolve: (d: ApprovalBody) => void; info: PendingApproval; whenAway?: () => ApprovalBody }>();
+  private approvals = new Map<string, { resolve: (d: ApprovalBody) => void; info: PendingApproval; whenAway?: WhenAway }>();
   private netPending = new Map<string, Promise<boolean>>(); // host -> decision in flight
   private netDenied = new Set<string>(); // until stopped
   private turnHosts = new Set<string>(); // allowed once: until the running turn ends
@@ -411,7 +417,7 @@ export class Session {
    * expired, and whatever was in progress marked as ended, with the transcript repaired to match.
    */
   private static settle(deps: SessionDeps, data: Persisted, signInEnded: string): Session {
-    data.summary = { ...data.summary, status: "stopped", statusDetail: undefined, allowances: [], queued: 0, pending: undefined, epoch: data.epochs.at(-1)?.n ?? 0 };
+    data.summary = { ...data.summary, status: "stopped", statusDetail: undefined, allowances: data.summary.runId ? data.summary.allowances : [], queued: 0, pending: undefined, epoch: data.epochs.at(-1)?.n ?? 0 };
     for (const it of data.items) {
       if (it.kind === "tool_call" && (it.status === "running" || it.status === "pending_approval")) it.status = "interrupted";
       if (it.kind === "tool_call" && it.agent && (it.agent.state === "running" || it.agent.state === "asking")) it.agent = { ...it.agent, state: "stopped", question: undefined };
@@ -1511,8 +1517,8 @@ export class Session {
     this.turnHosts.clear();
     this.creds.reset();
     this.queue = []; // the app puts pending messages back in the message box
-    // Temporary allowances expire on Stop and Interrupt.
-    this.summary = { ...this.summary, allowances: [], queued: 0 };
+    // Temporary allowances expire on Stop and Interrupt; a run's last until it ends, whatever its sandbox does meanwhile.
+    this.summary = { ...this.summary, allowances: this.summary.runId ? this.summary.allowances : [], queued: 0 };
     this.foreignNoticed.clear();
     this.touch();
   }
@@ -2351,17 +2357,20 @@ export class Session {
 
   /** The user just left: what waits for them is decided by the unattended rules instead. */
   goneAway() {
-    for (const a of [...this.approvals.values()]) if (a.whenAway) a.resolve(a.whenAway());
+    for (const a of [...this.approvals.values()]) {
+      const d = a.whenAway?.();
+      if (d) a.resolve(d);
+    }
   }
 
   private runTools(toolUses: ToolUse[], signal: AbortSignal, parentId?: string, tools?: Map<string, ToolDef>, origin?: Origin) {
     const unattended = (origin ? origin.unattended : this.unattended) || this.away();
-    // What the user allowed "until stopped" is for their own turns.
-    const policy = this.policy(!unattended);
-    return Promise.all(toolUses.map((tu) => this.runOne(tu, policy, signal, unattended, parentId, tools)));
+    // What the user allowed "until stopped" is for their own turns, and for the goal they allowed it in.
+    const policy = this.policy(!unattended || !!origin?.goal);
+    return Promise.all(toolUses.map((tu) => this.runOne(tu, policy, signal, unattended, parentId, tools, undefined, origin?.goal)));
   }
 
-  private async runOne(tu: ToolUse, policy: PermissionPolicy, signal: AbortSignal, unattended: boolean, parentId?: string, tools?: Map<string, ToolDef>, via?: string): Promise<ContentBlockParam> {
+  private async runOne(tu: ToolUse, policy: PermissionPolicy, signal: AbortSignal, unattended: boolean, parentId?: string, tools?: Map<string, ToolDef>, via?: string, waits = false): Promise<ContentBlockParam> {
     const frozenDef = this.epoch?.frozen.tools.find((t) => t.name === tu.name);
     const tool = (tools ?? this.liveTools).get(tu.name) ?? (frozenDef ? this.unavailableTool(frozenDef) : undefined);
     const item: Extract<ChatItem, { kind: "tool_call" }> = {
@@ -2438,11 +2447,12 @@ export class Session {
       return finish("done", { text: r.text }, { answer: r.answer });
     }
     // Nobody is there to answer in a triggered turn: only what the persona allows unattended goes ahead.
+    // In a goal the rest waits for the user.
     if (perm.mode === "ask" && unattended) {
       const u = this.unattendedPolicy().evaluate(gated, v.value);
-      if (u.mode !== "allow")
+      if (u.mode !== "allow" && !waits)
         return finish("denied", { text: `Not allowed in an unattended run (${perm.rule}). Don't retry: leave it for the user and say what you would do and why.`, isError: true }, { denyReason: `unattended run: ${perm.rule}` });
-      perm = u;
+      if (u.mode === "allow") perm = u;
     }
     if (perm.mode === "ask") {
       item.status = "pending_approval";
@@ -2461,7 +2471,7 @@ export class Session {
       }, () => {
         // The user left with this waiting: it goes ahead only if the persona allows it unattended.
         const u = this.unattendedPolicy().evaluate(gated, v.value);
-        return u.mode === "allow" ? { decision: "allow" } : { decision: "deny", reason: AWAY_REASON };
+        return u.mode === "allow" ? { decision: "allow" } : waits ? null : { decision: "deny", reason: AWAY_REASON };
       });
       this.refreshStatus();
       item.uncoveredCommands = undefined;
@@ -2487,7 +2497,7 @@ export class Session {
     const relay = () => commandDone.abort();
     if (tool.name === "bash") {
       signal.addEventListener("abort", relay, { once: true });
-      this.scriptCalls.set(tu.id, { signal: commandDone.signal, policy, unattended, parentId, tools });
+      this.scriptCalls.set(tu.id, { signal: commandDone.signal, policy, unattended, parentId, tools, waits });
     }
     const watched = await this.beforeChange(tool.name, v.value);
     const ctx = this.toolCtx(signal, tu.id);
@@ -2546,7 +2556,7 @@ export class Session {
     }
     if (call.signal.aborted) return { status: 403, body: "Interrupted by the user.\n" };
     const id = randomId("tu_sw", 8);
-    const block = await this.runOne({ id, name: tool.name, input }, call.policy, call.signal, call.unattended, call.parentId, call.tools, req.callId);
+    const block = await this.runOne({ id, name: tool.name, input }, call.policy, call.signal, call.unattended, call.parentId, call.tools, req.callId, call.waits);
     const content = (block as { content?: unknown }).content;
     const text = typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((b: { type: string; text?: string }) => (b.type === "text" && b.text ? [b.text] : [])).join("\n") : "";
     const item = this.items.find((it) => it.id === id);
@@ -2555,7 +2565,7 @@ export class Session {
     return { status: status === "done" ? 200 : status === "error" ? 422 : 403, body };
   }
 
-  private waitForApproval(id: string, signal: AbortSignal, info: PendingApproval, whenAway?: () => ApprovalBody): Promise<ApprovalBody | null> {
+  private waitForApproval(id: string, signal: AbortSignal, info: PendingApproval, whenAway?: WhenAway): Promise<ApprovalBody | null> {
     return new Promise((resolve) => {
       if (signal.aborted) return resolve(null);
       const onAbort = () => {
@@ -2698,7 +2708,7 @@ export class Session {
   }
 
   /** Wait for the user on a step's card; `whenAway` decides instead once nobody is at Swan. Null when interrupted or timed out. */
-  private async stepDecision(it: Extract<ChatItem, { kind: "tool_call" }>, rule: string, signal: AbortSignal, timeoutMs?: number, whenAway?: () => ApprovalBody): Promise<ApprovalBody | null> {
+  private async stepDecision(it: Extract<ChatItem, { kind: "tool_call" }>, rule: string, signal: AbortSignal, timeoutMs?: number, whenAway?: WhenAway): Promise<ApprovalBody | null> {
     it.status = "pending_approval";
     it.approvalReason = rule;
     this.syncItem(it);
@@ -2715,7 +2725,8 @@ export class Session {
    * One command of a playbook, as a command line on the run's page. Deny rules always apply. The
    * approval mode decides the rest: "never" is pre-approved, "always" waits for the user, and
    * "when-present" asks if someone is at Swan, otherwise follows whenAway. Without one, the
-   * persona's rules apply as for an agent, and its unattended rules when nobody can answer.
+   * persona's rules apply as for an agent, and its unattended rules when nobody can answer. In a goal,
+   * what they don't allow waits for the user instead of being refused.
    */
   async stepCommand(o: {
     line: string;
@@ -2724,6 +2735,8 @@ export class Session {
     timeoutMs?: number;
     whenAway: "deny" | "proceed";
     unattended: boolean;
+    goal: boolean;
+    check: boolean;
     signal: AbortSignal;
     started: () => void;
   }): Promise<{ code: number; stdout: string; stderr: string; itemId: string } | { denied: string; itemId: string }> {
@@ -2738,19 +2751,20 @@ export class Session {
     };
     const away = this.away();
     const unattended = o.unattended || away;
-    const base = this.policy(!o.unattended).evaluate(tool, input);
+    const base = this.policy(!o.unattended || o.goal).evaluate(tool, input);
     if (base.mode === "deny") return deny(`Denied by the persona's permission policy (${base.rule}).`, base.rule);
-    let ask: { rule: string; whenAway?: () => ApprovalBody } | null = null;
+    let ask: { rule: string; whenAway?: WhenAway } | null = null;
     const unattendedOk = () => this.unattendedPolicy().evaluate(tool, input).mode === "allow";
     if (o.approval === "always") ask = { rule: "playbook: approval always" };
     else if (o.approval === "when-present") {
-      if (away || o.unattended) {
-        if (o.whenAway === "deny") return deny("Nobody is at Swan, and this playbook doesn't proceed without you (whenAway: deny).", "playbook: when-present, away");
-      } else ask = { rule: "playbook: approval when present", whenAway: () => (o.whenAway === "proceed" ? { decision: "allow" } : { decision: "deny", reason: AWAY_REASON }) };
-    } else if (o.approval !== "never" && base.mode === "ask") {
+      const whenAway: WhenAway = () => (o.whenAway === "proceed" ? { decision: "allow" } : o.goal ? null : { decision: "deny", reason: AWAY_REASON });
       if (unattended) {
-        if (!unattendedOk()) return deny(`Not allowed in an unattended run (${base.rule}).`, `unattended run: ${base.rule}`);
-      } else ask = { rule: base.rule, whenAway: () => (unattendedOk() ? { decision: "allow" } : { decision: "deny", reason: AWAY_REASON }) };
+        if (o.whenAway === "deny" && o.goal) ask = { rule: "playbook: approval when present", whenAway };
+        else if (o.whenAway === "deny") return deny("Nobody is at Swan, and this playbook doesn't proceed without you (whenAway: deny).", "playbook: when-present, away");
+      } else ask = { rule: "playbook: approval when present", whenAway };
+    } else if (o.approval !== "never" && base.mode === "ask") {
+      if (unattended && !unattendedOk() && !o.goal) return deny(`Not allowed in an unattended run (${base.rule}).`, `unattended run: ${base.rule}`);
+      if (!unattended || !unattendedOk()) ask = { rule: base.rule, whenAway: () => (unattendedOk() ? { decision: "allow" } : o.goal ? null : { decision: "deny", reason: AWAY_REASON }) };
     }
     if (ask) {
       const d = await this.stepDecision(it, ask.rule, o.signal, o.approvalTimeoutMs, ask.whenAway);
@@ -2769,9 +2783,11 @@ export class Session {
     this.syncItem(it);
     o.started();
     const started = Date.now();
-    const timeoutMs = o.timeoutMs ?? this.deps.settings.bashTimeoutMs;
+    const timeoutMs = o.timeoutMs ?? Math.max(this.deps.settings.bashTimeoutMs, o.goal || o.check ? LONG_COMMAND_MS : 0);
     const r = await this.deps.runtime.execShell(this.container!, o.line, { cwd: this.workdir, timeoutMs, signal: o.signal, maxOutput: 4_000_000 });
-    const shown = [r.stdout.trimEnd(), r.stderr.trim() ? `[stderr]\n${r.stderr.trimEnd()}` : "", r.code === 124 ? `[timed out after ${timeoutMs} ms]` : "", `[exit code ${r.code}]`].filter(Boolean).join("\n");
+    // Said with its output, or an agent takes a test run that was cut off for a failed one.
+    if (r.timedOut) r.stderr = `${r.stderr.trimEnd()}\n[Swan stopped this command after ${showDuration(timeoutMs)}: it had not finished. Give it longer with .timeout("…").]`.trim();
+    const shown = [r.stdout.trimEnd(), r.stderr.trim() ? `[stderr]\n${r.stderr.trimEnd()}` : "", `[exit code ${r.code}]`].filter(Boolean).join("\n");
     Object.assign(it, { status: o.signal.aborted ? "interrupted" : r.code === 0 ? "done" : "error", output: truncateMiddle(shown, this.deps.settings.toolOutputLimit), isError: r.code !== 0, durationMs: Date.now() - started });
     this.syncItem(it);
     return { code: r.code, stdout: r.stdout, stderr: r.stderr, itemId: it.id };
@@ -2813,13 +2829,13 @@ export class Session {
     reachable?: (send: (text: string) => boolean) => void;
     /** In a goal: ask_user reaches the user, and it has the stages tool. */
     goal?: { askUser: (input: AskInput) => Promise<string>; stages: ToolDef };
-  }): Promise<{ ok: true; turns: number; itemId: string; unread: string[] } | { ok: false; error: string; limit?: boolean; temporary?: boolean; turns: number; itemId: string }> {
+  }): Promise<{ ok: true; turns: number; itemId: string; unread: string[] } | { ok: false; error: string; why: "temporary" | "limit" | "stopped" | "failed"; turns: number; itemId: string; unread: string[] }> {
     await this.stepReady();
     const e = this.epoch!;
     let model = { provider: e.model.provider, id: e.model.id } as { provider: string; id: string; effort?: Effort };
     if (o.model) {
       const slash = o.model.indexOf("/");
-      if (slash <= 0) return { ok: false, error: `model must be "provider/model"`, turns: 0, itemId: "" };
+      if (slash <= 0) return { ok: false, error: `model must be "provider/model"`, why: "failed", turns: 0, itemId: "", unread: [] };
       model = { provider: o.model.slice(0, slash), id: o.model.slice(slash + 1) };
     }
     const effort = this.deps.personas.get(this.personaId)?.config?.model?.effort;
@@ -2841,7 +2857,7 @@ export class Session {
     if (o.goal) defs.push(o.goal.stages);
     defs.push(o.resultTool);
     const it = this.stepItem("agent", { description: o.label, prompt: o.brief }, o.label);
-    const origin: Origin = { unattended: o.unattended, delivered: false };
+    const origin: Origin = { unattended: o.unattended, delivered: false, goal: !!o.goal };
     const maxTokens = this.deps.personas.get(this.personaId)?.config?.model?.maxTokens ?? DEFAULT_MAX_TOKENS;
     const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
     const messages: MessageParam[] = [];
@@ -2975,14 +2991,18 @@ export class Session {
       this.syncItem(it);
     };
     let out = await attempt();
-    if (resumed && out.kind === "error" && !o.hasResult() && !limit && !o.signal.aborted && !TEMPORARY_MODEL.test(out.text)) {
+    const unusable = () => out.kind === "error" && (!out.trouble || out.trouble === "rejected");
+    if (resumed && unusable() && !o.hasResult() && !limit && !o.signal.aborted) {
       // The kept context can't go on (refused): a fresh one is told where things stand.
       await fresh();
       out = await attempt();
     }
-    if (!o.hasResult() && !limit && !o.signal.aborted && (out.kind === "report" || out.kind === "error") && turns < o.maxTurns) {
+    if (!o.hasResult() && !limit && !o.signal.aborted && (out.kind === "report" || unusable()) && turns < o.maxTurns) {
       // One retry: the same context, told what is missing.
-      messages.push({ role: "user", content: "You ended without a valid answer. Call the `result` tool now with your answer in its required shape." });
+      const say = out.kind === "error" ? `Your last reply couldn't be used: ${out.text} Go on, and call the \`result\` tool when you are done.` : "You ended without a valid answer. Call the `result` tool now with your answer in its required shape.";
+      const end = messages.at(-1);
+      if (end?.role === "user") end.content = [...(typeof end.content === "string" ? [{ type: "text" as const, text: end.content }] : end.content), { type: "text", text: say }];
+      else messages.push({ role: "user", content: say });
       out = await attempt();
     }
     if (o.hasResult()) {
@@ -2991,17 +3011,17 @@ export class Session {
       await o.keep?.({ provider: model.provider, model: model.id, system, messages });
       return { ok: true, turns, itemId: it.id, unread };
     }
-    if (limit) {
-      finish("error", limit);
-      return { ok: false, error: limit, limit: true, turns, itemId: it.id };
-    }
-    if (o.signal.aborted || out.kind === "stopped") {
-      finish("interrupted", "Stopped");
-      return { ok: false, error: "The step was stopped.", turns, itemId: it.id };
-    }
-    const text = out.kind === "error" ? out.text : "The agent ended twice without a valid answer.";
-    finish("error", text);
-    return { ok: false, error: text, temporary: out.kind === "error" && TEMPORARY_MODEL.test(text), turns, itemId: it.id };
+    if (!limit && !o.signal.aborted && out.kind === "report" && turns >= o.maxTurns) limit = `the step's ${o.maxTurns} turns are used`;
+    // Its context as it is now, for whoever goes on with it.
+    if (!o.signal.aborted && messages.length) await o.keep?.({ provider: model.provider, model: model.id, system, messages });
+    const fail = (error: string, why: "temporary" | "limit" | "stopped" | "failed") => {
+      finish(why === "stopped" ? "interrupted" : "error", error);
+      return { ok: false as const, error, why, turns, itemId: it.id, unread };
+    };
+    if (limit) return fail(limit, "limit");
+    if (o.signal.aborted || out.kind === "stopped") return fail("The step was stopped.", "stopped");
+    if (out.kind === "error") return fail(out.text.replace(/^Sub-agent failed: /, ""), out.trouble === "temporary" ? "temporary" : "failed");
+    return fail("The agent ended twice without a valid answer.", "failed");
   }
 
   /**
@@ -3090,8 +3110,6 @@ function projectedTokens(c: { fixed: number; messages: MessageParam[]; contextTo
   const perToken = Math.min(5, Math.max(2.5, (c.fixed + before) / Math.max(1, c.contextTokens)));
   return c.contextTokens + Math.ceil((messageChars(c.messages.slice(c.measuredAt)) + incoming) / perToken);
 }
-
-const TEMPORARY_MODEL = /\b(overloaded|rate.?limit|429|5\d\d|timed? ?out|ECONNRESET|network|fetch failed)\b/i;
 
 /** An agent step's context, kept so a later try goes on in it (with the same model only: reasoning doesn't move). */
 export interface StepContext {

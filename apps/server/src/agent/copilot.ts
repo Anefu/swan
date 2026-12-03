@@ -7,7 +7,7 @@ import { paths, type ProviderConfig } from "../settings.js";
 import { networkEnv } from "../network.js";
 import { errMsg, log, randomId, sha256Hex } from "../util.js";
 import { loadCopilotSdk } from "./copilot-sdk.js";
-import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ToolUse, type TurnCallbacks, type TurnRequest, type TurnResult } from "./providers.js";
+import { ProviderError, systemText, troubleOfStatus, type ProviderTrouble, type ContentBlockParam, type MessageParam, type ToolUse, type TurnCallbacks, type TurnRequest, type TurnResult } from "./providers.js";
 
 /*
  * GitHub Copilot as a model provider, through the official Copilot SDK (the only sanctioned way
@@ -66,6 +66,14 @@ interface SdkSessionState {
 }
 
 /** answersPending found the runtime no longer waiting for our results; rebuild instead. */
+/** What a session.error is about, from its typed fields. */
+export function sessionTrouble(d: { errorType?: string; statusCode?: number }): ProviderTrouble | undefined {
+  if (d.errorType === "rate_limit") return "temporary";
+  if (d.errorType === "quota") return "quota";
+  if (d.errorType === "authentication" || d.errorType === "authorization") return "auth";
+  return troubleOfStatus(d.statusCode);
+}
+
 class StaleAnswer extends Error {}
 
 // Proxy / CA / GitHub-host settings the runtime (and the gh CLI it may call) needs on this host.
@@ -204,8 +212,9 @@ export class CopilotProvider {
     if (!token && !this.cfg.useLoggedInUser)
       throw new ProviderError(
         `Copilot is not signed in: add ${this.secretName} to secrets.yaml (a fine-grained PAT from your personal account with the "Copilot Requests" permission; read live), or set useLoggedInUser: true on the ${this.name} provider to use your GitHub CLI login (\`gh auth login\`).`,
+        "auth",
       );
-    if (token?.startsWith("ghp_")) throw new ProviderError("Copilot does not accept classic ghp_ tokens; use a fine-grained PAT (github_pat_) with the \"Copilot Requests\" permission.");
+    if (token?.startsWith("ghp_")) throw new ProviderError("Copilot does not accept classic ghp_ tokens; use a fine-grained PAT (github_pat_) with the \"Copilot Requests\" permission.", "auth");
     const key = token ? sha256Hex(token).slice(0, 12) : "logged-in-user";
     for (let attempt = 0; ; attempt++) {
       let pending = this.clients.get(key);
@@ -225,13 +234,13 @@ export class CopilotProvider {
       try {
         entry = await pending;
       } catch (e) {
-        throw e instanceof ProviderError ? e : new ProviderError(`Could not start the Copilot runtime: ${errMsg(e)}`);
+        throw e instanceof ProviderError ? e : new ProviderError(`Could not start the Copilot runtime: ${errMsg(e)}`, "temporary");
       }
       if (!entry.retired && clientAlive(entry.client)) return entry;
       // The runtime died (crash, external kill) since it was started: replace it.
       if (this.clients.get(key) === pending) this.clients.delete(key);
       void this.retire(entry, "the Copilot runtime exited");
-      if (attempt >= 1) throw new ProviderError("The Copilot runtime exited right after starting; check the harness log.");
+      if (attempt >= 1) throw new ProviderError("The Copilot runtime exited right after starting; check the harness log.", "temporary");
     }
   }
 
@@ -263,12 +272,13 @@ export class CopilotProvider {
         status = await client.getAuthStatus();
       } catch (e) {
         await bounded(client.stop()).catch(() => {});
-        throw new ProviderError(`Copilot could not check its sign-in: ${errMsg(e)}`);
+        throw new ProviderError(`Copilot could not check its sign-in: ${errMsg(e)}`, "temporary");
       }
       if (!status.isAuthenticated) {
         await bounded(client.stop()).catch(() => {});
         throw new ProviderError(
           `Copilot is not signed in (useLoggedInUser). ${LOGGED_IN_HELP} Run \`gh auth login\`, or add ${this.secretName} (a fine-grained PAT with the "Copilot Requests" permission) to secrets.yaml.${status.statusMessage ? ` Runtime said: ${status.statusMessage}` : ""}`,
+          "auth",
         );
       }
       const who = status.login ? ` as ${status.login}` : "";
@@ -295,7 +305,7 @@ export class CopilotProvider {
   private async retire(e: ClientEntry, why: string) {
     if (e.retired) return;
     e.retired = true;
-    const err = new ProviderError(`Copilot turn stopped: ${why}. Send your message again to continue (earlier turns are replayed).`);
+    const err = new ProviderError(`Copilot turn stopped: ${why}. Send your message again to continue (earlier turns are replayed).`, "temporary");
     for (const fail of [...e.active]) fail(err);
     for (const [id, st] of [...this.sessions]) {
       if (st.entry !== e) continue;
@@ -408,7 +418,7 @@ export class CopilotProvider {
         enableSessionTelemetry: false,
       });
     } catch (e) {
-      throw new ProviderError(`Copilot could not start a session: ${errMsg(e)}`);
+      throw new ProviderError(`Copilot could not start a session: ${errMsg(e)}`, "temporary");
     }
   }
 
@@ -506,7 +516,7 @@ export class CopilotProvider {
       const fresh = this.track(entry, session, configKey);
       try {
         this.checkCurrent(req, gen);
-        if (entry.retired) throw new ProviderError("Copilot runtime was replaced while starting the session; send the message again.");
+        if (entry.retired) throw new ProviderError("Copilot runtime was replaced while starting the session; send the message again.", "temporary");
       } catch (e) {
         await this.dispose(fresh);
         throw e;
@@ -702,7 +712,7 @@ export class CopilotProvider {
       // A stopped client or crashed runtime clears our listener without a word: poll for it.
       const watchdog = setInterval(() => {
         if (sessionGone(st.session) || !clientAlive(st.entry.client))
-          fail(new ProviderError("The Copilot runtime connection was lost mid-turn. Send your message again to continue (earlier turns are replayed)."));
+          fail(new ProviderError("The Copilot runtime connection was lost mid-turn. Send your message again to continue (earlier turns are replayed).", "temporary"));
       }, WATCHDOG_MS);
       watchdog.unref?.();
 
@@ -776,7 +786,7 @@ export class CopilotProvider {
               else notices.push(`Copilot: ${ev.data.message}`);
               break;
             case "session.error":
-              fail(new ProviderError(`Copilot: ${ev.data.message}${ev.data.errorCode ? ` (${ev.data.errorCode})` : ""}`));
+              fail(new ProviderError(`Copilot: ${ev.data.message}${ev.data.errorCode ? ` (${ev.data.errorCode})` : ""}`, sessionTrouble(ev.data)));
               break;
             case "session.idle":
               if (toolUses.length) {
@@ -787,7 +797,7 @@ export class CopilotProvider {
           }
         });
       } catch (e) {
-        return fail(new ProviderError(`Copilot session is not usable: ${errMsg(e)}`));
+        return fail(new ProviderError(`Copilot session is not usable: ${errMsg(e)}`, "temporary"));
       }
 
       if (req.signal.aborted) return onAbort();

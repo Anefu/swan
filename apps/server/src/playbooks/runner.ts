@@ -15,8 +15,31 @@ import type { Comment, RunFiles, RecordEntry, SavedState } from "./store.js";
 
 export type Approval = "always" | "when-present" | "never";
 
-/** An error that is probably temporary (network, 5xx, an expired sign-in): the run pauses instead of failing. */
-export class TemporaryError extends Error {}
+/**
+ * An error that is probably temporary (network, 5xx, an expired sign-in): the run waits instead of
+ * failing. `auto`: nothing was done, so the step is tried again by itself a few times first.
+ */
+export class TemporaryError extends Error {
+  constructor(
+    message: string,
+    readonly auto = false,
+    readonly action?: string, // what the button says
+  ) {
+    super(message);
+  }
+}
+
+/** An agent step that ended without an answer; what it did is in its kept context. */
+export class StepError extends Error {
+  constructor(
+    message: string,
+    readonly why: "temporary" | "limit" | "stopped" | "failed",
+    readonly turns = 0,
+    readonly unread: string[] = [],
+  ) {
+    super(message);
+  }
+}
 
 export interface CommandRequest {
   line: string;
@@ -25,6 +48,10 @@ export interface CommandRequest {
   timeoutMs?: number;
   whenAway: "deny" | "proceed";
   unattended: boolean;
+  /** A goal's command: what would ask waits for the user, however long, and it may run for half an hour. */
+  goal: boolean;
+  /** One of an agent step's checks: a failure is the agent's to look at, whatever it says. */
+  check: boolean;
   signal: AbortSignal;
   /** Called once the command is cleared to run (after any approval): from here it may have had effects. */
   started: () => void;
@@ -108,7 +135,8 @@ export interface RunEnv {
   decisions(): Promise<Decision[]>;
   /** These answers were read by steps that will run again: decisions() returns them once more. */
   redeliver?(suggestionIds: string[]): Promise<void>;
-  playbook(name: string, inputs: Record<string, unknown>, signal: AbortSignal): Promise<{ status: RunStatus; value?: unknown; reason?: string }>;
+  /** `o.id`: a run it already started before a restart; `o.started` hears the id of a new one. */
+  playbook(name: string, inputs: Record<string, unknown>, signal: AbortSignal, o?: { id?: string; started: (id: string) => Promise<void> }): Promise<{ status: RunStatus; value?: unknown; reason?: string }>;
   /** Model spend of this run: over the last 7 days and in total (null: some of it has no price). */
   spend(): { week: number | null; total: number | null };
   now(): number;
@@ -123,6 +151,8 @@ export interface RunEnv {
   said?(o: { asked?: string; detail?: string; chose?: string; text?: string }): void;
   /** Tests answer here instead of a user. */
   reply?(need: Omit<RunNeed, "id">): Promise<Reply | null>;
+  /** The same for a pause: true resumes, false ends the run as failed. */
+  onPause?(what: string): boolean;
 }
 
 export interface RunHooks {
@@ -141,7 +171,11 @@ const DEFAULT_TURNS = 500;
 const GOAL_TIME = 30 * 86_400_000; // a goal waits for reviewers, and for you
 const GOAL_TURNS = 2000;
 const DEFAULT_AGENT_TURNS = 60;
+const GOAL_AGENT_TURNS = 200;
 const MAX_CALLS_PER_SEGMENT = 5_000; // a record longer than this needs checkpoint()
+const GOAL_CALLS = 20_000; // a merge request may be open for weeks
+const RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000]; // a temporary error is tried again after these, then waits for the user
+const STEPS_KEPT = 400;
 const CALLS_AFTER_LIMIT = 20; // a body that keeps calling after a limit is stopped
 const ITERATIONS_KEPT = 200;
 const OUTPUT_KEPT = 1_000_000; // stdout a step can return, and the record keeps
@@ -207,6 +241,9 @@ function actionsOf(raw: unknown): { id: string; label: string }[] {
   return out;
 }
 
+/** A replay that went another way than the record. */
+class ReplayError extends FatalError {}
+
 class Restart extends Error {
   constructor(readonly pb: Playbook) {
     super("restart with a new version");
@@ -224,6 +261,13 @@ export class PlaybookRun {
   private iterations: RunIteration[] = [];
   private engine: Engine | null = null;
   private abort = new AbortController();
+  private pass = new AbortController(); // this pass of the body: aborted when it failed while calls were still open
+  private open = new Set<Promise<unknown>>(); // calls not answered yet
+  private before: Playbook | null = null; // the version a goal goes back to when the new one takes another path
+  private refused = false; // a test ended it at a pause
+  private moreCalls = 0;
+  private pausedSince: string | undefined; // it was waiting with an error when Swan stopped
+  private retries = new Set<() => void>(); // steps waiting to try again: wake() ends the wait
   private stopping = false;
   private ending: string | null = null;
   private limitHit: string | null = null;
@@ -244,6 +288,7 @@ export class PlaybookRun {
   private comments: Comment[] = []; // said on its page and not read yet, or being read by the agent at work
   private steer: ((text: string) => boolean) | null = null; // the agent at work
   private given = new Map<string, Reply[]>(); // answers from before a restart, by question: not asked twice
+  private children = new Map<string, string>(); // runs it was waiting for when it started again from the top
   private claimed = false; // this pass of the body has called nextStage()
   private checkStarted = 0;
   private busyAgents = new Set<string>(); // named agents at work
@@ -254,6 +299,7 @@ export class PlaybookRun {
     private env: RunEnv,
     private hooks: RunHooks,
   ) {
+    if (summary.need?.kind === "paused") this.pausedSince = summary.need.since;
     this.summary = { ...summary, need: undefined }; // whatever it still waits for is asked again
     this.turnsUsed = summary.turnsUsed ?? 0;
   }
@@ -304,14 +350,20 @@ export class PlaybookRun {
     this.comments = [...(await this.files.loadComments()).map(({ steered: _s, ...c }) => c), ...this.comments];
     this.state = this.saved ? this.saved.state : withDefaults(this.stateFields, {}, "state");
     if (this.saved && this.saved.hash !== this.pb.hash) this.pb = await this.hooks.version(this.saved.hash);
+    await this.fromTop();
+    if (!this.iterations.length) this.iterations.push({ n: this.saved?.n ?? 0, startedAt: nowIso(), summary: "", steps: [] });
+  }
+
+  /** After a checkpoint the body starts again from the top with its state; a wait it was in still counts. */
+  private async fromTop() {
     if (this.saved?.n) {
-      // Restart from the top after a checkpoint; a wait it was in still counts.
       const last = this.record.at(-1);
       if (last?.kind === "sleep" && !last.done && last.wakeAt) this.pendingWake = { t: Date.parse(last.wakeAt), onAnswer: !(last.input as { until?: string } | undefined)?.until };
       // Answers read since that checkpoint go back first: the steps acting on them may not have finished.
       const read = this.record.filter((e) => e.kind === "decisions" && e.done).flatMap((e) => (e.result as Decision[] | undefined) ?? []);
       if (read.length) await this.env.redeliver?.(read.map((d) => d.suggestion));
       for (const e of this.record) {
+        if (e.kind === "playbook" && !e.done && e.ref) this.children.set(e.key, e.ref);
         if (!e.done || !e.result) continue;
         if (e.kind === "ask") this.given.set(e.key, [...(this.given.get(e.key) ?? []), e.result as Reply]);
         if (e.kind === "comments") this.comments.unshift(...(e.result as Comment[]));
@@ -319,7 +371,6 @@ export class PlaybookRun {
       this.record = [];
       await this.files.resetRecord();
     }
-    if (!this.iterations.length) this.iterations.push({ n: this.saved?.n ?? 0, startedAt: nowIso(), summary: "", steps: [] });
   }
 
   private async drive() {
@@ -338,8 +389,13 @@ export class PlaybookRun {
       this.seq = 0;
       this.accepted = false;
       this.claimed = false;
+      this.pass = new AbortController();
       const noCheckout = await this.ownCheckout();
-      if (noCheckout !== null) return this.stopping ? this.finish("stopped", "Stopped by you") : this.finish("failed", noCheckout);
+      if (noCheckout !== null) {
+        if (!this.stopping) await this.waitAfterError(noCheckout);
+        if (this.stopping) return this.finish("stopped", "Stopped by you");
+        continue;
+      }
       this.replaying = this.record.length > 0;
       this.engine = await Engine.create((k, a) => this.call(k, a), (t) => this.logLine(t));
       let r: EngineResult;
@@ -352,6 +408,12 @@ export class PlaybookRun {
           continue;
         }
         if (this.stopping) return this.finish("stopped", "Stopped by you");
+        if (e instanceof ReplayError && this.before) {
+          this.pb = this.before;
+          this.before = null;
+          this.addStep("log", "The new version takes another path before this point, so the goal goes on with the one it started with. Start the goal again to use the new one.", undefined, "done");
+          continue;
+        }
         if (e instanceof FatalError) return this.finish("failed", e.message);
         throw e;
       } finally {
@@ -359,11 +421,110 @@ export class PlaybookRun {
         this.engine = null;
       }
       if (this.stopping) return this.finish("stopped", "Stopped by you");
+      if (r.ok || r.ended) this.takeVersion();
       if (r.ended || this.ending !== null) return this.finish("done", r.ended?.reason ?? this.ending ?? "", r.ended?.reason ?? this.ending);
       if (r.ok) return this.finish("done", r.value === null || r.value === undefined ? "Finished" : oneLine(typeof r.value === "string" ? r.value : JSON.stringify(r.value), 200), r.value);
       const where = r.error?.line ? ` (line ${r.error.line})` : "";
-      return this.finish("failed", `${r.error?.name && r.error.name !== "Error" ? `${r.error.name}: ` : ""}${r.error?.message ?? "failed"}${where}`);
+      const text = `${r.error?.name && r.error.name !== "Error" ? `${r.error.name}: ` : ""}${r.error?.message ?? "failed"}${where}`;
+      if (!this.summary.goal) return this.finish("failed", text);
+      await this.retryFrom(r.error!, text);
+      if (this.refused) return this.finish("failed", text);
+      if (this.stopping) return this.finish("stopped", "Stopped by you");
     }
+  }
+
+  /**
+   * An error nothing caught would end a goal that may be days old. It waits for the user instead, and
+   * Try again replays what is done and makes the call that failed once more, with the playbook's newest
+   * version if that takes the same path.
+   */
+  private async retryFrom(error: { name: string; message: string }, text: string) {
+    // Calls still open in other branches end with this pass; the next one makes them again.
+    const open = this.record.filter((e) => !e.done).map((e) => [e, e.phase] as const);
+    this.pass.abort();
+    await Promise.allSettled([...this.open]);
+    this.pass = new AbortController();
+    for (const [e, phase] of open) {
+      Object.assign(e, { done: false, phase });
+      delete e.result;
+      delete e.error;
+    }
+    if (this.before) {
+      if (this.seq >= this.record.length) this.takeVersion();
+      else {
+        this.pb = this.before;
+        this.before = null;
+      }
+    }
+    await this.waitAfterError(text, this.failedCall(error) >= 0 || !!this.saved?.n ? undefined : "The playbook itself failed: save a corrected version, then try again.");
+    if (this.stopping || this.refused) return;
+    this.limitHit = null;
+    this.callsAfterLimit = 0;
+    if (this.saved?.n) await this.fromTop();
+    else {
+      const at = this.failedCall(error);
+      const e = this.record[at];
+      if (e) {
+        if (e.kind === "agent") e.again = error.message;
+        Object.assign(e, { done: false, phase: undefined, at: nowIso() });
+        delete e.result;
+        delete e.error;
+        this.record.length = Math.max(at + 1, Math.min(e.next ?? at + 1, this.record.length));
+      }
+      await this.files.rewriteRecord(this.record);
+    }
+    const latest = await this.hooks.latest().catch(() => null);
+    if (latest && latest.hash !== this.pb.hash) {
+      this.before = this.pb;
+      this.pb = latest;
+    }
+  }
+
+  /** The call an uncaught error came from: the last one that failed with it, or whose answer was no good. */
+  private failedCall(error: { name: string; message: string }): number {
+    const at = this.record.findLastIndex((e) => e.error?.name === error.name && e.error.message === error.message);
+    if (at >= 0) return at;
+    if (error.name === "TimeoutError") return this.record.findLastIndex((e) => (e.input as { poll?: boolean } | undefined)?.poll === true);
+    return ["OutputError", "CheckError"].includes(error.name) ? this.record.findLastIndex((e) => e.kind === "run" && e.done) : -1;
+  }
+
+  /** The goal goes on with the version just tried: what came before it is the same in both. */
+  private takeVersion() {
+    if (!this.before) return;
+    this.before = null;
+    const l = this.summary.limits;
+    const n = limitsOf(this.pb);
+    const limits = Object.fromEntries(Object.entries(n).map(([k, v]) => [k, Math.max(v as number, l[k as keyof typeof l] ?? 0)])) as unknown as RunSummary["limits"];
+    this.set({ hash: this.pb.hash, limits });
+    if (this.saved) {
+      this.saved.hash = this.pb.hash;
+      void this.files.saveState(this.saved);
+    }
+    this.addStep("log", `Now running the new version of ${this.summary.playbook}`, undefined, "done");
+  }
+
+  /** Wait with an error until the user resumes or stops the run. */
+  private async waitAfterError(text: string, hint?: string) {
+    const since = this.pausedSince;
+    this.pausedSince = undefined;
+    if (!since) this.addStep("error", text, undefined, "error");
+    await this.pausedFor(text, { action: "Try again", hint, since, quiet: !!since });
+    if (!this.refused) await this.gateOpen().catch(() => {});
+  }
+
+  private async pausedFor(what: string, o: { action?: string; hint?: string; since?: string; quiet?: boolean } = {}) {
+    this.resumeGate ??= gate();
+    if (!this.needs.some((n) => n.id === "paused")) this.needs.push({ id: "paused", kind: "paused", what, ...(o.hint ? { detail: o.hint } : {}), ...(o.action ? { action: o.action } : {}), since: o.since ?? nowIso() });
+    if (this.env.onPause) {
+      if (this.env.onPause(what)) this.resume();
+      else {
+        this.refused = true;
+        this.engine?.kill(new FatalError(what));
+      }
+      return;
+    }
+    this.showNeed({ status: "paused", statusDetail: o.hint ? `${what}. ${o.hint}` : o.action ? what : `${what} · Resume retries the step` });
+    if (!o.quiet) await this.notifySafe(`Paused: ${what}`);
   }
 
   /** A goal with a repository works in a worktree of its own, made once, before its first step. */
@@ -409,16 +570,17 @@ export class PlaybookRun {
 
   /** Resume a paused run; Resume after a temporary error retries the step. */
   resume() {
-    if (this.summary.status !== "paused") return;
     const g = this.resumeGate;
+    if (!g) return;
     this.resumeGate = null;
     this.unneed("paused");
-    this.set({ status: this.wakeEarly ? "sleeping" : "running", statusDetail: undefined });
-    g?.resolve();
+    this.set({ status: this.wakeEarly ? "sleeping" : this.needs.length ? "waiting" : "running", statusDetail: undefined });
+    g.resolve();
   }
 
   /** A sleeping run wakes now ("Run now" on its page). */
   wake() {
+    for (const now of [...this.retries]) now();
     this.wakeEarly?.();
   }
 
@@ -573,7 +735,8 @@ export class PlaybookRun {
     const cur = this.iterations.at(-1)!;
     const step: RunStep = { id: randomId("st_", 4), kind, label: oneLine(label, 300), ...(detail ? { detail: truncateMiddle(detail, 4000) } : {}), status, at: nowIso() };
     cur.steps.push(step);
-    if (cur.steps.length > 400) cur.steps.splice(0, cur.steps.length - 400);
+    // Polling goes first, so what a person did and what was decided stays.
+    while (cur.steps.length > STEPS_KEPT) cur.steps.splice(Math.max(0, cur.steps.findIndex((s) => s.kind === "run" || s.kind === "sleep")), 1);
     this.stepsChanged(cur);
     return step;
   }
@@ -617,18 +780,27 @@ export class PlaybookRun {
 
   // ---------- calls from the body ----------
 
-  private async call(kind: string, args: unknown): Promise<unknown> {
+  private call(kind: string, args: unknown): Promise<unknown> {
+    const p = this.answer(kind, args);
+    this.open.add(p);
+    const done = () => void this.open.delete(p);
+    p.then(done, done);
+    return p;
+  }
+
+  private async answer(kind: string, args: unknown): Promise<unknown> {
     if (this.stopping) throw new HostError("StopError", "The run was stopped.");
     if (this.ending !== null) throw new HostError("PlaybookError", "The run has ended (end() was called).");
     if (this.limitHit) {
       if (++this.callsAfterLimit > CALLS_AFTER_LIMIT) throw new FatalError(this.limitHit);
       throw new HostError("LimitError", this.limitHit);
     }
+    if (kind === "again") return this.nextPoll();
     const seq = this.seq++;
     const key = callKey(kind, args);
     const rec = this.record[seq];
     if (rec) {
-      if (rec.kind !== kind || rec.key !== key) throw new FatalError(`On resume the playbook made a different call at step ${seq + 1} (recorded ${rec.kind}, now ${kind}); it can't continue from its record.`);
+      if (rec.kind !== kind || rec.key !== key) throw new ReplayError(`On resume the playbook made a different call at step ${seq + 1} (recorded ${rec.kind}, now ${kind}); it can't continue from its record.`);
       if (rec.done) {
         if (seq === this.record.length - 1) this.replaying = false;
         if (kind === "decisions") this.noteAccepted(rec.result);
@@ -638,20 +810,42 @@ export class PlaybookRun {
         return rec.result;
       }
       this.replaying = false;
+      this.takeVersion();
       return this.resumeEntry(rec, args);
     }
     this.replaying = false;
-    if (seq >= MAX_CALLS_PER_SEGMENT) return this.hitLimit(`${MAX_CALLS_PER_SEGMENT} calls without a checkpoint(): a long-running loop needs checkpoint() in each iteration.`);
-    const over = this.overLimit();
-    if (over) return this.hitLimit(over);
+    this.takeVersion();
+    const calls = (this.summary.goal ? GOAL_CALLS : MAX_CALLS_PER_SEGMENT) + this.moreCalls;
+    if (seq >= calls && (await this.hitLimit(`${calls} calls without a checkpoint(): a long-running loop needs checkpoint() in each iteration.`))) this.moreCalls += GOAL_CALLS;
+    for (let over = this.overLimit(); over; over = this.overLimit()) if (await this.hitLimit(over)) this.moreLimits();
     const entry: RecordEntry = { seq, kind, key, at: nowIso(), done: false };
-    if (kind !== "now" && kind !== "decisions") entry.input = kind === "run" ? { line: commandLine((args as { strings: string[] }).strings, (args as { values: unknown[] }).values) } : args;
+    if ((kind !== "now" || args) && kind !== "decisions") entry.input = kind === "run" ? { line: commandLine((args as { strings: string[] }).strings, (args as { values: unknown[] }).values) } : args;
     this.record.push(entry);
     await this.files.appendRecord(entry);
     return this.execute(entry, args);
   }
 
-  private async hitLimit(msg: string): Promise<never> {
+  /**
+   * A run() with until() polls again: the round that is over leaves the record, so it can poll for weeks.
+   * Only while nothing else was called meanwhile.
+   */
+  private async nextPoll() {
+    const at = this.record.findLastIndex((e) => (e.input as { poll?: boolean } | undefined)?.poll === true);
+    const round = this.record.slice(at + 1);
+    if (at < 0 || this.seq !== this.record.length || round.map((e) => e.kind).join() !== "run,now,sleep" || round.some((e) => !e.done)) return null;
+    this.record.length = this.seq = at + 1;
+    await this.files.truncateRecord(this.record);
+    return null;
+  }
+
+  /** A goal waits for the user to say go on (true); any other run gets a LimitError. */
+  private async hitLimit(msg: string): Promise<boolean> {
+    if (this.summary.goal) {
+      this.addStep("error", `Limit reached: ${msg}`, undefined, "error");
+      await this.pausedFor(msg, { action: "Go on" });
+      await this.gateOpen();
+      return true;
+    }
     this.limitHit = msg;
     this.addStep("error", `Limit reached: ${msg}`, undefined, "error");
     throw new HostError("LimitError", msg);
@@ -662,6 +856,19 @@ export class PlaybookRun {
     if (this.env.now() - Date.parse(this.summary.startedAt) > l.timeMs) return `the run's time limit (${showDuration(l.timeMs)}) is reached`;
     if (this.turnsUsed >= l.turns) return `the run's ${l.turns} agent turns are used`;
     return this.overSpend();
+  }
+
+  /** The user said go on: as much again as the playbook gives from the start. */
+  private moreLimits() {
+    const l = { ...this.summary.limits };
+    const base = limitsOf(this.pb);
+    const s = this.env.spend();
+    const age = this.env.now() - Date.parse(this.summary.startedAt);
+    if (age > l.timeMs) l.timeMs = age + base.timeMs;
+    if (this.turnsUsed >= l.turns) l.turns = this.turnsUsed + base.turns;
+    if (l.usd !== undefined && (s.total ?? 0) >= l.usd) l.usd = s.total! + (base.usd ?? l.usd);
+    if (l.usdPerWeek !== undefined && (s.week ?? 0) >= l.usdPerWeek) l.usdPerWeek = s.week! + (base.usdPerWeek ?? l.usdPerWeek);
+    this.set({ limits: l });
   }
 
   private overSpend(): string | null {
@@ -675,31 +882,35 @@ export class PlaybookRun {
   /** A deadline that aborts a wait when the run's time limit comes first. */
   private deadline(): { signal: AbortSignal; clear: () => void; why: () => string | null } {
     const ac = new AbortController();
-    const end = Date.parse(this.summary.startedAt) + this.summary.limits.timeMs;
+    const pass = this.pass.signal;
     const onStop = () => ac.abort();
     this.abort.signal.addEventListener("abort", onStop, { once: true });
+    pass.addEventListener("abort", onStop, { once: true });
     let timedOut = false;
-    const timer = this.env.timer(end, ac.signal).then(
-      () => {
-        timedOut = true;
-        ac.abort();
-      },
-      () => {},
-    );
-    void timer;
+    // A goal's time limit is looked at between calls, where it can wait for the user.
+    if (!this.summary.goal)
+      void this.env.timer(Date.parse(this.summary.startedAt) + this.summary.limits.timeMs, ac.signal).then(
+        () => {
+          timedOut = true;
+          ac.abort();
+        },
+        () => {},
+      );
     return {
       signal: ac.signal,
       clear: () => {
         this.abort.signal.removeEventListener("abort", onStop);
+        pass.removeEventListener("abort", onStop);
         if (!ac.signal.aborted) ac.abort();
       },
-      why: () => (this.stopping ? "stopped" : timedOut ? `the run's time limit (${showDuration(this.summary.limits.timeMs)}) is reached` : null),
+      why: () => (this.stopping || pass.aborted ? "stopped" : timedOut ? `the run's time limit (${showDuration(this.summary.limits.timeMs)}) is reached` : null),
     };
   }
 
   private async settle(entry: RecordEntry, result: unknown) {
     entry.done = true;
     entry.result = result;
+    entry.next = this.record.length;
     await this.files.appendRecord(entry);
     return result;
   }
@@ -707,30 +918,55 @@ export class PlaybookRun {
   private async settleError(entry: RecordEntry, e: HostError): Promise<never> {
     entry.done = true;
     entry.error = { name: e.kind, message: e.message, ...(e.extra ? { extra: e.extra } : {}) };
+    entry.next = this.record.length;
     await this.files.appendRecord(entry);
     throw e;
   }
 
   /** While paused (by the user or a temporary error), calls wait here. */
   private async gateOpen() {
-    while (this.resumeGate && !this.stopping) await this.resumeGate.promise;
-    if (this.stopping) throw new HostError("StopError", "The run was stopped.");
+    const pass = this.pass.signal;
+    while (this.resumeGate && !this.stopping && !pass.aborted) {
+      await Promise.race([this.resumeGate.promise, new Promise<void>((res) => pass.addEventListener("abort", () => res(), { once: true }))]);
+    }
+    if (this.stopping || pass.aborted) throw new HostError("StopError", "The run was stopped.");
   }
 
-  /** Run `fn`; a temporary error pauses the run and Resume retries it. */
+  /** Run `fn`; after a temporary error it is tried again, by itself where that is safe, then when the user resumes. */
   private async retrying<T>(step: RunStep | null, fn: () => Promise<T>): Promise<T> {
-    for (;;) {
+    for (let tried = 0; ; ) {
       await this.gateOpen();
       try {
+        if (step?.status === "waiting") this.endStep(step, "running", "");
         return await fn();
       } catch (e) {
-        if (!(e instanceof TemporaryError) || this.stopping) throw e;
-        this.resumeGate ??= gate();
-        if (step) this.endStep(step, "waiting", `Paused: ${e.message}`);
-        this.needs.push({ id: "paused", kind: "paused", what: e.message, since: nowIso() });
-        this.showNeed({ status: "paused", statusDetail: `${e.message} · Resume retries the step` });
-        await this.notifySafe(`${this.summary.playbook} paused: ${e.message}`);
+        if (!(e instanceof TemporaryError) || this.stopping || this.pass.signal.aborted) throw e;
+        const wait = e.auto ? RETRY_MS[tried++] : undefined;
+        if (step) this.endStep(step, "waiting", `${wait ? "Trying again soon" : "Paused"}: ${e.message}`);
+        if (wait) await this.tryLater(e.message, wait);
+        else {
+          tried = 0;
+          await this.pausedFor(e.message, { action: e.action });
+        }
       }
+    }
+  }
+
+  private async tryLater(why: string, ms: number) {
+    const t = this.env.now() + ms;
+    const ac = new AbortController();
+    const end = () => ac.abort();
+    const signals = [this.abort.signal, this.pass.signal];
+    for (const s of signals) s.addEventListener("abort", end, { once: true });
+    this.retries.add(end);
+    const { waitingOn } = this.summary;
+    this.set({ status: "sleeping", wakeAt: new Date(t).toISOString(), statusDetail: undefined, waitingOn: { what: oneLine(`${why}. Trying again by itself`, 200), since: nowIso() } });
+    try {
+      await this.env.wait(t, ac.signal).catch(() => {});
+    } finally {
+      this.retries.delete(end);
+      for (const s of signals) s.removeEventListener("abort", end);
+      if (!this.stopping) this.set({ ...(this.summary.status === "sleeping" ? { status: "running" as const } : {}), wakeAt: undefined, waitingOn });
     }
   }
 
@@ -744,15 +980,16 @@ export class PlaybookRun {
     const goesOn = entry.kind === "agent" ? !!entry.ref : !!this.summary.checks?.list.some((c) => c.status === "running");
     if (!goesOn && ((entry.kind === "run" && entry.phase === "executing") || entry.kind === "agent")) {
       // It may have done its work: don't repeat it without the user.
-      this.resumeGate ??= gate();
-      this.needs.push({ id: "paused", kind: "paused", what: "Swan stopped during a step", since: nowIso() });
-      this.showNeed({ status: "paused", statusDetail: `Swan stopped while this step ran: ${entry.kind === "run" ? oneLine(String((entry.input as { line?: string })?.line ?? ""), 80) : "an agent step"}. Resume runs it again; Stop ends the run.` });
+      const since = this.pausedSince;
+      this.pausedSince = undefined;
+      await this.pausedFor(entry.kind === "run" ? `Swan stopped while it ran ${oneLine(String((entry.input as { line?: string })?.line ?? ""), 80)}` : "Swan stopped during an agent step", { action: "Run it again", hint: "It may have finished.", since, quiet: true });
     }
     entry.phase = undefined;
     return this.execute(entry, args);
   }
 
   private async execute(entry: RecordEntry, args: unknown): Promise<unknown> {
+    this.pausedSince = undefined;
     try {
       switch (entry.kind) {
         case "now":
@@ -763,16 +1000,19 @@ export class PlaybookRun {
           return await this.doAgent(entry, args as AgentArgs);
         case "checks":
           this.setChecks(args as ChecksArgs);
-          return this.settle(entry, null);
+          return this.settle(entry, (args as ChecksArgs).names ? { skip: this.summary.skipChecks ?? [] } : null);
         case "ask":
           return await this.doAsk(entry, args as AskArgs);
         case "stuck": {
           const a = args as { check: string; output: string; tries: number };
           const what = `${a.check} still failing after ${a.tries} ${a.tries === 1 ? "try" : "tries"}`;
           const step = this.addStep("ask", `Stuck: ${what}`, a.output, "waiting");
-          const r = (await this.waitReply({ kind: "stuck", what, detail: a.output, since: entry.at })) ?? {};
-          this.endStep(step, "done", undefined, { label: oneLine(`Stuck: ${what} → ${r.comment ? `“${r.comment}”` : "try again"}`, 300) });
-          return this.settle(entry, r);
+          const without = `Go on without ${a.check}`.slice(0, 80);
+          const r = (await this.waitReply({ kind: "stuck", what, detail: a.output, options: [without], since: entry.at })) ?? {};
+          const skip = r.option ? [...new Set([...(this.summary.skipChecks ?? []), a.check])] : undefined;
+          if (skip) this.set({ skipChecks: skip });
+          this.endStep(step, "done", undefined, { label: oneLine(`Stuck: ${what} → ${[skip ? `go on without ${a.check} in this run` : "", r.comment ? `“${r.comment}”` : ""].filter(Boolean).join(": ") || "try again"}`, 300) });
+          return this.settle(entry, { ...r, ...(skip ? { skip } : {}) });
         }
         case "comments": {
           this.unreadAnswer = false;
@@ -859,19 +1099,20 @@ export class PlaybookRun {
   private setChecks(a: ChecksArgs) {
     const cur = this.summary.checks;
     if (a.names) {
-      const list: RunChecks["list"] = a.names.map((name) => ({ name, status: "todo", failures: (a.try ?? 1) > 1 ? (cur?.list.find((c) => c.name === name)?.failures ?? 0) : 0 }));
+      const skip = new Set(this.summary.skipChecks);
+      const list: RunChecks["list"] = a.names.map((name) => ({ name, status: skip.has(name) ? "skipped" : "todo", failures: (a.try ?? 1) > 1 ? (cur?.list.find((c) => c.name === name)?.failures ?? 0) : 0 }));
       // While it fixes one, the last round's results stay in view.
-      this.set({ checks: { try: a.try ?? 1, tries: a.tries ?? 1, list: a.try ? (cur?.list.map((c) => ({ ...c, failures: a.try === 1 ? 0 : c.failures })) ?? list) : list } });
+      this.set({ checks: { try: a.try ?? 1, tries: a.tries ?? 1, list: a.try ? (cur?.list.map((c) => ({ ...c, ...(skip.has(c.name) ? { status: "skipped" as const } : {}), failures: a.try === 1 ? 0 : c.failures })) ?? list) : list } });
       return;
     }
     if (!cur) return;
-    const first = a.status === "running" && cur.list.findIndex((c) => c.name === a.name) === 0;
+    const first = a.status === "running" && cur.list.find((c) => c.status !== "skipped")?.name === a.name;
     if (a.status === "running") this.checkStarted = Date.now();
     this.set({
       checks: {
         ...cur,
         list: cur.list.map((c) => {
-          if (c.name !== a.name) return first ? { name: c.name, status: "todo", failures: c.failures } : c;
+          if (c.name !== a.name) return first && c.status !== "skipped" ? { name: c.name, status: "todo", failures: c.failures } : c;
           if (a.status === "running") return { name: c.name, status: "running", failures: c.failures };
           return { name: c.name, status: a.status!, failures: c.failures + (a.status === "failed" ? 1 : 0), durationMs: Date.now() - this.checkStarted, ...(a.output ? { output: a.output.slice(-4000) } : {}) };
         }),
@@ -924,12 +1165,14 @@ export class PlaybookRun {
           timeoutMs: a.timeout,
           whenAway: this.pb.meta.whenAway,
           unattended: this.unattended(),
+          goal: !!this.summary.goal,
+          check: !!this.summary.checks?.list.some((c) => c.status === "running"),
           signal: dl.signal,
         }),
       );
       const why = dl.why();
       if (why) throw new HostError(why === "stopped" ? "StopError" : "LimitError", why);
-      const out = { code: r.code, stdout: r.stdout.slice(0, OUTPUT_KEPT), stderr: r.stderr.slice(0, 20_000) };
+      const out = { code: r.code, stdout: r.stdout.slice(0, OUTPUT_KEPT), stderr: r.stderr.slice(-20_000) };
       const shown = [out.stdout.trimEnd(), out.stderr.trim() ? `[stderr]\n${out.stderr.trimEnd()}` : ""].filter(Boolean).join("\n");
       if (r.code !== 0 && !a.nothrow) {
         this.endStep(step, "error", `${shown}\n[exit code ${r.code}]`.trim(), { itemId: r.itemId });
@@ -954,23 +1197,35 @@ export class PlaybookRun {
     }
     const schema = zodRecord(output);
     const prompt = String(a.prompt);
-    const restarted = !!entry.ref;
+    // Why it goes on in a context it already has, besides a failed check.
+    let again = entry.again !== undefined ? `Your last try ended with an error: ${entry.again}. The user asks you to try again.` : entry.ref ? RESTARTED : "";
+    let inContext = false; // its context has this step's task already
     const named = typeof a.as === "string" ? a.as : undefined;
     if (named && this.busyAgents.has(named)) throw new HostError("PlaybookError", `agent() as: "${named}" is already working. Give agents that work at the same time different names.`);
     const ref = a.ref ?? entry.ref ?? (named ? `ctx_${stableHash({ as: named })}` : undefined) ?? (a.keep || this.summary.goal ? randomId("ctx_", 5) : undefined);
     if (ref) entry.ref = ref;
-    const followUp = [a.failed ? followUpText(a.failed, a.said) : "", restarted ? RESTARTED : ""].filter(Boolean).join("\n\n") || undefined;
     const step = this.addStep("agent", a.failed ? `Fix ${a.failed.name} (try ${this.summary.checks?.try ?? 2} of ${this.summary.checks?.tries ?? 5})` : prompt.split("\n")[0]!);
     this.set({ waitingOn: undefined });
-    const notes = this.reads("comments") ? [] : this.comments.map((c) => c.text);
-    if (notes.length) {
-      this.comments = this.comments.map((c) => ({ ...c, steered: true }));
+    const takeNotes = () => {
+      // In a goal the next agent always hears what the user said; comments() gets what none took.
+      const left = !this.summary.goal && this.reads("comments") ? [] : this.comments.filter((c) => !c.steered);
+      for (const c of left) c.steered = true;
+      if (left.length) void this.files.saveComments(this.comments);
+      return left.map((c) => c.text);
+    };
+    const ended = async (turns: number, unread: string[] = []) => {
+      this.turnsUsed += turns;
+      if (turns) this.set({ turnsUsed: this.turnsUsed });
+      if (!this.comments.some((c) => c.steered)) return;
+      const late = new Set(unread);
+      this.comments = this.comments.filter((c) => !c.steered || late.has(c.text)).map(({ steered: _s, ...c }) => c);
       await this.files.saveComments(this.comments);
-    }
+      if (late.size) this.answered("comments");
+    };
     if (named) this.busyAgents.add(named);
     const dl = this.deadline();
     const limits = (a.limits ?? {}) as { turns?: number; time?: string | number };
-    const left = this.summary.limits.turns - this.turnsUsed;
+    const turns = limits.turns ?? (this.summary.goal ? GOAL_AGENT_TURNS : DEFAULT_AGENT_TURNS);
     try {
       entry.phase = "executing";
       await this.files.appendRecord(entry);
@@ -980,15 +1235,17 @@ export class PlaybookRun {
       } catch (e) {
         throw new HostError("PlaybookError", errMsg(e));
       }
-      const r = await this.retrying(step, () => {
+      const r = await this.retrying(step, async () => {
         this.set({ statusDetail: oneLine(step.label, 120) });
+        const followUp = [a.failed && !inContext ? followUpText(a.failed, a.said) : "", again].filter(Boolean).join("\n\n") || undefined;
+        const notes = takeNotes();
         return this.env.agent({
           prompt,
           sees: a.sees ?? {},
           output,
           tools: Array.isArray(a.tools) ? a.tools.map(String) : undefined,
           model: typeof a.model === "string" ? a.model : undefined,
-          maxTurns: Math.max(1, Math.min(limits.turns ?? DEFAULT_AGENT_TURNS, left)),
+          maxTurns: Math.max(1, Math.min(turns, this.summary.limits.turns - this.turnsUsed)),
           timeMs,
           unattended: this.unattended(),
           signal: dl.signal,
@@ -999,7 +1256,7 @@ export class PlaybookRun {
           overBudget: () => this.overSpend() ?? (this.env.now() - Date.parse(this.summary.startedAt) > this.summary.limits.timeMs ? "the run's time limit is reached" : null),
           ...(ref ? { keep: ref } : {}),
           ...(followUp ? { followUp } : {}),
-          ...(named && !a.failed ? { next: true } : {}),
+          ...(named && !a.failed && !inContext ? { next: true } : {}),
           notes,
           reachable: (send) => (this.steer = send),
           ...(this.summary.goal
@@ -1011,16 +1268,24 @@ export class PlaybookRun {
                 },
               }
             : {}),
+        }).catch(async (e: unknown) => {
+          if (!(e instanceof StepError)) throw e;
+          this.steer = null;
+          // Without a kept context, the next try hasn't heard any of it.
+          await ended(e.turns, ref ? e.unread : this.comments.filter((c) => c.steered).map((c) => c.text));
+          inContext = !!ref;
+          if (e.why === "temporary") {
+            again = ref ? INTERRUPTED : "";
+            throw new TemporaryError(e.message, true);
+          }
+          if (e.why === "limit" && this.summary.goal) {
+            again = "You had used up what this step may use, and the user lets you go on. Finish the work you were on.";
+            throw new TemporaryError(e.message, false, "Go on");
+          }
+          throw new HostError(e.why === "limit" ? "LimitError" : e.why === "stopped" ? "StopError" : "OutputError", e.message);
         });
       });
-      if (this.comments.some((c) => c.steered)) {
-        const late = new Set(r.unread);
-        this.comments = this.comments.filter((c) => !c.steered || late.has(c.text)).map(({ steered: _s, ...c }) => c);
-        await this.files.saveComments(this.comments);
-        if (late.size) this.answered("comments");
-      }
-      this.turnsUsed += r.turns;
-      this.set({ turnsUsed: this.turnsUsed });
+      await ended(r.turns, r.unread);
       const why = dl.why();
       if (why) throw new HostError(why === "stopped" ? "StopError" : "LimitError", why);
       this.endStep(step, "done", JSON.stringify(r.value), { itemId: r.itemId });
@@ -1070,12 +1335,14 @@ export class PlaybookRun {
       this.unreadAnswer = false;
       t = this.env.now();
     }
-    const end = Date.parse(this.summary.startedAt) + this.summary.limits.timeMs;
+    const end = this.summary.goal ? Infinity : Date.parse(this.summary.startedAt) + this.summary.limits.timeMs;
     const target = Math.min(t, end);
     this.set({ status: "sleeping", wakeAt: new Date(target).toISOString(), statusDetail: undefined });
     const ac = new AbortController();
+    const pass = this.pass.signal;
     const onStop = () => ac.abort();
     this.abort.signal.addEventListener("abort", onStop, { once: true });
+    pass.addEventListener("abort", onStop, { once: true });
     this.wakeEarly = () => ac.abort();
     this.wakeOnAnswer = onAnswer;
     try {
@@ -1083,6 +1350,7 @@ export class PlaybookRun {
     } finally {
       this.wakeEarly = null;
       this.abort.signal.removeEventListener("abort", onStop);
+      pass.removeEventListener("abort", onStop);
     }
     await this.gateOpen(); // a paused sleeping run wakes when resumed
     this.set({ status: "running", wakeAt: undefined });
@@ -1120,7 +1388,7 @@ export class PlaybookRun {
     const r = zodRecord(this.stateFields).safeParse(a.state ?? {});
     if (!r.success) throw new HostError("PlaybookError", `checkpoint(): state doesn't match meta.state: ${r.error.issues.map((i) => `${i.path.join(".") || "(top)"}: ${i.message}`).join("; ")}`);
     const n = (this.saved?.n ?? 0) + 1;
-    if (n > this.summary.limits.iterations) return this.hitLimit(`the run's ${this.summary.limits.iterations} iterations are done`);
+    if (n > this.summary.limits.iterations && (await this.hitLimit(`the run's ${this.summary.limits.iterations} iterations are done`))) this.set({ limits: { ...this.summary.limits, iterations: n + limitsOf(this.pb).iterations } });
     // The record is dropped: what's after this point starts a new one.
     this.saved = { n, state: r.data, at: nowIso(), hash: this.pb.hash, edits: this.saved?.edits ?? [] };
     Object.keys(this.state).forEach((k) => delete this.state[k]);
@@ -1153,8 +1421,16 @@ export class PlaybookRun {
     if (this.summary.origin.kind === "playbook") throw new HostError("PlaybookError", "playbook() is one level deep: a playbook started by another can't start a third.");
     const step = this.addStep("playbook", `${a.name}`, JSON.stringify(a.inputs));
     const dl = this.deadline();
+    entry.ref ??= this.children.get(entry.key);
+    this.children.delete(entry.key);
     try {
-      const r = await this.env.playbook(a.name, a.inputs ?? {}, dl.signal);
+      const r = await this.env.playbook(a.name, a.inputs ?? {}, dl.signal, {
+        ...(entry.ref ? { id: entry.ref } : {}),
+        started: async (id) => {
+          entry.ref = id;
+          await this.files.appendRecord(entry);
+        },
+      });
       if (r.status !== "done") {
         this.endStep(step, "error", r.reason);
         throw new HostError("PlaybookError", `playbook ${a.name} ${r.status}${r.reason ? `: ${r.reason}` : ""}`);
@@ -1205,6 +1481,7 @@ interface AskArgs {
 }
 
 const MAX_COMMENT = 4000;
+const INTERRUPTED = "The model provider failed while you were working on this, and works again. A command that was running may or may not have finished: check what is there, then go on.";
 const RESTARTED = "Swan stopped while you were working on this, and has started again. A command that was running may or may not have finished: check what is there, then go on.";
 
 function followUpText(failed: { name: string; output: string }, said?: string): string {

@@ -101,12 +101,13 @@ class Command {
   }
   async exec() {
     if (!this.poll) return this.once();
-    const deadline = (await now()).getTime() + ms(this.poll.timeout);
+    const deadline = new RealDate(await call("now", { poll: true })).getTime() + ms(this.poll.timeout);
     for (;;) {
       const v = await this.once();
       if (await this.poll.pred(v)) return v;
       if ((await now()).getTime() + ms(this.poll.every) > deadline) throw new TimeoutError("still not done after " + this.poll.timeout + ": " + this.line, { last: v });
       await sleep(this.poll.every);
+      await call("again"); // not in the record: that round is over
     }
   }
   then(a, b) { return this.exec().then(a, b); }
@@ -137,11 +138,13 @@ async function agent(o) {
   if (tries !== undefined && !(Number.isInteger(tries) && tries > 0)) throw new PlaybookError("agent() tries: a whole number of 1 or more");
   if (stuck !== undefined && stuck !== "wait" && stuck !== "throw") throw new PlaybookError("agent() stuck: \"wait\" (the default) or \"throw\"");
   const max = tries === undefined ? 5 : tries;
-  await call("checks", { names, tries: max });
+  // What the user said to go on without, in this step or an earlier one of this run.
+  let skip = ((await call("checks", { names, tries: max })) || {}).skip || [];
   let r = await call("agent", { ...rest, keep: true });
   for (let n = 1; ; n++) {
     let bad = null;
     for (const name of names) {
+      if (skip.includes(name)) continue;
       await call("checks", { name, status: "running" });
       const why = await failed(check[name]);
       await call("checks", { name, status: why === null ? "passed" : "failed", output: why === null ? undefined : why });
@@ -151,7 +154,9 @@ async function agent(o) {
     let said;
     if (n >= max) {
       if (stuck === "throw") throw new CheckError(bad.name + " still fails after " + max + (max === 1 ? " try" : " tries"), { check: bad.name, output: bad.output });
-      said = (await call("stuck", { check: bad.name, output: bad.output, tries: max })).comment;
+      const answer = await call("stuck", { check: bad.name, output: bad.output, tries: max });
+      if (answer.skip) { skip = answer.skip; n = 0; continue; }
+      said = answer.comment;
       n = 0;
     }
     await call("checks", { names, tries: max, try: n + 1 });

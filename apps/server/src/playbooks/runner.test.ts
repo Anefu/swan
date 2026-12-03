@@ -209,7 +209,7 @@ describe("resuming a run", () => {
     const second = await h.make();
     const done = second.start();
     await h.until(() => second.summary.status === "paused");
-    expect(second.summary.statusDetail).toMatch(/Swan stopped while this step ran/);
+    expect(second.summary.statusDetail).toMatch(/Swan stopped while it ran deploy/);
     second.resume();
     await done;
     expect(second.summary.status).toBe("done");

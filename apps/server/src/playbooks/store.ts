@@ -18,7 +18,9 @@ export interface RecordEntry {
   phase?: "executing"; // a command or agent step that started its work (not just waiting for approval)
   result?: unknown;
   error?: { name: string; message: string; extra?: Record<string, unknown> };
-  ref?: string; // agent: the name its context is kept under
+  ref?: string; // agent: the name its context is kept under; playbook: the run it started
+  next?: number; // calls made when it ended: those after it may have followed from its answer
+  again?: string; // agent: why its last try failed, and the user said to try again
   wakeAt?: string; // sleep: when it ends, fixed when it starts
 }
 
@@ -116,6 +118,22 @@ export class RunFiles {
     return this.w(this.recordQ, () => writeFileAtomic(this.f("record.jsonl"), "", 0o600));
   }
 
+  /** The record as it is now, in place of what was appended. */
+  rewriteRecord(entries: RecordEntry[]) {
+    this.truncated = 0;
+    const text = entries.map((e) => JSON.stringify(e) + "\n").join("");
+    return this.w(this.recordQ, () => writeFileAtomic(this.f("record.jsonl"), text, 0o600));
+  }
+
+  private truncated = 0;
+
+  /** Entries at the end were dropped. A line says so; now and then the file is written anew, so polling doesn't grow it. */
+  truncateRecord(entries: RecordEntry[]) {
+    if (++this.truncated >= 200) return this.rewriteRecord(entries);
+    const line = JSON.stringify({ truncate: entries.length }) + "\n";
+    return this.w(this.recordQ, () => fs.appendFile(this.f("record.jsonl"), line, { mode: 0o600 }));
+  }
+
   /** The record folded by seq: later lines for a seq replace earlier ones. */
   async loadRecord(): Promise<RecordEntry[]> {
     let text = "";
@@ -128,8 +146,9 @@ export class RunFiles {
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       try {
-        const e = JSON.parse(line) as RecordEntry;
-        bySeq.set(e.seq, e);
+        const e = JSON.parse(line) as RecordEntry | { truncate: number };
+        if ("truncate" in e) for (const seq of [...bySeq.keys()].filter((n) => n >= e.truncate)) bySeq.delete(seq);
+        else bySeq.set(e.seq, e);
       } catch {
         // a line cut short by a crash: the entry before it stands
       }
@@ -186,6 +205,7 @@ export class RunFiles {
   }
 
   async loadContext<T>(ref: string): Promise<T | null> {
+    await this.stateQ.run(async () => {}); // what the last try saved has landed
     try {
       return JSON.parse(await fs.readFile(this.f(`${contextName(ref)}.json`), "utf8")) as T;
     } catch {

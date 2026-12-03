@@ -1045,6 +1045,7 @@ export interface RunSummary {
   need?: RunNeed; // it can't go on without the user
   waitingOn?: { what: string; since: string }; // waiting(): on a pipeline, a reviewer
   checks?: RunChecks; // of the agent step it is in, or was in last
+  skipChecks?: string[]; // the user said to go on without these, for the rest of the run
 }
 
 // ---------- Goals ----------
@@ -1073,13 +1074,14 @@ export interface RunNeed {
   detail?: string; // markdown
   options?: string[];
   tool?: string; // approval: what it wants to use; the card is in the run's session
+  action?: string; // paused: what its button says ("Try again", "Go on"), else Resume
   since: string;
 }
 
 export interface RunChecks {
   try: number;
   tries: number;
-  list: { name: string; status: "todo" | "running" | "passed" | "failed"; failures: number; durationMs?: number; output?: string }[];
+  list: { name: string; status: "todo" | "running" | "passed" | "failed" | "skipped"; failures: number; durationMs?: number; output?: string }[];
 }
 
 /** How long runs waited for the user, by what they asked for. */

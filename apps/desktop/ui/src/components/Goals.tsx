@@ -59,7 +59,7 @@ function GoalRow({ r, now, type, persona }: { r: RunSummary; now: number; type: 
   };
   const title = goalTitle(r);
   const kind = [type && r.goal ? r.playbook : null, persona].filter(Boolean).join(" · ");
-  const button = need && !options && (need.kind === "paused" ? "Resume" : need.kind === "stuck" ? "See why" : need.kind === "question" || !need.detail ? "Answer" : "Review");
+  const button = need && !options && (need.kind === "paused" ? (need.action ?? "Resume") : need.kind === "stuck" ? "See why" : need.kind === "question" || !need.detail ? "Answer" : "Review");
   return (
     <li className="goal-row">
       <div className="goal-main">
@@ -386,7 +386,8 @@ export function NeedCard({ r, need }: { r: RunSummary; need: RunNeed }) {
           onChange={(e) => setText(e.target.value)}
         />
         <div className="row gap">
-          {options.map((o, i) => (
+          {/* Stuck: leaving the check out comes after trying again. */}
+          {(stuck ? [] : options).map((o, i) => (
             <button key={o} type="button" className={cls("btn", i === 0 && need.kind === "ask" && "primary")} disabled={busy} onClick={() => void send(o)}>
               {o}
             </button>
@@ -396,6 +397,12 @@ export function NeedCard({ r, need }: { r: RunSummary; need: RunNeed }) {
               {stuck ? "Try again" : "Send"}
             </button>
           )}
+          {stuck &&
+            options.map((o) => (
+              <button key={o} type="button" className="btn ghost" disabled={busy} onClick={() => void send(o)}>
+                {o}
+              </button>
+            ))}
         </div>
       </form>
     </section>
@@ -417,7 +424,7 @@ function Checks({ r }: { r: RunSummary }) {
               </span>
               <span className="goal-check-name">{x.name}</span>
               <span className={cls("grow", x.status !== "failed" && "muted")}>
-                {x.status === "passed" ? "Passed" : x.status === "running" ? "Running" : x.status === "todo" ? "Not run yet" : `Failed${x.failures > 1 ? ` ${x.failures} times` : ""}${fixing ? ", fixing it now" : ""}`}
+                {x.status === "passed" ? "Passed" : x.status === "running" ? "Running" : x.status === "todo" ? "Not run yet" : x.status === "skipped" ? "Left out, as you said" : `Failed${x.failures > 1 ? ` ${x.failures} times` : ""}${fixing ? ", fixing it now" : ""}`}
               </span>
               <span className="muted small">{x.status === "failed" ? `Try ${c.try} of ${c.tries}` : x.status === "passed" ? fmtDuration(x.durationMs) : ""}</span>
             </div>
@@ -542,9 +549,9 @@ export function GoalPage({ runId }: { runId: string }) {
             </h1>
             {r.key && r.key !== title && <span className="mono muted goal-key" title={r.key}>{r.key}</span>}
             <span className="grow" />
-            {r.status === "paused" && (
+            {(r.status === "paused" || need?.kind === "paused") && (
               <button type="button" className="btn sm primary" disabled={busy} onClick={() => void control("resume")}>
-                Resume
+                {need?.action ?? "Resume"}
               </button>
             )}
             {r.status === "sleeping" && (
@@ -576,7 +583,12 @@ export function GoalPage({ runId }: { runId: string }) {
           </div>
         </header>
         {need && (need.kind === "ask" || need.kind === "question" || need.kind === "stuck") && <NeedCard key={need.id} r={r} need={need} />}
-        {need?.kind === "paused" && <p className="goal-paused">{r.statusDetail ?? need.what}</p>}
+        {need?.kind === "paused" && (
+          <div className="goal-paused">
+            <p>{need.what}</p>
+            {need.detail && <p className="muted">{need.detail}</p>}
+          </div>
+        )}
         <PersonaName.Provider value={persona?.name ?? ""}>
           <AgentNames.Provider value={agentNames}>
             {pending.length > 0 && <div className="items">{renderItems(pending.map((it) => (it.kind === "tool_call" && it.parentId ? { ...it, parentId: undefined } : it)), r.sessionId, persona, pending[0]?.id ?? null)}</div>}
@@ -616,7 +628,7 @@ export function GoalPage({ runId }: { runId: string }) {
           </AgentNames.Provider>
         </PersonaName.Provider>
       </article>
-      {live(r) && (!need || need.kind === "approval") && (
+      {live(r) && (!need || need.kind === "approval" || need.kind === "paused") && (
         <div className="goals goal-comment-bar">
           <CommentBox key={runId} r={r} />
         </div>

@@ -1,6 +1,7 @@
 import type { SessionEvent } from "@github/copilot-sdk";
 import { describe, expect, it } from "vitest";
 import { contextReport, quotaReading } from "./copilot-events.js";
+import { sessionTrouble } from "./copilot.js";
 
 const ev = (type: string, data: Record<string, unknown>) => ({ type, data, id: "e1", timestamp: "2026-11-30T12:00:00Z" }) as unknown as SessionEvent;
 const quota = (o: Record<string, unknown>) =>
@@ -84,5 +85,16 @@ describe("quotaReading", () => {
 
   it("names unknown quotas from their id", () => {
     expect(quota({ quotaId: "agent_hours", entitledQuantity: 10, availableQuantity: 5 })?.label).toBe("Agent hours");
+  });
+});
+
+describe("what a Copilot error is about", () => {
+  it("comes from its type, then its status", () => {
+    expect(sessionTrouble({ errorType: "rate_limit" })).toBe("temporary");
+    expect(sessionTrouble({ errorType: "quota", statusCode: 402 })).toBe("quota");
+    expect(sessionTrouble({ errorType: "authentication" })).toBe("auth");
+    expect(sessionTrouble({ errorType: "query", statusCode: 503 })).toBe("temporary");
+    expect(sessionTrouble({ errorType: "query", statusCode: 400 })).toBe("rejected");
+    expect(sessionTrouble({ errorType: "policy" })).toBeUndefined();
   });
 });
