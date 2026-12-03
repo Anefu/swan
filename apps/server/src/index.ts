@@ -143,7 +143,7 @@ async function main() {
   runs.on("updated", (run) => hub.broadcast({ type: "run.updated", run }));
   runs.on("step", (runId) => hub.broadcast({ type: "run.step", runId }));
   inbox.on("changed", (open, added) => hub.broadcast({ type: "suggestions.updated", suggestions: open, ...(added.length ? { added } : {}) }));
-  usage.on("recorded", (e) => runs.recordUsage(e.sessionId, e.costUsd, e.ts));
+  usage.on("recorded", (e) => runs.recordUsage(e.sessionId, e.costUsd, e.ts, e.credits));
   startTurn = (personaId, label, prompt) => void runs.startTurn(personaId, label, prompt, label.startsWith("watcher") ? "watcher" : "schedule").catch((e) => log.error("triggers", `${personaId}: ${errMsg(e)}`));
   triggers.playbooks = {
     triggers: (personaId) => playbooks.approvedTriggers(personaId),

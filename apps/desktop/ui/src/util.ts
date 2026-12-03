@@ -194,6 +194,12 @@ export function fmtUsd(n: number): string {
   return n < 0.01 && n > 0 ? "<$0.01" : `$${n.toFixed(2)}`;
 }
 
+/** What a run has cost so far, in what its provider counts; "" when nothing is known. */
+export function fmtSpend(r: { usdTotal: number | null; creditsTotal?: number }): string {
+  const credits = r.creditsTotal ? `${r.creditsTotal < 10 ? r.creditsTotal.toFixed(1) : Math.round(r.creditsTotal)} credits` : "";
+  return [r.usdTotal ? fmtUsd(r.usdTotal) : "", credits].filter(Boolean).join(" · ");
+}
+
 /** Last line that says "[exit code N]" in bash output. */
 export function exitCode(output: string | undefined): number | null {
   if (!output) return null;

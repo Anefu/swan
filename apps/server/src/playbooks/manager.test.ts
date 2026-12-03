@@ -191,6 +191,23 @@ describe("runs", () => {
     expect(plans.get("conv")).toBeUndefined();
   });
 
+  it("count Copilot's credits, stop at limits.credits, and say when a dollar limit can't count", async () => {
+    let m!: RunManager;
+    let run = "";
+    const s = await setup(async (r) => (m.recordUsage(m.get(run)!.summary.sessionId, null, "2026-12-03T10:00:00Z", 6), { code: 0, stdout: r.line, stderr: "" }));
+    m = s.m;
+    const body = "for (let i = 0; i < 4; i++) await run`x`;";
+    await s.lib.save("p", "cr", `export const meta = { name: "cr", limits: { credits: 10 } };\n${body}`);
+    run = (await m.start("p", "cr", {}, { kind: "hand", label: "you" })).id;
+    const end = await ended(m, run);
+    expect(end.statusDetail).toMatch(/10 credits are used/);
+    expect(m.list({ all: true }).find((x) => x.id === run)?.creditsTotal).toBe(12);
+    await s.lib.save("p", "usd", `export const meta = { name: "usd", limits: { usd: 1 } };\n${body}`);
+    run = (await m.start("p", "usd", {}, { kind: "hand", label: "you" })).id;
+    expect((await ended(m, run)).status).toBe("done");
+    expect(s.notes.filter((n) => /limits\.credits/.test(n))).toHaveLength(1);
+  });
+
   it("run another playbook as a step, one level deep", async () => {
     const { lib, m } = await setup();
     await lib.save("p", "child", `export const meta = { name: "child", inputs: { n: "number" } };\nreturn inputs.n * 2;`);

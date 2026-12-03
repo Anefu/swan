@@ -28,10 +28,11 @@ import type { DiffStore } from "../diffs.js";
 import { toHost, type SnapshotStore } from "../snapshots.js";
 import { resolveMentions, withMentions } from "../mentions.js";
 import { PLAN, planFromItems, planTool } from "./plan-tool.js";
-import { PLAYBOOK_LIST, playbookTools, type PlaybookAccess } from "./playbook-tools.js";
-import { CLEAR_DIFFS, diffTools, permissionView } from "./diff-tools.js";
+import { PLAYBOOK_LIST, RUN_PLAYBOOK, playbookTools, type PlaybookAccess } from "./playbook-tools.js";
+import { CLEAR_DIFFS, SHOW_DIFF, diffTools, permissionView } from "./diff-tools.js";
 import { CONVERSATIONS, conversationAsks, conversationTools, type ConversationAccess } from "./conversation-tools.js";
 import { hasTools } from "../sandbox/image.js";
+import { inWorkspace } from "../sandbox/layout.js";
 import { PermissionPolicy, type Evaluation } from "./permissions.js";
 import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
 import { isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
@@ -45,6 +46,11 @@ const DEFAULT_SUBAGENT_TURNS = 60;
 const LONG_COMMAND_MS = 30 * 60_000; // a check or a goal's command: an e2e suite takes a while
 // Tools that manage sub-agents: allowed by default for the main agent, refused inside a sub-agent.
 const AGENT_TOOLS = new Set(["agent", "agent_message", "agent_status", "agent_stop"]);
+// A playbook's step can't use these: it has no conversation and nobody to delegate for.
+const NOT_IN_A_STEP = new Set([...AGENT_TOOLS, "ask_parent", CONVERSATIONS, PLAN]);
+// ...and has no use for these unless its playbook names them in `tools`.
+const NOT_FOR_A_STEP = new Set(["watch", ...SCHEDULE_TOOLS, ...TRACKER_TOOLS, PLAYBOOK_LIST, RUN_PLAYBOOK, SHOW_DIFF, CLEAR_DIFFS]);
+const HELD_SESSIONS = 3;
 /** Sends one chain of conversations may make, so two that keep replying to each other stop. */
 export const MAX_SEND_HOPS = 3;
 /** What every unattended run may do though it would ask: manage watchers, and send to other conversations (whose turns run unattended too). */
@@ -164,6 +170,20 @@ const SWAN_COMMANDS: SlashCommand[] = [
   { name: "usage", description: "Open usage for this persona", source: "swan" },
 ];
 
+// How to work with a user who is there: not for a playbook's step.
+const CONVERSATION_LINES = [
+  "- When you need the user to choose before you can go on, use ask_user: it shows a card with options and waits for the answer.",
+  "- Use schedule for reminders (\"remind me at 17:00\") and recurring checks, and watch to follow an API for new items.",
+  "- Use track for the merge requests, tickets, docs and deploys you create or are asked to follow, and keep their status current (tracker_list shows what is open).",
+  "- After changing files, use show_diff so the user can review what changed. Show as many diffs as there are things to review.",
+  "- For a task of three or more steps, use plan: list the steps first, then keep their status current as you work (one in progress at a time). Skip it for quick questions.",
+  "- The user may send a new message while you work; it arrives with your tool results. Take it into account before your next step.",
+  "",
+  "# Working in parallel",
+  "You can delegate with the `agent` tool: it starts a sub-agent with your tools, sandbox and permissions, which works on its own and returns a report. When a task splits into independent parts (reading several areas of a codebase, researching several sources, checking separate hypotheses, editing unrelated files), launch several `agent` calls in the same response so they run in parallel, then combine their reports. Give each sub-agent a complete, self-contained brief: it does not see this conversation. Do small or tightly coupled work yourself.",
+  "Keep this conversation for the user: understanding what they want, decisions, and reporting results. Hand off substantial work (multi-step investigation, implementation, long builds or checks) to sub-agents and tell the user what you started. A sub-agent still working after a few seconds is handed off to the background on its own, so the conversation stays free; its report arrives as a message. When the next step needs several agents' reports, wait for all of their messages before combining them.",
+];
+
 function systemPrompt(o: {
   name: string;
   instructions: string;
@@ -175,6 +195,7 @@ function systemPrompt(o: {
   skills: { name: string; description: string }[];
   brief: string;
   epoch: number;
+  step: boolean; // for a playbook's agent step, which has no conversation
 }): string[] {
   const lines: string[] = [];
   lines.push(`You are an autonomous agent working as the persona "${o.name}" inside Swan.`);
@@ -182,9 +203,11 @@ function systemPrompt(o: {
   lines.push(
     "",
     "# Environment",
-    "- Your tools run inside an isolated Linux container (Debian, user `agent`, no root). Only these folders from the user's machine are mounted:",
+    inWorkspace()
+      ? "- Your tools run directly in the user's Linux workspace, as their user, with their installed tools. Work in the working directory and in these folders of theirs; leave the rest of the machine as it is:"
+      : "- Your tools run inside an isolated Linux container (Debian, user `agent`, no root). Only these folders from the user's machine are mounted:",
     ...(o.folders.length ? o.folders.map((f) => `  - ${f.mountPath} (${f.mode === "rw" ? "read-write" : "read-only"})`) : ["  - (none)"]),
-    "  Files written anywhere else are lost when the container stops.",
+    ...(inWorkspace() ? [] : ["  Files written anywhere else are lost when the container stops."]),
     `- Working directory: ${o.workdir}`,
     `- Today's date: ${new Date().toISOString().slice(0, 10)}`,
     "- Network access goes through an egress proxy. Requests to a public host that is not on the allowlist wait while the user decides; if they decline, the proxy answers 403. Just make the request when you need a site: do not refuse in advance and do not try to work around the proxy. Private and local addresses are always blocked. Tools must honour HTTPS_PROXY (curl, git, npm, pip, uv and Node do).",
@@ -193,19 +216,10 @@ function systemPrompt(o: {
   );
   lines.push(
     "- Some tool calls require the user's approval. If a call is denied, adjust your plan instead of retrying the same call. Give bash calls a short reason: the user sees it when asked to approve the command or a website it reaches.",
-    "- When you need the user to choose before you can go on, use ask_user: it shows a card with options and waits for the answer.",
-    "- Use schedule for reminders (\"remind me at 17:00\") and recurring checks, and watch to follow an API for new items.",
-    "- Use track for the merge requests, tickets, docs and deploys you create or are asked to follow, and keep their status current (tracker_list shows what is open).",
-    "- After changing files, use show_diff so the user can review what changed. Show as many diffs as there are things to review.",
-    "- For a task of three or more steps, use plan: list the steps first, then keep their status current as you work (one in progress at a time). Skip it for quick questions.",
-    "- The user may send a new message while you work; it arrives with your tool results. Take it into account before your next step.",
-    "",
-    "# Working in parallel",
-    "You can delegate with the `agent` tool: it starts a sub-agent with your tools, sandbox and permissions, which works on its own and returns a report. When a task splits into independent parts (reading several areas of a codebase, researching several sources, checking separate hypotheses, editing unrelated files), launch several `agent` calls in the same response so they run in parallel, then combine their reports. Give each sub-agent a complete, self-contained brief: it does not see this conversation. Do small or tightly coupled work yourself.",
-    "Keep this conversation for the user: understanding what they want, decisions, and reporting results. Hand off substantial work (multi-step investigation, implementation, long builds or checks) to sub-agents and tell the user what you started. A sub-agent still working after a few seconds is handed off to the background on its own, so the conversation stays free; its report arrives as a message. When the next step needs several agents' reports, wait for all of their messages before combining them.",
+    ...(o.step ? ["- The user may say something while you work; it arrives with your tool results. Take it into account before your next step."] : CONVERSATION_LINES),
     "",
     "# Memory",
-    "The user may have other conversations with this persona; you see only this one, and share memory with them. Older turns may no longer be in your context: use history_search and history_read to recover them, and memory_search / memory_read for this persona's saved memories. Memory is how this persona gets better at its work: a later conversation, and this one after its context rolls over, starts out knowing only what was saved. Save what would help then and can't simply be read again from files or tools, citing event ids, and keep it right: when a saved memory turns out wrong or out of date, fix it with memory_update or retire it with memory_archive.",
+    `${o.step ? "This persona's other work shares this memory with you." : "The user may have other conversations with this persona; you see only this one, and share memory with them."} Older turns may no longer be in your context: use history_search and history_read to recover them, and memory_search / memory_read for this persona's saved memories. Memory is how this persona gets better at its work: a later conversation, and this one after its context rolls over, starts out knowing only what was saved. Save what would help then and can't simply be read again from files or tools, citing event ids, and keep it right: when a saved memory turns out wrong or out of date, fix it with memory_update or retire it with memory_archive.`,
   );
   if (o.skills.length) {
     lines.push(
@@ -276,6 +290,19 @@ function allowedByDefault(name: string): string | null {
   if (name === STEP_RESULT || name === STAGES) return "playbook step";
   if (name === PLAYBOOK_LIST) return "playbooks";
   return null;
+}
+
+/**
+ * What tools showed an agent, and what it concluded, it may save without asking, also while nobody is there:
+ * a goal that learns how a repository's tests run is the last one to find out. What the user said is theirs to
+ * confirm, and so is changing it.
+ */
+async function ownMemory(name: string, i: Record<string, unknown>, get: (id: string) => Promise<MemoryRecord | undefined>): Promise<string | null> {
+  if (i.origin === "user") return null;
+  if (name === "memory_propose") return "memory";
+  if (name !== "memory_update") return null;
+  const rec = await get(String(i.id));
+  return !rec || (rec.origin !== "user" && !rec.pinned) ? "memory" : null;
 }
 
 /** The tool a playbook's agent step answers with. */
@@ -843,6 +870,7 @@ export class Session {
     this.restartFor = null;
     this.stopAgents();
     this.deps.providers.releaseSession(this.id);
+    for (const k of this.heldSessions.splice(0)) this.deps.providers.releaseSession(k);
     await this.mcp?.close().catch(() => {});
     this.mcp = null;
     this.liveTools.clear();
@@ -913,11 +941,11 @@ export class Session {
   }
 
   /** The system prompt as of now: the persona, what it may reach, and its memory brief. */
-  private async renderSystem(epoch: number): Promise<SystemPrompt> {
+  private async renderSystem(epoch: number, step?: string): Promise<SystemPrompt> {
     const { personas, skills } = this.deps;
     const persona = personas.get(this.personaId)!;
     const cfg = persona.config!;
-    const brief = cfg.memory.autoBrief ? await this.deps.memory.brief(this.personaId, cfg.memory.briefTokens * 4) : "";
+    const brief = cfg.memory.autoBrief ? await this.deps.memory.brief(this.personaId, cfg.memory.briefTokens * 4, step) : "";
     return systemPrompt({
       name: cfg.name,
       instructions: cfg.instructions,
@@ -929,6 +957,7 @@ export class Session {
       skills: cfg.skills.flatMap((s) => (skills.get(s) ? [{ name: s, description: skills.get(s)!.description }] : [])),
       brief,
       epoch,
+      step: step !== undefined,
     });
   }
 
@@ -2136,7 +2165,7 @@ export class Session {
     const canAsk = e.frozen.tools.some((t) => t.name === "agent_message");
     const brief = `${PREAMBLE(!!i.background, canAsk)}\n\n# Your task\n${i.prompt}`;
     const sameModel = model.provider === e.model.provider && model.id === e.model.id;
-    const messages = i.context === "fork" ? forkMessages(e.messages, ctx.toolUseId, sameModel, brief) : [{ role: "user" as const, content: brief }];
+    const messages: MessageParam[] = i.context === "fork" ? forkMessages(e.messages, ctx.toolUseId, sameModel, brief) : [{ role: "user" as const, content: brief }];
     // The parent's exact tool list and system prompt, so a same-model sub-agent shares its prompt cache.
     const defs: ToolDef[] = e.frozen.tools.map((f) => {
       const live = this.liveTools.get(f.name);
@@ -2147,15 +2176,25 @@ export class Session {
     });
     const maxTokens = cfg?.model?.maxTokens ?? DEFAULT_MAX_TOKENS;
     const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
+    const fitting = await this.keepFitting({
+      label: i.description,
+      model,
+      messages,
+      system: () => e.frozen.system,
+      fresh: async (stands) => void messages.splice(0, messages.length, { role: "user", content: `${brief}\n\n# Where this stands\n${stands}` }),
+    });
     const sub = new SubAgent(
       { id, name, model: { ...model, ...(effort ? { effort } : {}) }, auto: !fixed, context: i.context ?? "brief", background: !!i.background, maxTurns, brief: i.prompt },
       {
         runTurn: async (r) => {
           const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
           this.recordUsage(res, "subagent", r.model.provider, r.model.id);
+          fitting.measured(res);
           this.persistSoon();
           return res;
         },
+        fit: fitting.fit,
+        refused: fitting.refused,
         runTools: (uses, signal, tools) => this.runTools(uses, signal, ctx.toolUseId, tools, origin),
         release: (key) => this.deps.providers.releaseSession(key),
         outputLimit: this.deps.settings.toolOutputLimit,
@@ -2180,6 +2219,64 @@ export class Session {
       };
     }
     return this.waitForeground(entry);
+  }
+
+  /**
+   * Keeps an agent's own context within its model's window: when it fills up, or the provider refuses it
+   * as too long, `fresh` starts it anew with where the work stands, and the agent goes on.
+   */
+  private async keepFitting(o: { label: string; model: { provider: string; id: string }; messages: MessageParam[]; system: () => SystemPrompt; fresh: (stands: string) => Promise<void> }) {
+    const e = this.epoch!;
+    const { messages } = o;
+    await this.learnBudget();
+    let cap = o.model.provider === e.model.provider && o.model.id === e.model.id ? this.contextLimit() : this.deps.settings.contextLimitTokens;
+    let contextTokens: number | undefined;
+    let measuredAt: number | undefined;
+    let lost = false; // the provider dropped part of it
+    const replies = () => messages.filter((m) => m.role === "assistant").length;
+    const condense = async (why: string) => {
+      const receipt = this.receipt("rollover", "New context", `${o.label}: condensing its context (${why})…`);
+      const cp = await this.writeCheckpoint(null, truncateMiddle(messages.map(messageLine).filter(Boolean).join("\n\n"), 150_000), e.n);
+      const tail = truncateMiddle(messages.slice(-8).map(messageLine).filter(Boolean).join("\n\n"), Math.min(16_000, Math.round(cap * 0.2)));
+      await o.fresh(
+        [
+          "You have worked on this for a while; this is a new context that carries on from there.",
+          ...(cp ? checkpointParts(cp) : []),
+          `## Most recent events\n${tail}`,
+          "Earlier details are in history: use history_search / history_read rather than guessing. Go on from the next action.",
+        ].join("\n\n"),
+      );
+      contextTokens = measuredAt = undefined;
+      lost = false;
+      receipt.done(cp ? `${o.label}: went on from a summary (${why})` : `${o.label}: went on from its most recent events (${why})`, cp ? "done" : "error");
+    };
+    return {
+      measured: (res: TurnResult) => {
+        const u = res.usage;
+        const reported = this.providerType(o.model.provider) === "anthropic" ? u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens : u.inputTokens;
+        if (reported > 0) {
+          contextTokens = reported;
+          measuredAt = messages.length;
+        }
+        lost = !!res.contextLost;
+      },
+      fit: async (tools: ToolDef[]) => {
+        const n = replies();
+        const fixed = systemText(o.system()).length + JSON.stringify(tools.map((d) => [d.name, d.description, d.inputSchema])).length;
+        const used = projectedTokens({ fixed, messages, contextTokens, measuredAt });
+        // As in a conversation: a young context must do some work before it is condensed again.
+        if (lost) await condense("the provider dropped part of it");
+        else if (n && used > cap * (n < 2 ? HARD_ROLLOVER : this.deps.settings.rolloverAt)) await condense(`it reached ${Math.round((used / cap) * 100)}% of ${Math.round(cap / 1000)}k tokens`);
+        else return false;
+        return true;
+      },
+      refused: async (err: unknown) => {
+        if (!isContextOverflow(err) || !replies()) return false;
+        cap = Math.min(cap, overflowLimit(err) ?? cap);
+        await condense("the provider said the request was too long");
+        return true;
+      },
+    };
   }
 
   /** How long an `agent` call waits for its report before handing the agent off to the background. */
@@ -2430,7 +2527,7 @@ export class Session {
     const gated = permissionView(tool);
     let perm = policy.evaluate(gated, v.value);
     // Some tools are allowed unless a rule says otherwise; conversations only for calls that wouldn't ask.
-    const byDefault = perm.rule.startsWith("default") ? allowedByDefault(tool.name) : null;
+    const byDefault = perm.rule.startsWith("default") ? (allowedByDefault(tool.name) ?? (tool.source === "builtin" ? await ownMemory(tool.name, v.value, (id) => this.deps.memory.get(this.personaId, id)) : null)) : null;
     if (byDefault && (tool.name !== CONVERSATIONS || !conversationAsks(v.value as Record<string, unknown>, { selfId: this.id, personaId: this.personaId, all: this.deps.conversations?.list(this.personaId) ?? [], personas: this.deps.conversations?.personas() ?? [] })))
       perm = { mode: "allow", rule: byDefault };
     if (perm.mode === "deny") return finish("denied", { text: `Denied by the persona's permission policy (${perm.rule}).`, isError: true }, { denyReason: perm.rule });
@@ -2810,6 +2907,8 @@ export class Session {
   async stepAgent(o: {
     label: string;
     brief: string;
+    /** What the step is about, to choose the memories its brief starts with. */
+    query?: string;
     resultTool: ToolDef;
     hasResult: () => boolean;
     tools?: string[];
@@ -2826,6 +2925,8 @@ export class Session {
     resume?: { context: StepContext | null; message: string; next?: boolean };
     /** Its context before each turn and once it has answered: for another try, or to go on after a restart. */
     keep?: (c: StepContext) => Promise<void>;
+    /** A name for that context: the provider's own session for it (Copilot) stays open for the next try. */
+    sessionKey?: string;
     reachable?: (send: (text: string) => boolean) => void;
     /** In a goal: ask_user reaches the user, and it has the stages tool. */
     goal?: { askUser: (input: AskInput) => Promise<string>; stages: ToolDef };
@@ -2840,20 +2941,16 @@ export class Session {
     }
     const effort = this.deps.personas.get(this.personaId)?.config?.model?.effort;
     if (effort && !o.model) model.effort = effort;
-    const refused = new Map<string, string>([
-      [ASK_USER, "Nobody can answer questions in a playbook step: decide what you reasonably can and say so in your result."],
-      [CONVERSATIONS, "A playbook step can't manage conversations."],
-      [PLAN, "The playbook keeps the plan."],
-    ]);
-    let defs: ToolDef[] = e.frozen.tools.map((f) => {
-      const live = this.liveTools.get(f.name);
-      const def = live ? { ...live, description: f.description, inputSchema: f.inputSchema } : this.unavailableTool(f);
-      if (AGENT_TOOLS.has(f.name) || f.name === "ask_parent") return refusedTool(def, "A playbook step can't start other agents.");
-      if (o.goal && f.name === ASK_USER) return { ...def, run: async (i) => ({ text: await o.goal!.askUser(i as AskInput) }) };
-      return refused.has(f.name) ? refusedTool(def, refused.get(f.name)!) : def;
-    });
-    if (o.tools) defs = defs.filter((d) => o.tools!.includes(d.name) || (o.goal && d.name === ASK_USER));
-    defs = defs.filter((d) => d.name !== STAGES && d.name !== STEP_RESULT);
+    // Only what a step can use: the rest would be read on every turn and then refused.
+    const left = (name: string) => NOT_IN_A_STEP.has(name) || (name === ASK_USER && !o.goal) || (!o.tools && NOT_FOR_A_STEP.has(name)) || name === STAGES || name === STEP_RESULT;
+    let defs: ToolDef[] = e.frozen.tools
+      .filter((f) => !left(f.name))
+      .map((f) => {
+        const live = this.liveTools.get(f.name);
+        const def = live ? { ...live, description: f.description, inputSchema: f.inputSchema } : this.unavailableTool(f);
+        return f.name === ASK_USER ? { ...def, run: async (i) => ({ text: await o.goal!.askUser(i as AskInput) }) } : def;
+      });
+    if (o.tools) defs = defs.filter((d) => o.tools!.includes(d.name) || d.name === ASK_USER);
     if (o.goal) defs.push(o.goal.stages);
     defs.push(o.resultTool);
     const it = this.stepItem("agent", { description: o.label, prompt: o.brief }, o.label);
@@ -2864,7 +2961,7 @@ export class Session {
     // A fresh context gets the memory brief as it is now; a kept one keeps its prompt (and its cache).
     let system: SystemPrompt = e.frozen.system;
     const fresh = async (stands?: string) => {
-      const now = await this.renderSystem(e.n);
+      const now = await this.renderSystem(e.n, o.query ?? o.label);
       if (systemText(now) !== systemText(e.frozen.system)) e.frozen.system = now;
       system = e.frozen.system;
       const earlier = !o.resume ? "" : `An agent already worked on this; what it did is in the working directory. Look at what is there first.${o.resume.next ? "" : `\n\n${o.resume.message}`}`;
@@ -2884,88 +2981,46 @@ export class Session {
       o = { ...o, resume: undefined };
       await fresh(next ? undefined : message);
     } else await fresh();
-    await this.learnBudget();
-    const sameModel = model.provider === e.model.provider && model.id === e.model.id;
-    let cap = sameModel ? this.contextLimit() : this.deps.settings.contextLimitTokens;
-    let full: string | null = null; // why the context must be condensed before the next turn
-    let lost = false; // the provider dropped part of it
-    let contextTokens: number | undefined;
-    let measuredAt: number | undefined;
+    const fitting = await this.keepFitting({ label: o.label, model, messages, system: () => system, fresh });
     const endsAt = o.timeMs ? Date.now() + o.timeMs : 0;
     const unread: string[] = [];
     let limit: string | null = null;
     let turns = 0;
     const id = randomId("ag_", 3);
-    /** Work until it answers, ends or fails; a context that fills up is condensed and the work goes on. */
+    /** Work until it answers, ends or fails. */
     const attempt = async (): Promise<Outcome> => {
-      for (;;) {
-        full = null;
-        const out = await work();
-        if (!full || out.kind !== "error" || o.hasResult() || limit || o.signal.aborted || turns >= o.maxTurns) return out;
-        const receipt = this.receipt("rollover", "New context", `${o.label}: condensing its context (${full})…`);
-        const text = messages.map(messageLine).filter(Boolean).join("\n\n");
-        const cp = await this.writeCheckpoint(null, truncateMiddle(text, 150_000), e.n);
-        const tail = truncateMiddle(messages.slice(-8).map(messageLine).filter(Boolean).join("\n\n"), Math.min(16_000, Math.round(cap * 0.2)));
-        const said = unread.splice(0);
-        await fresh(
-          [
-            "You have worked on this for a while; this is a new context that carries on from there.",
-            ...(cp ? checkpointParts(cp) : []),
-            `## Most recent events\n${tail}`,
-            ...(said.length ? [`## The user said, and you haven't read yet\n${said.join("\n")}`] : []),
-            "Earlier details are in history: use history_search / history_read rather than guessing. Go on from the next action.",
-          ].join("\n\n"),
-        );
-        contextTokens = measuredAt = undefined;
-        lost = false;
-        receipt.done(cp ? `${o.label}: went on from a summary (${full})` : `${o.label}: went on from its most recent events (${full})`, cp ? "done" : "error");
-        if (o.signal.aborted) return { kind: "stopped" };
-      }
-    };
-    const work = async (): Promise<Outcome> => {
-      const sub = new SubAgent(
+      const sub: SubAgent = new SubAgent(
         { id, name: "playbook", model, auto: false, context: "brief", background: false, maxTurns: Math.max(1, o.maxTurns - turns), brief: o.label },
         {
           runTurn: async (r) => {
             limit = o.overBudget();
             if (limit) throw new ProviderError(limit);
-            const replies = messages.filter((m) => m.role === "assistant").length;
-            const fixed = systemText(system).length + JSON.stringify(r.tools.map((d) => [d.name, d.description, d.inputSchema])).length;
-            const used = projectedTokens({ fixed, messages, contextTokens, measuredAt });
-            // As in a conversation: a young context must do some work before it is condensed again.
-            if (lost) full = "the provider dropped part of it";
-            else if (replies && used > cap * (replies < 2 ? HARD_ROLLOVER : this.deps.settings.rolloverAt)) full = `it reached ${Math.round((used / cap) * 100)}% of ${Math.round(cap / 1000)}k tokens`;
-            if (full) throw new ProviderError("the context is full");
             void o.keep?.({ provider: model.provider, model: model.id, system, messages });
-            const res = await this.deps.providers
-              .runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop)
-              .catch((err: unknown) => {
-                if (isContextOverflow(err) && replies) {
-                  cap = Math.min(cap, overflowLimit(err) ?? cap);
-                  full = "the provider said the request was too long";
-                }
-                throw err;
-              });
+            const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
             this.recordUsage(res, "subagent", r.model.provider, r.model.id);
-            const u = res.usage;
-            const reported = this.providerType(r.model.provider) === "anthropic" ? u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens : u.inputTokens;
-            if (reported > 0) {
-              contextTokens = reported;
-              measuredAt = messages.length;
-            }
-            lost = !!res.contextLost;
+            fitting.measured(res);
             this.persistSoon();
             return res;
           },
+          fit: async (tools) => {
+            const condensed = await fitting.fit(tools);
+            sub.system = system;
+            return condensed;
+          },
+          refused: async (e) => {
+            const condensed = await fitting.refused(e);
+            sub.system = system;
+            return condensed;
+          },
           runTools: (uses, signal, tools) => this.runTools(uses, signal, it.id, tools, origin),
           answered: () => o.hasResult(),
-          release: (key) => this.deps.providers.releaseSession(key),
+          release: (key) => (o.sessionKey && o.hasResult() ? this.holdModelSession(key) : this.deps.providers.releaseSession(key)),
           outputLimit: this.deps.settings.toolOutputLimit,
         },
         system,
         defs,
         messages,
-        `${this.id}:step:${id}`,
+        o.sessionKey ? `${this.id}:${o.sessionKey}` : `${this.id}:step:${id}`,
         false,
       );
       sub.onChange = () => {
@@ -3022,6 +3077,14 @@ export class Session {
     if (o.signal.aborted || out.kind === "stopped") return fail("The step was stopped.", "stopped");
     if (out.kind === "error") return fail(out.text.replace(/^Sub-agent failed: /, ""), out.trouble === "temporary" ? "temporary" : "failed");
     return fail("The agent ended twice without a valid answer.", "failed");
+  }
+
+  private heldSessions: string[] = [];
+
+  /** The provider's session of an agent that answered stays for a while: a failed check goes on in it. */
+  private holdModelSession(key: string) {
+    this.heldSessions = [...this.heldSessions.filter((k) => k !== key), key];
+    while (this.heldSessions.length > HELD_SESSIONS) this.deps.providers.releaseSession(this.heldSessions.shift()!);
   }
 
   /**

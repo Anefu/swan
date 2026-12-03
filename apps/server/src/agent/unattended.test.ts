@@ -297,3 +297,22 @@ describe("what the provider says about its own context", () => {
     for (const x of m.list()) await m.remove(x.id);
   });
 });
+
+describe("what an agent may save to memory without asking", () => {
+  it("is what tools showed and its own conclusions, not the user's words or a change to them", async () => {
+    const { m, s } = setup();
+    s.deps.memory = { get: async (_p: string, id: string) => ({ origin: id === "mem_user" ? "user" : "observation", pinned: id === "mem_pin" }) };
+    s.deps.presence.away = true;
+    const tool = (name: string) => zodTool({ name, description: "d", schema: z.object({ id: z.string().optional(), origin: z.string() }), preview: () => "x", run: async () => ({ text: "saved" }) });
+    const save = async (name: string, input: object) => text(await s.runTools([{ id: `tu_${Math.random()}`, name, input }], new AbortController().signal, undefined, new Map([[name, tool(name)]])));
+    expect(await save("memory_propose", { origin: "observation" })).toContain("saved");
+    expect(await save("memory_update", { id: "mem_x", origin: "inference" })).toContain("saved");
+    expect(await save("memory_propose", { origin: "user" })).toContain("Not allowed");
+    expect(await save("memory_update", { id: "mem_user", origin: "observation" })).toContain("Not allowed");
+    expect(await save("memory_update", { id: "mem_pin", origin: "observation" })).toContain("Not allowed");
+    s.deps.personas.get("p").config.permissions.deny = ["memory_propose"];
+    expect(await save("memory_propose", { origin: "observation" })).toContain("Denied");
+    s.deps.presence.away = false;
+    for (const x of m.list()) await m.remove(x.id);
+  });
+});

@@ -201,7 +201,8 @@ export class SessionRunHosts implements RunHosts {
           overBudget: r.overBudget,
           reachable: r.reachable,
           ...(r.next && r.keep ? { resume: { context: await extras.context.load(r.keep), message: nextTask(r.prompt, r.sees, r.notes, r.followUp), next: true } } : r.followUp && r.keep ? { resume: { context: await extras.context.load(r.keep), message: [r.followUp, ...(r.notes.length ? ["", "The user also said:", ...r.notes] : [])].join("\n") } } : {}),
-          ...(r.keep ? { keep: (c: StepContext) => extras.context.save(r.keep!, c) } : {}),
+          ...(r.keep ? { keep: (c: StepContext) => extras.context.save(r.keep!, c), sessionKey: r.keep } : {}),
+          query: [run().goal?.title, r.prompt].filter(Boolean).join("\n"),
           ...(r.goal
             ? {
                 goal: {

@@ -3,7 +3,7 @@ import { RUN_LIVE, type ChatItem, type GoalStage, type GoalWaits, type PlaybookS
 import { api } from "../api";
 import { checksText, goalLine, goalTitle, groupGoals, inlineOptions } from "../goals";
 import { useSelectedPersona, useStore } from "../store";
-import { cls, fmtDuration, fmtUsd, loadPref, relTime, savePref, useNow } from "../util";
+import { cls, fmtDuration, fmtSpend, loadPref, relTime, savePref, useNow } from "../util";
 import { renderItems } from "./Conversation";
 import { IconCheck, IconChevronDown, IconChevronRight } from "./icons";
 import { AgentNames, PersonaName } from "./Items";
@@ -436,13 +436,23 @@ function Checks({ r }: { r: RunSummary }) {
   );
 }
 
+/** What its agents saved to memory: nobody was asked, so it is said here. */
+function remembered(d: RunDetail): RunStep[] {
+  return d.items.flatMap((it) => {
+    if (it.kind !== "tool_call" || it.status !== "done" || (it.name !== "memory_propose" && it.name !== "memory_update")) return [];
+    const text = String((it.input as { content?: string }).content ?? "");
+    return [{ id: it.id, kind: "log" as const, label: `${it.name === "memory_propose" ? "Remembered" : "Corrected a memory"}: ${text}`, status: "done" as const, at: it.ts }];
+  });
+}
+
 /** What happened, for a person: stages, answers, comments and messages. Commands are under "Every step". */
 function History({ detail, now }: { detail: RunDetail; now: number }) {
   const stages = new Set(detail.run.goal?.stages.map((s) => s.name));
   const list = detail.iterations
     .flatMap((i) => i.steps)
     .filter((s) => ["stage", "comment", "notify", "error"].includes(s.kind) || ((s.kind === "ask" || s.kind === "approve") && s.status !== "waiting") || (s.kind === "agent" && s.label.startsWith("Fix ")) || (s.kind === "log" && s.label.startsWith("Working on branch")))
-    .reverse();
+    .concat(remembered(detail))
+    .sort((a, b) => b.at.localeCompare(a.at));
   const when = (iso: string) => {
     const d = new Date(iso);
     if (d.toDateString() === new Date(now).toDateString()) return clock(iso);
@@ -618,7 +628,7 @@ export function GoalPage({ runId }: { runId: string }) {
                 <IconChevronRight size={14} className={cls("goal-chev", steps && "is-open")} />
               </button>
               <span className="grow" />
-              <span className="muted small">{r.usdTotal ? fmtUsd(r.usdTotal) : ""}</span>
+              <span className="muted small">{fmtSpend(r)}</span>
             </div>
             {steps && data && (
               <div id={stepsId}>

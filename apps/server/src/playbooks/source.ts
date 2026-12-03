@@ -61,6 +61,7 @@ export const MetaSchema = z.strictObject({
       turns: z.number().int().positive().optional(),
       usd: z.number().positive().optional(),
       usdPerWeek: z.number().positive().optional(),
+      credits: z.number().positive().optional(),
     })
     .default({}),
   whenAway: z.enum(["deny", "proceed"]).default("deny"),

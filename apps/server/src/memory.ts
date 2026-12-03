@@ -78,6 +78,17 @@ export class MemoryStore extends TypedEmitter<{ changed: [string] }> {
       .map((x) => x.r);
   }
 
+  /** How well each record fits a text: its words found there, a word counting less the more records have it. */
+  private about(recs: MemoryRecord[], text: string): Map<string, number> {
+    const terms = new Set(tokenize(text));
+    const words = new Map(recs.map((r) => [r.id, new Set(tokenize(r.content).filter((w) => terms.has(w)))]));
+    const seen = new Map<string, number>();
+    for (const w of words.values()) for (const x of w) seen.set(x, (seen.get(x) ?? 0) + 1);
+    const score = (w: Set<string>) => [...w].reduce((n, x) => n + Math.log(recs.length / seen.get(x)!), 0);
+    // Below this, a record shares only words nearly all of them have.
+    return new Map([...words].map(([id, w]) => [id, score(w)] as const).filter(([, n]) => n > 1));
+  }
+
   /** Active records the agent may retrieve (tentative ones are labelled, archived/forgotten never). */
   async search(personaId: string, query: string, type?: string, limit = 8) {
     const recs = (await this.load(personaId)).records.filter((r) => (r.status === "active" || r.status === "tentative") && (!type || r.type === type));
@@ -184,16 +195,19 @@ export class MemoryStore extends TypedEmitter<{ changed: [string] }> {
     return [...(await this.load(personaId)).changes].reverse();
   }
 
-  /** Bounded brief loaded at the start of each context epoch: pinned first, then recent active. */
-  async brief(personaId: string, maxChars: number): Promise<string> {
-    const recs = (await this.load(personaId)).records
-      .filter((r) => r.status === "active" || (r.status === "tentative" && r.pinned))
-      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+  /**
+   * Bounded brief loaded at the start of each context epoch: pinned first, then recent active. With
+   * `about` (a goal's step), those that share words with it come before the merely recent.
+   */
+  async brief(personaId: string, maxChars: number, about?: string): Promise<string> {
+    const all = (await this.load(personaId)).records.filter((r) => r.status === "active" || (r.status === "tentative" && r.pinned));
+    const fits = this.about(all, about ?? "");
+    const recs = all.sort((a, b) => Number(b.pinned) - Number(a.pinned) || (fits.get(b.id) ?? 0) - (fits.get(a.id) ?? 0) || b.updatedAt.localeCompare(a.updatedAt));
     const lines: string[] = [];
     let used = 0;
     for (const r of recs) {
       const line = `- [${r.id}] (${r.type}${r.origin === "inference" ? ", tentative" : ""}) ${r.content.replace(/\s+/g, " ")}`;
-      if (used + line.length > maxChars) break;
+      if (used + line.length > maxChars) continue; // a shorter one may still fit
       lines.push(line);
       used += line.length;
     }

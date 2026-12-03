@@ -321,13 +321,16 @@ for (;;) {
 - **Errors** don't end a goal. It waits, and **Try again** repeats only the call that failed. After a mistake in the
   playbook, save a corrected version first: the goal goes on with it if it takes the same path up to there. A model
   provider's trouble, or a command that couldn't connect, is tried again after 1, 5 and 15 minutes first. At a limit
-  (`limits`: 30 days and 2,000 agent turns by default), **Go on** gives as much again.
+  (`limits`: 30 days and 2,000 agent turns by default), **Go on** gives as much again. `limits.usd` counts models with a
+  price; for Copilot use `limits.credits`.
 - **Memory and context**: each agent step starts fresh, with the persona's memory as it is then, the step's
   prompt and what you pass in `sees`. Give steps the same name, `as: "builder"`, to go on in one
   context: the agent remembers its earlier stages, at the price of a longer history on every turn. Leave a
   reviewer unnamed, so it looks with fresh eyes. A context that fills up is summarised and the step goes on.
   What you say in a goal (comments, what you write with an answer) is consolidated into the persona's memory ten minutes
   after the last of it and when the goal ends, unless `memory.autoDream` is off. Nothing is done when you said nothing.
+  Agents save what tools showed them, and their own conclusions, without asking ("the e2e tests need a seeded
+  database"); the goal's page lists it. To be asked, put `memory_propose` and `memory_update` in the persona's Ask list.
 - **`repo`** (a folder, from the persona's working directory) gives each goal a git worktree and branch of
   its own, in `<repo>/.swan/goals`, so goals don't touch each other's files or yours. It starts from the
   remote's default branch (or `base`), is named after the ticket (or `branch`), and goes when the goal ends unless it

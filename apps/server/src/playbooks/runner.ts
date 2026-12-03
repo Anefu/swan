@@ -138,7 +138,7 @@ export interface RunEnv {
   /** `o.id`: a run it already started before a restart; `o.started` hears the id of a new one. */
   playbook(name: string, inputs: Record<string, unknown>, signal: AbortSignal, o?: { id?: string; started: (id: string) => Promise<void> }): Promise<{ status: RunStatus; value?: unknown; reason?: string }>;
   /** Model spend of this run: over the last 7 days and in total (null: some of it has no price). */
-  spend(): { week: number | null; total: number | null };
+  spend(): { week: number | null; total: number | null; credits?: number };
   now(): number;
   /** A durable wait (sleep): resolves at `t`, at once when it's past; rejects when the signal aborts. */
   wait(t: number, signal: AbortSignal): Promise<void>;
@@ -188,6 +188,7 @@ export function limitsOf(pb: Playbook): RunSummary["limits"] {
     turns: l.turns ?? (pb.meta.goal ? GOAL_TURNS : DEFAULT_TURNS),
     ...(l.usd !== undefined ? { usd: l.usd } : {}),
     ...(l.usdPerWeek !== undefined ? { usdPerWeek: l.usdPerWeek } : {}),
+    ...(l.credits !== undefined ? { credits: l.credits } : {}),
   };
 }
 
@@ -868,13 +869,22 @@ export class PlaybookRun {
     if (this.turnsUsed >= l.turns) l.turns = this.turnsUsed + base.turns;
     if (l.usd !== undefined && (s.total ?? 0) >= l.usd) l.usd = s.total! + (base.usd ?? l.usd);
     if (l.usdPerWeek !== undefined && (s.week ?? 0) >= l.usdPerWeek) l.usdPerWeek = s.week! + (base.usdPerWeek ?? l.usdPerWeek);
+    if (l.credits !== undefined && (s.credits ?? 0) >= l.credits) l.credits = Math.ceil(s.credits!) + (base.credits ?? l.credits);
     this.set({ limits: l });
+  }
+
+  /** Something the user should know about the run, from Swan. */
+  warn(text: string) {
+    if (!this.live || !this.iterations.length) return;
+    this.addStep("notify", text, undefined, "done");
+    void this.notifySafe(text);
   }
 
   private overSpend(): string | null {
     const l = this.summary.limits;
     const s = this.env.spend();
     if (l.usd !== undefined && s.total !== null && s.total >= l.usd) return `the run's spend limit ($${l.usd}) is reached`;
+    if (l.credits !== undefined && (s.credits ?? 0) >= l.credits) return `the run's ${l.credits} credits are used`;
     if (l.usdPerWeek !== undefined && s.week !== null && s.week >= l.usdPerWeek) return `the run's weekly spend limit ($${l.usdPerWeek} a week) is reached`;
     return null;
   }

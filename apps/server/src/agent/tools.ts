@@ -101,6 +101,8 @@ async function writeText(ctx: ToolContext, file: string, content: string): Promi
  */
 export const LIST_DIR = 'if ls --group-directories-first -d / >/dev/null 2>&1; then exec ls -la --group-directories-first -- "$1"; else exec ls -la -- "$1"; fi';
 
+const MAX_COMMAND_OUTPUT = 4_000_000;
+
 export function builtinTools(): ToolDef[] {
   return [
     zodTool({
@@ -132,13 +134,14 @@ export function builtinTools(): ToolDef[] {
           cwd: i.cwd ? abs(i.cwd, ctx) : ctx.workdir,
           timeoutMs,
           signal: ctx.signal,
-          maxOutput: ctx.outputLimit * 4,
+          maxOutput: MAX_COMMAND_OUTPUT, // shortened in the middle below: a failing test is at the end
           env: { SWAN_CALL: ctx.toolUseId },
           onOutput: ctx.onOutput,
         });
         const parts: string[] = [];
         if (r.stdout) parts.push(r.stdout.trimEnd());
         if (r.stderr) parts.push(`[stderr]\n${r.stderr.trimEnd()}`);
+        if (r.truncated) parts.push(`[output over ${MAX_COMMAND_OUTPUT / 1_000_000} MB: its end is missing; write it to a file and read that]`);
         if (r.code === 124) parts.push(`[timed out after ${timeoutMs} ms]`);
         parts.push(`[exit code ${r.code}]`);
         return { text: truncateMiddle(parts.join("\n"), ctx.outputLimit), isError: r.code !== 0 };

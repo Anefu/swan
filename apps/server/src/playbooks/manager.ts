@@ -50,6 +50,8 @@ export class RunRefused extends Error {
 interface Spend {
   byDay: Record<string, number>;
   unpriced: boolean;
+  credits?: number;
+  warned?: boolean; // that its dollar limit can't count
 }
 
 const LONG_SLEEP_MS = 5 * 60_000; // longer than this, the run's sandbox stops until it wakes
@@ -187,31 +189,37 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   // ---------- spend ----------
 
   /** A model request of a run's host session. */
-  recordUsage(sessionId: string, costUsd: number | null, ts: string) {
+  recordUsage(sessionId: string, costUsd: number | null, ts: string, credits?: number) {
     const id = this.bySession.get(sessionId);
     if (!id) return;
     const s = this.spend.get(id) ?? { byDay: {}, unpriced: false };
     if (costUsd === null) s.unpriced = true;
     else s.byDay[ts.slice(0, 10)] = (s.byDay[ts.slice(0, 10)] ?? 0) + costUsd;
+    if (credits) s.credits = (s.credits ?? 0) + credits;
+    const run = this.runs.get(id);
+    const r = run?.summary;
+    if (costUsd === null && !s.warned && r && r.limits.credits === undefined && (r.limits.usd !== undefined || r.limits.usdPerWeek !== undefined)) {
+      s.warned = true;
+      run.warn(`Its dollar limit doesn't count this model: Swan has no price for it.${credits !== undefined ? " Use limits.credits for Copilot." : ""}`);
+    }
     this.spend.set(id, s);
     void this.lib.store.files(id).saveSpend(s);
-    const r = this.runs.get(id)?.summary;
     if (r) this.emit("updated", this.withSpend(r));
   }
 
-  private spendOf(id: string): { week: number | null; total: number | null } {
+  private spendOf(id: string): { week: number | null; total: number | null; credits?: number } {
     const s = this.spend.get(id);
     if (!s) return { week: 0, total: 0 };
     const since = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
     const week = Object.entries(s.byDay).filter(([d]) => d >= since).reduce((n, [, v]) => n + v, 0);
     const total = Object.values(s.byDay).reduce((n, v) => n + v, 0);
     // Unpriced usage (a subscription, a local model) can't count against a dollar limit.
-    return { week: s.unpriced && week === 0 ? null : week, total: s.unpriced && total === 0 ? null : total };
+    return { week: s.unpriced && week === 0 ? null : week, total: s.unpriced && total === 0 ? null : total, ...(s.credits ? { credits: s.credits } : {}) };
   }
 
   private withSpend(r: RunSummary): RunSummary {
     const s = this.spendOf(r.id);
-    return { ...r, usdWeek: s.week, usdTotal: s.total };
+    return { ...r, usdWeek: s.week, usdTotal: s.total, ...(s.credits ? { creditsTotal: s.credits } : {}) };
   }
 
   // ---------- starting ----------

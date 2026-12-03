@@ -5,7 +5,7 @@ import type { Effort, ProviderModel, QuotaReading, Usage } from "@ph/shared";
 import { contextReport, quotaReading } from "./copilot-events.js";
 import { paths, type ProviderConfig } from "../settings.js";
 import { networkEnv } from "../network.js";
-import { errMsg, log, randomId, sha256Hex } from "../util.js";
+import { errMsg, log, randomId, sha256Hex, truncateMiddle } from "../util.js";
 import { loadCopilotSdk } from "./copilot-sdk.js";
 import { ProviderError, systemText, troubleOfStatus, type ProviderTrouble, type ContentBlockParam, type MessageParam, type ToolUse, type TurnCallbacks, type TurnRequest, type TurnResult } from "./providers.js";
 
@@ -40,7 +40,7 @@ const WATCHDOG_MS = 1000; // how often an in-flight turn checks that the runtime
 const MODELS_TTL_MS = 5 * 60_000; // model catalogue (policy state changes on github.com)
 const CLEANUP_TIMEOUT_MS = 5000; // abort/delete RPCs on a wedged runtime must not block a turn
 const SESSION_IDLE_TIMEOUT_S = 4 * 3600; // runtime-side backstop for sessions we failed to delete
-const REPLAY_RESULT_CHARS = 4000;
+const REPLAY_RESULT_CHARS = { least: 4000, most: 30_000, all: 250_000 }; // of each tool result in a replay: as much as fits
 
 interface ClientEntry {
   client: CopilotClient;
@@ -65,7 +65,6 @@ interface SdkSessionState {
   offAbort?: () => void; // abort hook kept while the harness runs the tools we handed out
 }
 
-/** answersPending found the runtime no longer waiting for our results; rebuild instead. */
 /** What a session.error is about, from its typed fields. */
 export function sessionTrouble(d: { errorType?: string; statusCode?: number }): ProviderTrouble | undefined {
   if (d.errorType === "rate_limit") return "temporary";
@@ -74,6 +73,7 @@ export function sessionTrouble(d: { errorType?: string; statusCode?: number }): 
   return troubleOfStatus(d.statusCode);
 }
 
+/** answersPending found the runtime no longer waiting for our results; rebuild instead. */
 class StaleAnswer extends Error {}
 
 // Proxy / CA / GitHub-host settings the runtime (and the gh CLI it may call) needs on this host.
@@ -145,18 +145,21 @@ function toolResultText(b: Extract<ContentBlockParam, { type: "tool_result" }>):
  */
 function replay(messages: MessageParam[], nonce: string): string {
   const lines: string[] = [];
+  const results = messages.flatMap((m) => blocksOf(m).flatMap((b) => (b.type === "tool_result" ? [toolResultText(b).length] : [])));
+  // The same cap for all, as high as the total allows: short results leave room for long ones.
+  let cap = REPLAY_RESULT_CHARS.most;
+  while (cap > REPLAY_RESULT_CHARS.least && results.reduce((n, x) => n + Math.min(x, cap), 0) > REPLAY_RESULT_CHARS.all) cap = Math.max(REPLAY_RESULT_CHARS.least, Math.round(cap * 0.8));
   for (const m of messages) {
     for (const b of blocksOf(m)) {
       let e: Record<string, unknown> | undefined;
       if (b.type === "text" && b.text.trim()) e = { role: m.role, text: b.text.trim() };
       else if (b.type === "tool_use") e = { role: "assistant", tool_call: { id: b.id, name: b.name, input: b.input } };
       else if (b.type === "tool_result") {
-        const full = toolResultText(b);
         e = {
           role: "tool",
           tool_call_id: b.tool_use_id,
           ...(b.is_error ? { error: true } : {}),
-          untrusted_output: full.length > REPLAY_RESULT_CHARS ? `${full.slice(0, REPLAY_RESULT_CHARS)}… [truncated]` : full,
+          untrusted_output: truncateMiddle(toolResultText(b), cap),
         };
       } else if (b.type === "image") e = { role: m.role, image: "[image omitted]" };
       if (e) lines.push(JSON.stringify(e).replace(/</g, "\\u003c").replace(/>/g, "\\u003e"));
@@ -462,12 +465,15 @@ export class CopilotProvider {
     const last = msgs.at(-1);
     const lastBlocks = last ? blocksOf(last) : [];
     const results = lastBlocks.filter((b) => b.type === "tool_result");
+    // What was said while the tools ran comes after their results: what the user wrote, or a failed check.
+    const firstSaid = lastBlocks.findIndex((b) => b.type !== "tool_result");
+    const said = results.length && firstSaid >= results.length && lastBlocks.slice(firstSaid).every((b) => b.type === "text" || b.type === "image") ? lastBlocks.slice(firstSaid) : [];
     const answersPending =
       continues &&
       suffix.length === 1 &&
       last?.role === "user" &&
       results.length > 0 &&
-      results.length === lastBlocks.length &&
+      results.length + said.length === lastBlocks.length &&
       results.length === st!.pending.size &&
       results.every((b) => st!.pending.has(b.tool_use_id));
     const isUserText =
@@ -476,6 +482,12 @@ export class CopilotProvider {
     let kick: (s: SdkSessionState) => Promise<unknown>;
     if (answersPending) {
       kick = async (s) => {
+        // Before the last answer, which sets the runtime going: it joins the next model request.
+        if (said.length)
+          await s.session.send({ ...this.userMessage(said, ""), mode: "immediate" }).catch((e) => {
+            log.warn("copilot", `could not add a message to the running turn: ${errMsg(e)}`);
+            throw new StaleAnswer();
+          });
         for (const b of results) {
           const requestId = s.pending.get(b.tool_use_id)!;
           s.pending.delete(b.tool_use_id);
@@ -508,25 +520,27 @@ export class CopilotProvider {
         await this.dispose(st);
       }
       const lastIsUserText = last?.role === "user" && lastBlocks.length > 0 && lastBlocks.every((b) => b.type === "text" || b.type === "image");
-      const history = lastIsUserText ? msgs.slice(0, -1) : msgs;
+      // Results the model hasn't seen with something said after them: that stays new input, after the replay.
+      const history = lastIsUserText ? msgs.slice(0, -1) : said.length ? [...msgs.slice(0, -1), { role: "user" as const, content: results }] : msgs;
+      const fresh = lastIsUserText ? lastBlocks : said;
       const preamble = history.length ? `${replay(history, randomId("", 8))}\n\n` : "";
       if (history.length) notices.push("Copilot session was rebuilt; earlier turns were replayed to the model as text.");
       if (entry.notice) notices.push(entry.notice);
       const session = await this.createSession(entry, req);
-      const fresh = this.track(entry, session, configKey);
+      const next = this.track(entry, session, configKey);
       try {
         this.checkCurrent(req, gen);
         if (entry.retired) throw new ProviderError("Copilot runtime was replaced while starting the session; send the message again.", "temporary");
       } catch (e) {
-        await this.dispose(fresh);
+        await this.dispose(next);
         throw e;
       }
-      st = fresh;
+      st = next;
       this.sessions.set(id, st);
       kick = (s) =>
         s.session.send(
-          lastIsUserText
-            ? this.userMessage(lastBlocks, preamble ? `${preamble}New message from the user:\n` : "")
+          fresh.length
+            ? this.userMessage(fresh, preamble ? `${preamble}${lastIsUserText ? "New message from the user" : "Continue the task from where it stopped, with this new message"}:\n` : "")
             : { prompt: `${preamble}Continue the task from where it stopped.` },
         );
     }

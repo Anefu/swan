@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunIteration, type RunStep, type RunSummary, type Suggestion } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
-import { cls, errorMessage, fmtDuration, fmtUsd, relTime, useNow } from "../util";
+import { cls, errorMessage, fmtDuration, fmtSpend, fmtUsd, relTime, useNow } from "../util";
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 import { Card, CardHead, focusPaneHead, PaneHead } from "./Cards";
@@ -512,7 +512,7 @@ export function RunPage({ runId }: { runId: string }) {
     );
   }
   const need = live(r) ? r.need : undefined;
-  const spend = r.usdWeek === null ? "spend unknown (no price for this model)" : `${fmtUsd(r.usdWeek)}${r.limits.usdPerWeek ? ` of ${fmtUsd(r.limits.usdPerWeek)}` : ""} this week`;
+  const spend = r.usdWeek === null ? fmtSpend(r) || "spend unknown (no price for this model)" : `${fmtUsd(r.usdWeek)}${r.limits.usdPerWeek ? ` of ${fmtUsd(r.limits.usdPerWeek)}` : ""} this week`;
   const started = new Date(r.startedAt).toLocaleDateString([], { day: "numeric", month: "short" });
   return (
     <div className="run-page column">

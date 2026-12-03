@@ -17,6 +17,10 @@ export interface SubAgentHost {
   runTurn(req: { model: { provider: string; id: string; effort?: Effort }; system: SystemPrompt; tools: ToolDef[]; messages: MessageParam[]; signal: AbortSignal; sessionId: string }): Promise<TurnResult>;
   /** Run tool calls through the parent's permission rules, nested under the agent's call. */
   runTools(toolUses: ToolUse[], signal: AbortSignal, tools: Map<string, ToolDef>): Promise<ContentBlockParam[]>;
+  /** Before each model call. True: the context no longer fitted and was condensed in place. */
+  fit?(tools: ToolDef[]): Promise<boolean>;
+  /** A model call failed. True: the context was condensed, so the call can be made again. */
+  refused?(e: unknown): Promise<boolean>;
   /** It has handed in its answer with a tool: its work is done, without another model call. */
   answered?(): boolean;
   release(sessionId: string): void;
@@ -61,7 +65,7 @@ export class SubAgent {
   constructor(
     init: Omit<AgentRun, "turns" | "state" | "startedAt">,
     private host: SubAgentHost,
-    private system: SystemPrompt,
+    public system: SystemPrompt,
     private toolDefs: ToolDef[],
     private messages: MessageParam[],
     private sessionKey: string,
@@ -169,7 +173,16 @@ export class SubAgent {
         if (this.run.turns >= this.run.maxTurns) {
           return this.finish({ kind: "report", text: `${this.report || "(no report yet)"}\n\n[Stopped after ${this.run.maxTurns} turns, the limit for this task.]`, cutShort: true }, "done");
         }
-        const result = await this.host.runTurn({ model: this.run.model, system: this.system, tools: this.toolDefs, messages: this.messages, signal, sessionId: this.sessionKey });
+        if (await this.host.fit?.(this.toolDefs)) this.readSteering();
+        if (signal.aborted) return this.finish({ kind: "stopped" }, "stopped");
+        let result: TurnResult;
+        try {
+          result = await this.host.runTurn({ model: this.run.model, system: this.system, tools: this.toolDefs, messages: this.messages, signal, sessionId: this.sessionKey });
+        } catch (e) {
+          if (signal.aborted || !(await this.host.refused?.(e))) throw e;
+          this.readSteering();
+          continue;
+        }
         this.set({ turns: this.run.turns + 1 });
         if (result.stopReason === "refusal") return this.finish({ kind: "error", text: result.notice ?? "The sub-agent's model declined the task." }, "error");
         if (result.stopReason === "max_tokens" && result.toolUses.length) return this.finish({ kind: "error", text: `${this.report}\n[the sub-agent hit its output limit mid tool call]`.trim() }, "error");
@@ -197,6 +210,13 @@ export class SubAgent {
       if (signal.aborted) return this.finish({ kind: "stopped" }, "stopped");
       return this.finish({ kind: "error", text: `Sub-agent failed: ${e instanceof ProviderError ? e.message : errMsg(e)}`, trouble: troubleOf(e) }, "error");
     }
+  }
+
+  /** A condensed context is one message: what it hasn't read yet goes on the end. */
+  private readSteering() {
+    const last = this.messages.at(-1);
+    if (!this.steering.length || last?.role !== "user") return;
+    last.content = [...(typeof last.content === "string" ? [{ type: "text" as const, text: last.content }] : last.content), ...this.takeSteering()];
   }
 
   /** Messages it ended without reading. */

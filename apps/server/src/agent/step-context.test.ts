@@ -125,6 +125,36 @@ describe("an agent step's context", () => {
     await t.done();
   });
 
+  it("has only the tools a step can use, and a prompt without the conversation's ways", async () => {
+    const t = setup();
+    const inner = t.s as unknown as { liveTools: Map<string, ToolDef> };
+    for (const name of ["agent", "conversations", "plan", "ask_user", "track", "watch", "show_diff", "run_playbook", "bash"]) inner.liveTools.set(name, { ...inner.liveTools.get("look")!, name });
+    t.script(() => answer);
+    await t.step("one");
+    expect(t.reqs[0]!.tools.map((d) => d.name)).toEqual(["look", "bash", "result"]);
+    for (const w of ["sub-agent", "show_diff", "use plan", "Keep this conversation"]) expect(systemText(t.reqs[0]!.system), w).not.toContain(w);
+    expect(systemText(t.reqs[0]!.system)).toContain("memory_update");
+    await t.step("two", { tools: ["look", "track", "plan"] });
+    expect(t.reqs[1]!.tools.map((d) => d.name)).toEqual(["look", "track", "result"]);
+    await t.done();
+  });
+
+  it("keeps the provider's session for another try, at most three, until the sandbox stops", async () => {
+    const t = setup();
+    t.script(() => answer);
+    const released = () => (t.deps.providers.releaseSession as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]).split(":").slice(1).join(":"));
+    await t.step("x", { sessionKey: "ctx_1" });
+    await t.step("x", { sessionKey: "ctx_1" });
+    expect(released()).toEqual([]);
+    for (const n of [2, 3, 4]) await t.step("x", { sessionKey: `ctx_${n}` });
+    expect(released()).toEqual(["ctx_1"]);
+    await t.step("x");
+    expect(released().at(-1)).toMatch(/^step:/);
+    await t.s.stop();
+    expect(released()).toEqual(expect.arrayContaining(["ctx_2", "ctx_3", "ctx_4"]));
+    await t.done();
+  });
+
   it("is kept when the provider fails, and nothing is tried at once", async () => {
     const t = setup();
     let kept: StepContext | null = null;
@@ -147,6 +177,22 @@ describe("an agent step's context", () => {
     t.script(() => answer);
     await t.step("The whole brief", { resume: { context: null, message: "Next: x", next: true } });
     expect(t.reqs[0]!.messages).toEqual([{ role: "user", content: "The whole brief" }]);
+    await t.done();
+  });
+});
+
+describe("a conversation's sub-agent", () => {
+  it("goes on from a summary when its context fills up", async () => {
+    const t = setup();
+    const inner = t.s as unknown as { stepReady: () => Promise<void>; startAgent: (i: object, ctx: object) => Promise<{ text: string; isError?: boolean }> };
+    await inner.stepReady();
+    Object.assign(t.deps, { catalog: { list: async () => [] } });
+    Object.assign(t.deps.providers, { status: () => [{ name: "fake", ready: true }] });
+    t.script((n) => (n < 3 ? { tool: "look", text: `read ${n}`, tokens: n === 2 ? 90_000 : 10_000 } : { text: "the report" }));
+    const out = await inner.startAgent({ description: "look around", prompt: "Look at everything" }, { toolUseId: "tu_1", signal: new AbortController().signal });
+    expect(out).toMatchObject({ text: "the report" });
+    expect(t.reqs[2]!.messages).toHaveLength(1);
+    for (const s of ["Look at everything", "Next action: write the last file", "read 2"]) expect(text(t.reqs[2]!), s).toContain(s);
     await t.done();
   });
 });

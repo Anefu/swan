@@ -1037,6 +1037,7 @@ export interface RunSummary {
   turnsUsed: number; // agent turns, all steps
   usdWeek: number | null; // model spend over the last 7 days (null: some of it has no price)
   usdTotal: number | null;
+  creditsTotal?: number; // Copilot AI credits, when it reported any
   limits: RunLimits;
   lastSuggestion?: string;
   result?: unknown; // what the body returned, or end()'s reason
@@ -1097,6 +1098,7 @@ export interface RunLimits {
   turns: number;
   usd?: number;
   usdPerWeek?: number;
+  credits?: number; // Copilot AI credits
 }
 
 export type RunStepKind = "run" | "agent" | "ask" | "comment" | "stage" | "approve" | "notify" | "suggest" | "decisions" | "sleep" | "checkpoint" | "end" | "playbook" | "log" | "error";

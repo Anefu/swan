@@ -220,7 +220,7 @@ export class RunFiles {
     });
   }
 
-  saveSpend(s: { byDay: Record<string, number>; unpriced: boolean }) {
+  saveSpend(s: { byDay: Record<string, number>; unpriced: boolean; credits?: number }) {
     // Days older than five weeks don't count towards the week; their total is kept as one entry.
     const keep = new Date(Date.now() - 35 * 86_400_000).toISOString().slice(0, 10);
     const old = Object.entries(s.byDay).filter(([d]) => d < keep);
@@ -232,9 +232,9 @@ export class RunFiles {
     return this.w(this.spendQ, () => writeFileAtomic(this.f("spend.json"), text, 0o600));
   }
 
-  async loadSpend(): Promise<{ byDay: Record<string, number>; unpriced: boolean }> {
+  async loadSpend(): Promise<{ byDay: Record<string, number>; unpriced: boolean; credits?: number; warned?: boolean }> {
     try {
-      return JSON.parse(await fs.readFile(this.f("spend.json"), "utf8")) as { byDay: Record<string, number>; unpriced: boolean };
+      return JSON.parse(await fs.readFile(this.f("spend.json"), "utf8")) as { byDay: Record<string, number>; unpriced: boolean; credits?: number };
     } catch {
       return { byDay: {}, unpriced: false };
     }

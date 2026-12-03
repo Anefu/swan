@@ -213,3 +213,17 @@ From the review in review-2026-12.md, batch 1.
 5. **Permissions "for this goal"** are kept with the goal, through its sandbox stopping and restarts.
 6. **Polling** with `.until()` keeps one round in the record. A loop of your own keeps everything, up to 20,000 calls;
    `checkpoint()` empties it.
+
+## Cheaper steps (3 Dec 2026)
+
+Batch 2 of the review.
+
+1. **Copilot's own session** stays open after an agent answers (the last three of a run, until its sandbox stops), so a
+   failed check goes on in it. Something said while tools ran is sent as the SDK's "immediate" message before their
+   results. Both are tested against a scripted SDK only, not against Copilot. A named agent whose next answer has another
+   shape still starts a new session, because the shape is part of its tools.
+2. **A step has no tools that would only refuse** (sub-agents, conversations, the plan) and none about the user's
+   conversation (track, schedule, watch, show_diff, run_playbook) unless `tools` names them, and a prompt to match.
+3. **Full contexts** are handled in the sub-agent's own loop, so a conversation's sub-agents get it too.
+4. **The memory brief** of a step starts, after pinned ones, with memories that share uncommon words with its prompt
+   and the goal's title. Only matters once there are more than fit.
