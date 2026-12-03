@@ -400,7 +400,9 @@ export class PlaybookRun {
       if (r.ended || this.ending !== null) return this.finish("done", r.ended?.reason ?? this.ending ?? "", r.ended?.reason ?? this.ending);
       if (r.ok) return this.finish("done", r.value === null || r.value === undefined ? "Finished" : oneLine(typeof r.value === "string" ? r.value : JSON.stringify(r.value), 200), r.value);
       const where = r.error?.line ? ` (line ${r.error.line})` : "";
-      const text = `${r.error?.name && r.error.name !== "Error" ? `${r.error.name}: ` : ""}${r.error?.message ?? "failed"}${where}`;
+      // The names of Swan's own errors are for the code; their messages say it all.
+      const named = r.error?.name && !["Error", ...(this.summary.goal ? ["RunError", "ApprovalError", "OutputError", "TimeoutError", "PlaybookError"] : [])].includes(r.error.name);
+      const text = `${named ? `${r.error!.name}: ` : ""}${r.error?.message ?? "failed"}${where}`;
       // A playbook that still makes a call Swan had until 0.7.0 waits too: its state may be weeks old.
       if (!this.summary.goal && r.error?.message !== GONE) return this.finish("failed", text);
       await this.retryFrom(r.error!, text);

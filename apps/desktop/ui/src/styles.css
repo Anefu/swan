@@ -641,9 +641,11 @@ textarea::placeholder {
 .line-banner.warn {
   background: var(--attention-soft);
 }
+.line-banner > svg {
+  flex: none;
+}
 .line-banner.warn > svg {
   color: var(--attention);
-  flex: none;
 }
 .main > .line-banner {
   margin: 12px 28px 0;
@@ -4390,7 +4392,8 @@ html[data-highlight="off"] .md .tok {
   color: var(--ink);
 }
 .run-iter-time {
-  width: 52px;
+  min-width: 52px;
+  white-space: nowrap;
   flex: none;
   color: var(--ink-2);
 }

@@ -69,6 +69,7 @@ type Pick = { path: string; hunk: number; from: number; to: number };
 
 /** What the diff's rows need to take comments. */
 type Commenting = {
+  note: string; // when a comment is sent
   comments: DraftQuote[];
   pick: Pick | null;
   onPick: (p: Pick | null) => void;
@@ -132,7 +133,7 @@ function Hunk({ hunk, path, index, c, head, focused, label }: { hunk: ChangedFil
           {mine
             .filter((q) => q.on!.to === i)
             .map((q) => (
-              <CommentBox key={q.id} quote={q} onReply={(r) => c.onReply(q.id, r)} onRemove={() => c.onRemove(q.id)} />
+              <CommentBox key={q.id} quote={q} note={c.note} onReply={(r) => c.onReply(q.id, r)} onRemove={() => c.onRemove(q.id)} />
             ))}
         </div>
       ))}
@@ -140,8 +141,8 @@ function Hunk({ hunk, path, index, c, head, focused, label }: { hunk: ChangedFil
   );
 }
 
-/** A comment under the lines it is about. It waits in the draft and goes with your next message. */
-function CommentBox({ quote, onReply, onRemove }: { quote: DraftQuote; onReply: (r: string) => void; onRemove: () => void }) {
+/** A comment under the lines it is about. It waits in the draft until that is sent. */
+function CommentBox({ quote, note, onReply, onRemove }: { quote: DraftQuote; note: string; onReply: (r: string) => void; onRemove: () => void }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const where = quote.on!.label;
   useLayoutEffect(() => {
@@ -171,7 +172,7 @@ function CommentBox({ quote, onReply, onRemove }: { quote: DraftQuote; onReply: 
         spellCheck
       />
       <div className="change-comment-foot">
-        <span className="small muted">Sent with your next message</span>
+        <span className="small muted">{note}</span>
         <button type="button" className="icon-btn sm" aria-label={`Remove the comment on ${where}`} onMouseDown={(e) => e.preventDefault()} onClick={onRemove}>
           <IconX size={14} />
         </button>
@@ -511,6 +512,7 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
     return () => document.removeEventListener("mouseup", up);
   }, [!!pick]); // eslint-disable-line react-hooks/exhaustive-deps
   const commenting: Commenting = {
+    note: run ? "Sent with the button below" : "Sent with your next message",
     comments: quotes.filter((q) => q.on && q.on.diffId === diffKey),
     pick,
     onPick: (p) => setPick(p),

@@ -263,10 +263,7 @@ export function GoalsPage() {
             <button
               type="button"
               className="btn sm"
-              onClick={() => {
-                actions.selectPersona(p.personaId);
-                actions.openSettings({ section: "playbooks" });
-              }}
+              onClick={() => actions.openSettings({ section: "playbooks", personaId: p.personaId })}
             >
               Review
             </button>
@@ -471,7 +468,8 @@ function History({ detail, now }: { detail: RunDetail; now: number }) {
     .flatMap((i) => i.steps)
     .filter((s) => ["stage", "comment", "notify", "error"].includes(s.kind) || ((s.kind === "ask" || s.kind === "approve") && s.status !== "waiting") || (s.kind === "agent" && s.label.startsWith("Fix ")) || (s.kind === "log" && s.label.startsWith("Working on branch")))
     .concat(remembered(detail))
-    .sort((a, b) => b.at.localeCompare(a.at));
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .reverse(); // after sorting, so what happened in the same moment stays in order
   const when = (iso: string) => {
     const d = new Date(iso);
     if (d.toDateString() === new Date(now).toDateString()) return clock(iso);

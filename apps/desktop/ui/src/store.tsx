@@ -712,7 +712,8 @@ export interface Actions {
   openDock(mode: DockMode | null): void;
   setDockWidth(mode: DockMode, width: number): void;
   /** The selected persona's settings, or the new-persona draft; `section` opens one section instead of the list. */
-  openSettings(opts?: { isNew?: boolean; section?: string }): void;
+  /** `personaId`: that persona's, without leaving what is on screen. */
+  openSettings(opts?: { isNew?: boolean; section?: string; personaId?: string }): void;
   setSettingsSection(section: string | null): void;
   /** Swan's own settings: providers, connections and the sandbox. */
   openSwanSettings(): void;
@@ -1005,6 +1006,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       openDock: (dock) => dispatch({ type: "dock", dock }),
       setDockWidth: (mode, width) => dispatch({ type: "dock.width", mode, width }),
       openSettings: (opts) => {
+        if (opts?.personaId && opts.personaId !== stateRef.current.selectedPersonaId) dispatch({ type: "select.persona", id: opts.personaId });
         dispatch({ type: "settings.new", isNew: opts?.isNew ?? false });
         dispatch({ type: "settings.section", section: opts?.section ?? null });
         dispatch({ type: "dock", dock: "settings" });

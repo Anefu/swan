@@ -79,7 +79,7 @@ function RunEnd({ r, now }: { r: RunSummary; now: number }) {
       </button>
     );
   if (r.status === "sleeping" && r.wakeAt) return <span className="small muted">{clockTime(r.wakeAt)}</span>;
-  if (live(r)) return <span className="small muted">{fmtDuration(now - Date.parse(r.startedAt))}</span>;
+  if (live(r)) return <span className="small muted">{now - Date.parse(r.startedAt) < 3_600_000 ? fmtDuration(now - Date.parse(r.startedAt)) : relTime(r.startedAt, now)}</span>;
   return <span className="small muted">{relTime(r.endedAt ?? r.updatedAt, now)}</span>;
 }
 
