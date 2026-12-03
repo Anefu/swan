@@ -1,4 +1,4 @@
-import { inRail, usePendingApprovals, useStore } from "../store";
+import { inRail, shownSessionId, usePendingApprovals, useStore } from "../store";
 import { cls } from "../util";
 import { api } from "../api";
 import { Counts } from "./ChangesPane";
@@ -22,9 +22,8 @@ export function Rail() {
   const settingsOn = dock === "settings";
   const swanOn = dock === "swan";
   const settingsLabel = `Settings${settingsDirty ? " (unsaved changes)" : ""}`;
-  const persona = state.selectedPersonaId;
   const changesOn = dock === "changes";
-  const sid = persona ? state.conversations[persona] : undefined;
+  const sid = shownSessionId(state);
   const { data: diffs } = useLoad(() => (sid ? api.diffs(sid) : Promise.resolve(undefined)), [sid, state.changesRev[sid ?? ""] ?? 0]);
   const changes = diffs?.[0]; // the newest
   return (

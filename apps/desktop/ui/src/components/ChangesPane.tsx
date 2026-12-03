@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { ChangedFile, ChangeLine, ChangesScope, TrackedChanges, TrackedFile } from "@ph/shared";
+import { RUN_LIVE, type ChangedFile, type ChangeLine, type ChangesScope, type TrackedChanges, type TrackedFile } from "@ph/shared";
 import { api, remoteHost } from "../api";
 import { desktop } from "../desktop";
 import { hostCandidates } from "../editor-path";
-import { diffQuote, type DraftQuote } from "../quote";
-import { useSelectedPersona, useStore } from "../store";
+import { composeMessage, diffQuote, type DraftQuote } from "../quote";
+import { shownRun, shownSessionId, useSelectedPersona, useStore } from "../store";
 import { cls, errorMessage, isEditableTarget } from "../util";
 import { PaneHead } from "./Cards";
 import { IconCheck, IconChevronDown, IconChevronRight, IconExternal, IconPlus, IconX } from "./icons";
@@ -449,14 +449,16 @@ function TrackedView({
 export function ChangesPane({ onClose }: { onClose: () => void }) {
   const persona = useSelectedPersona();
   const { state, actions } = useStore();
-  const id = (persona && state.conversations[persona.id]) ?? "";
+  const run = shownRun(state);
+  const id = shownSessionId(state) ?? "";
   const [picked, setPicked] = useState<Choice | null>(null);
   const rev = state.changesRev[id] ?? 0;
   const list = useLoad(() => (id ? api.diffs(id) : Promise.resolve([])), [id, rev]);
   const diffs = list.data;
   const writable = !!persona?.folders.some((f) => f.mode === "rw");
   // With no writable folder there is nothing of Swan's own to show: the agent's newest diff opens.
-  const choice: Choice = picked ?? (writable || !diffs?.length ? "turn" : { diff: diffs[0]!.id });
+  // A run has no turns, only what it changed.
+  const choice: Choice = picked ?? ((writable && !run) || !diffs?.length ? "turn" : { diff: diffs[0]!.id });
   const current = !TRACKED(choice) ? diffs?.find((d) => d.id === choice.diff) : undefined;
   const loaded = useLoad(() => (current ? api.diff(id, current.id) : Promise.resolve(undefined)), [id, current?.id]);
   const view = loaded.data?.id === current?.id ? loaded.data : undefined;
@@ -473,9 +475,16 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
   };
   const openFile = (f: ChangedFile) => void openAt(f.path, f.hunks[0]?.lines.find((l) => l.new !== undefined)?.new, view?.cwd);
 
-  // Comments wait in the draft with quotes from the conversation, and go with the next message.
-  const quotes = (persona && state.quotes[persona.id]) ?? [];
-  const setQuotes = (q: DraftQuote[]) => persona && actions.setQuotes(persona.id, q);
+  // Comments wait in the draft with quotes from the conversation, and go with the next message; a run's are sent from here.
+  const draft = run ? `run:${run.id}` : persona?.id;
+  const quotes = state.quotes[draft ?? ""] ?? [];
+  const setQuotes = (q: DraftQuote[]) => draft && actions.setQuotes(draft, q);
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    setSending(true);
+    if (await actions.commentOnRun(run!.id, composeMessage(quotes, ""))) setQuotes([]);
+    setSending(false);
+  };
   const diffKey = TRACKED(choice) ? `tracked:${choice}` : (view?.id ?? "");
   const [pick, setPick] = useState<Pick | null>(null);
   const pickRef = useRef(pick);
@@ -516,10 +525,11 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
         <label className="mini-select">
           <span className="sr-only">Compare</span>
           <select value={value} onChange={(e) => setPicked(e.target.value.startsWith("d:") ? { diff: e.target.value.slice(2) } : (e.target.value as ChangesScope))}>
-            <option value="turn">This turn</option>
-            <option value="conversation">Whole conversation</option>
+            {!run && <option value="turn">This turn</option>}
+            {!run && <option value="conversation">Whole conversation</option>}
+            {run && !diffs?.length && <option value="turn">Nothing yet</option>}
             {!!diffs?.length && (
-              <optgroup label="Shown by the agent">
+              <optgroup label={run ? "Changes" : "Shown by the agent"}>
                 {diffs.map((d) => (
                   <option key={d.id} value={`d:${d.id}`}>
                     {d.title}
@@ -532,7 +542,11 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
       </PaneHead>
       <div className="pane-body changes-body">
         {error && <p className="foot-error">{error}</p>}
-        {TRACKED(choice) ? (
+        {TRACKED(choice) && run ? (
+          <Empty title="No changes to show">
+            <p className="small muted">{run.goal?.checkout ? "Open them from the goal's page." : "Only goals with a checkout of their own show what they changed."}</p>
+          </Empty>
+        ) : TRACKED(choice) ? (
           id && (writable || choice === "conversation") ? (
             <TrackedView sessionId={id} scope={choice} c={commenting} canOpen={canOpen} openFile={(p) => void openAt(p, undefined)} onData={(d) => (trackedRef.current = d)} />
           ) : (
@@ -550,6 +564,14 @@ export function ChangesPane({ onClose }: { onClose: () => void }) {
           </>
         )}
       </div>
+      {run && quotes.length > 0 && RUN_LIVE.includes(run.status) && (
+        <div className="row gap end changes-send">
+          <span className="grow small muted">The agent reads them before its next step.</span>
+          <button type="button" className="btn sm primary" disabled={sending} onClick={() => void send()}>
+            Send {quotes.length} {quotes.length === 1 ? "comment" : "comments"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

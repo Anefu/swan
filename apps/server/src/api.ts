@@ -419,6 +419,13 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     }
   });
   app.get("/api/goals/waits", async (req: FastifyRequest<{ Querystring: { days?: string } }>) => d.runs.waited(Math.min(60, Math.max(1, Number(req.query.days) || 7))));
+  app.post("/api/runs/:id/changes", async (req: P) => {
+    try {
+      return { diff: await d.runs.changes(req.params.id) };
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
   app.delete("/api/runs/:id/checkout", async (req: P) => {
     try {
       return await d.runs.removeCheckout(req.params.id);

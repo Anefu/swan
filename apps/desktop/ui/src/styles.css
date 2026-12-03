@@ -4380,32 +4380,6 @@ html[data-highlight="off"] .md .tok {
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
-.run-page {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  max-width: 820px;
-  padding-top: 14px;
-  padding-bottom: 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.run-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.run-title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-.run-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-}
 .run-inputs {
   margin: -6px 0 0;
 }
@@ -4952,6 +4926,17 @@ html[data-highlight="off"] .md .tok {
   min-height: 56px;
   max-height: 200px;
   resize: none;
+}
+.goal-review {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.changes-send {
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
 }
 .goal-kept {
   display: flex;

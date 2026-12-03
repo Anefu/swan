@@ -1,9 +1,9 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { paths } from "./settings.js";
 import { TrackerStore } from "./tracker.js";
-import { lookup, render, TriggerManager, type TriggerTarget } from "./triggers.js";
+import { lookup, render, TriggerManager } from "./triggers.js";
 import type { PersonaStore } from "./personas.js";
 import { PersonaSchema } from "./personas.js";
 
@@ -32,14 +32,15 @@ describe("watchers", () => {
     await tracker.track("w", { url: "https://gitlab.example.com/g/p/-/merge_requests/1", title: "MR", kind: "mr" }, "agent");
     const fired: { label: string; prompt: string }[] = [];
     const argvs: string[][] = [];
-    const target: TriggerTarget = {
-      trigger: (label, prompt) => fired.push({ label, prompt }),
-      pollExec: async (argv) => {
+    const m = new TriggerManager({
+      personas,
+      tracker,
+      pollExec: async (_p, argv) => {
         argvs.push(argv);
         return responses.shift()!();
       },
-    };
-    const m = new TriggerManager({ personas, tracker, target: () => target });
+    });
+    m.playbooks = { triggers: async () => [], start: async () => {}, startPrompt: async (_p, prompt, o) => void fired.push({ label: o.label, prompt }) };
     return { m, fired, argvs };
   };
   const ok = (items: unknown[]) => () => ({ code: 0, stdout: JSON.stringify(items), stderr: "" });
@@ -57,7 +58,7 @@ describe("watchers", () => {
     expect(fired).toEqual([{ label: "watcher notes · 1 new", prompt: "lee: LGTM" }]);
     await m.runNow("w", "notes");
     expect(fired).toHaveLength(1); // the daily limit is 1
-    expect((await m.info("w")).triggers[0]!.lastError).toMatch(/triggered turns for today/);
+    expect((await m.info("w")).triggers[0]!.lastError).toMatch(/triggered runs for today/);
   });
 
   it("backs off after a failure and says why", async () => {
@@ -84,10 +85,12 @@ describe("reminders", () => {
     const cfg = PersonaSchema.parse({ name: "R", schedules: [{ name: "call", once: "2026-01-05 17:00", prompt: "Remind the user to call Sam." }] });
     const personas = { get: () => ({ id: "r", config: cfg }), list: () => [{ id: "r", config: cfg }] } as unknown as PersonaStore;
     const fired: string[] = [];
-    const target: TriggerTarget = { trigger: (_l, p) => fired.push(p), pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) };
-    const m = new TriggerManager({ personas, tracker: new TrackerStore(), target: () => target });
+    const m = new TriggerManager({ personas, tracker: new TrackerStore(), pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) });
+    m.playbooks = { triggers: async () => [], start: async () => {}, startPrompt: async (_p, prompt) => void fired.push(prompt) };
     const tick = () => (m as unknown as { tick(): Promise<void> }).tick();
     await tick();
+    const idle = () => vi.waitFor(() => expect((m as unknown as { running: Set<string> }).running.size).toBe(0));
+    await idle();
     await tick();
     expect(fired).toEqual(["Remind the user to call Sam."]);
     expect((await m.info("r")).triggers[0]).toMatchObject({ nextRun: null });
@@ -100,8 +103,7 @@ describe("turns between conversations", () => {
     await fs.rm(path.join(paths.home, "triggers"), { recursive: true, force: true });
     const cfg = PersonaSchema.parse({ name: "W", unattended: { maxTurnsPerDay: 1 } });
     const personas = { get: () => ({ id: "w", config: cfg }), list: () => [{ id: "w", config: cfg }] } as unknown as PersonaStore;
-    const target: TriggerTarget = { trigger: () => {}, pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) };
-    const m = new TriggerManager({ personas, tracker: new TrackerStore(), target: () => target });
+    const m = new TriggerManager({ personas, tracker: new TrackerStore(), pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) });
     await m.setPaused("w", true);
     expect(await m.spendTurn("w")).toContain("paused");
     await m.setPaused("w", false);
@@ -117,8 +119,7 @@ describe("playbook triggers (meta.on)", () => {
     const cfg = PersonaSchema.parse({ name: "P", unattended: { maxTurnsPerDay: 5 } });
     const personas = { get: () => ({ id: "p", config: cfg }), list: () => [{ id: "p", config: cfg }] } as unknown as PersonaStore;
     const started: { playbook: string; inputs: Record<string, unknown>; label: string }[] = [];
-    const target: TriggerTarget = { trigger: () => {}, pollExec: async () => responses.shift()!() };
-    const m = new TriggerManager({ personas, tracker: new TrackerStore(), target: () => target });
+    const m = new TriggerManager({ personas, tracker: new TrackerStore(), pollExec: async () => responses.shift()!() });
     let refuse: string | null = null;
     m.playbooks = {
       triggers: async () => on.map((o) => ({ playbook: "shepherd", on: { inputs: {}, items: "", id: "id", ...o } as never })),
@@ -126,6 +127,7 @@ describe("playbook triggers (meta.on)", () => {
         if (refuse) throw new Error(refuse);
         started.push({ playbook, inputs, label: origin.label });
       },
+      startPrompt: async () => {},
     };
     return { m, started, refuseWith: (r: string | null) => (refuse = r) };
   };

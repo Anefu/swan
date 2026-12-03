@@ -106,7 +106,7 @@ beforeAll(async () => {
   );
   await fs.writeFile(
     path.join(home, "personas", "e2e.yaml"),
-    `name: E2E\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: false }\nschedules:\n  - { name: morning, every: 1d, prompt: "codeblock please" }\npermissions:\n  default: ask\n  allow: ["bash(echo *)", "run_playbook(e2e-*)"]\n  deny: ["run_playbook(forbidden)"]\n`,
+    `name: E2E\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: false }\nschedules:\n  - { name: morning, every: 1d, prompt: "pb-morning please" }\npermissions:\n  default: ask\n  allow: ["bash(echo *)", "run_playbook(e2e-*)"]\n  deny: ["run_playbook(forbidden)"]\n`,
   );
   repo = await fs.mkdtemp(path.join(os.tmpdir(), "swan-goal-repo-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=a", "-c", "user.email=a@b.c", ...args]);
@@ -198,13 +198,12 @@ describe("playbooks end to end", () => {
     expect(denied.denyReason).toContain("run_playbook(forbidden)");
   });
 
-  it("gives a schedule's turn a run of its own, with a page and no conversation", async () => {
+  it("makes a schedule's prompt a run like any other, under the unattended rules", async () => {
     await api("POST", "/api/personas/e2e/triggers/morning/run");
-    const run = await until(async () => (await api<RunSummary[]>("GET", "/api/runs?all=1")).find((r) => r.kind === "turn" && r.status === "done"), "the schedule's run");
-    expect(run).toMatchObject({ playbook: "schedule morning", origin: { kind: "schedule" } });
-    expect(run.statusDetail).toMatch(/pool size is now 10/);
+    const run = await until(async () => (await api<RunSummary[]>("GET", "/api/runs?all=1")).find((r) => r.playbook === "schedule morning" && r.status === "done"), "the schedule's run");
+    expect(run).toMatchObject({ kind: "playbook", version: 0, origin: { kind: "schedule" }, result: "The disk is full: rm was refused." });
     const d = await api<RunDetail>("GET", `/api/runs/${run.id}`);
-    expect(d.items.some((it) => it.kind === "user" && it.trigger === "schedule morning")).toBe(true);
+    expect(d.items.find((it) => it.kind === "tool_call" && it.name === "bash")).toMatchObject({ status: "denied", denyReason: expect.stringMatching(/unattended run/) });
     const convs = await api<SessionSummary[]>("GET", "/api/sessions?personaId=e2e");
     expect(convs.some((c) => c.id === run.sessionId || c.trigger)).toBe(false);
   });
@@ -239,7 +238,11 @@ describe("playbooks end to end", () => {
     }, "the pause");
     expect(paused).toMatchObject({ status: "paused", need: { kind: "paused", action: "Try again", what: expect.stringMatching(/cat version\.txt.*exited with 1/) } });
     const dir = paused.goal!.checkout!.path;
+    expect(await api("POST", `/api/runs/${id}/changes`)).toEqual({ diff: null });
     await fs.writeFile(path.join(dir, "version.txt"), "1.2\n");
+    // A file git doesn't know yet is in it, and stays unknown to git.
+    expect(await api("POST", `/api/runs/${id}/changes`)).toMatchObject({ diff: { title: "Changes so far", fileCount: 1, additions: 1 } });
+    expect(execFileSync("git", ["-C", dir, "status", "--porcelain"]).toString()).toBe("?? version.txt\n");
     await api("POST", `/api/runs/${id}/resume`);
     const d = await finished(id);
     expect(d.run).toMatchObject({ status: "done", result: "1.2" });

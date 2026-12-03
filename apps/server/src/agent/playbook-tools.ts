@@ -1,5 +1,9 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import type { PlaybookSummary, RunOrigin, RunSummary } from "@ph/shared";
+import { parsePlaybook } from "../playbooks/source.js";
+import { paths } from "../settings.js";
 import { errMsg } from "../util.js";
 import { zodTool, type ToolDef } from "./tools.js";
 
@@ -16,6 +20,20 @@ export interface PlaybookAccess {
   unwait(id: string): void;
 }
 
+/** What a playbook can call, and a goal as an example: too long to carry in every context. */
+async function reference(): Promise<string> {
+  const read = (f: string) => fs.readFile(path.join(paths.examples, "playbooks", f), "utf8");
+  return [
+    "A playbook is one TypeScript file: `export const meta = {…}`, then its code, with top-level await. No imports, clock or randomness; the calls below are its only way out. Every call is recorded, so it goes on where it was after a restart.",
+    "# The calls (playbook.d.ts)",
+    await read("playbook.d.ts"),
+    "# meta",
+    "name; description; inputs and state: { field: \"string\" | \"number = 2\" | \"a|b\" | \"string[] = []\" | \"boolean?\" }; limits: { time, turns, iterations, usd, usdPerWeek, credits }; concurrency: { key, ifRunning: queue|skip|cancel }; on: schedules and watchers that start it; goal: { from: the input the user types, stages, repo, base, branch }, which lists it on the Goals screen.",
+    "# An example: a goal from a ticket to a merge request",
+    await read("ticket-to-mr.ts"),
+  ].join("\n\n");
+}
+
 const describeRun = (r: RunSummary) => {
   const result = r.result === undefined || r.result === null ? "" : `\nResult: ${typeof r.result === "string" ? r.result : JSON.stringify(r.result)}`.slice(0, 8000);
   return `Run ${r.id} of ${r.playbook} ${r.status}${r.statusDetail ? `: ${r.statusDetail}` : ""}.${result}`;
@@ -26,10 +44,23 @@ export function playbookTools(o: { access: () => PlaybookAccess | undefined; per
     zodTool({
       name: PLAYBOOK_LIST,
       description:
-        "List this persona's playbooks: fixed procedures (deploys, checks, follow-ups) that Swan runs step by step, the same way every time. When the user asks for something a playbook does, run the playbook with run_playbook instead of doing the steps yourself.",
-      schema: z.object({}),
-      preview: () => "list playbooks",
-      async run() {
+        "List this persona's playbooks: fixed procedures (deploys, checks, follow-ups) that Swan runs step by step, the same way every time. When the user asks for something a playbook does, run the playbook with run_playbook instead of doing the steps yourself. " +
+        "To write or change one for the user, get `reference: true` first: what a playbook can call, with an example that takes a ticket to a merge request. Try a draft with `check`, then save it as .swan/playbooks/<name>.ts in a project folder, where the user reviews and approves it.",
+      schema: z.object({
+        reference: z.boolean().optional().describe("How to write a playbook, instead of the list"),
+        check: z.string().max(200_000).optional().describe("A playbook's whole text: says what is wrong with it, without running it"),
+      }),
+      preview: (i) => (i.check !== undefined ? "check a draft" : i.reference ? "how to write one" : "list playbooks"),
+      async run(i) {
+        if (i.check !== undefined) {
+          try {
+            const pb = await parsePlaybook(i.check);
+            return { text: `It reads as a playbook: ${pb.meta.name}(${Object.keys(pb.inputs).join(", ")})${pb.meta.goal ? ", a goal" : ""}. Its commands and agent steps weren't tried.` };
+          } catch (e) {
+            return { text: errMsg(e), isError: true };
+          }
+        }
+        if (i.reference) return { text: await reference() };
         const a = o.access();
         if (!a) return { text: "Playbooks aren't available here.", isError: true };
         const list = await a.list(o.personaId);

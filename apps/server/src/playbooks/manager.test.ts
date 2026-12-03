@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { waitUntil } from "./host.js";
 import { PlaybookLibrary, personaPlaybookDir } from "./library.js";
 import { RunManager, RunRefused, type RunHosts } from "./manager.js";
-import type { CommandRequest, RunEnv } from "./runner.js";
+import type { AgentRequest, CommandRequest, RunEnv } from "./runner.js";
 import { SuggestionInbox } from "./suggestions.js";
 
 const personas = (folders: string[] = []) => ({
@@ -18,20 +18,18 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
   const plans = new Map<string, PlanState | undefined>();
   const reports: string[] = [];
   const notes: string[] = [];
+  const agents: AgentRequest[] = [];
   const forgotten: string[] = [];
   const kept = { value: false };
   let n = 0;
   const hosts: RunHosts = {
     createHost: () => `s_${++n}`,
-    startTurn: () => `s_${++n}`,
-    lastText: () => "",
-    interrupt: () => {},
     env: (run, extras): RunEnv => ({
       command: async (r) => {
         r.started();
         return commands(r);
       },
-      agent: async () => ({ value: {}, turns: 1 }),
+      agent: async (r) => (agents.push(r), { value: { summary: r.prompt.startsWith("quiet") ? "" : "All green" }, turns: 1 }),
       approve: async () => true,
       notify: async (t) => void notes.push(t),
       suggest: async () => "sg",
@@ -50,12 +48,13 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
     notify: (_r: RunSummary, t: string) => void notes.push(t),
     idle: () => {},
     ended: async () => kept.value,
+    changes: async () => null,
     removeCheckout: async () => {},
     forget: async (s) => void forgotten.push(s),
     started: () => {},
     remember: () => {},
   };
-  return { hosts, plans, reports, notes, forgotten, kept };
+  return { hosts, plans, reports, notes, forgotten, kept, agents };
 }
 
 async function setup(commands = async (r: CommandRequest) => ({ code: 0, stdout: r.line, stderr: "" })) {
@@ -193,6 +192,16 @@ describe("runs", () => {
     go();
     await ended(m, r.id);
     expect(plans.get("conv")).toBeUndefined();
+  });
+
+  it("take a schedule's prompt as a playbook of one step, and say nothing when it has nothing to tell", async () => {
+    const { m, notes, agents } = await setup();
+    const r = await m.startPrompt("p", "schedule morning", "Check the dashboards", "schedule");
+    expect(await ended(m, r.id)).toMatchObject({ status: "done", playbook: "schedule morning", version: 0, result: "All green", statusDetail: "All green" });
+    expect(agents[0]).toMatchObject({ prompt: expect.stringMatching(/^Check the dashboards/), unattended: true, tools: ["*"], maxTurns: 200, keep: expect.any(String) });
+    const q = await m.startPrompt("p", "watcher mrs · 1 new", "quiet", "watcher");
+    await ended(m, q.id);
+    expect(notes).toEqual(["All green"]);
   });
 
   it("count Copilot's credits, stop at limits.credits, and say when a dollar limit can't count", async () => {

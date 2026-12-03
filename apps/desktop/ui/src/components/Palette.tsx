@@ -3,7 +3,7 @@ import { planVisible, type PlaybookSummary } from "@ph/shared";
 import { api } from "../api";
 import { remember, searchPalette, type PaletteItem } from "../palette";
 import { isWorking } from "../status";
-import { conversationSession, useStore, type DockMode } from "../store";
+import { conversationSession, shownSessionId, useStore, type DockMode } from "../store";
 import { cls, loadPref, savePref } from "../util";
 import { IconDiff, IconMessage, IconPlay, IconPlus, IconRewind, IconSearch, IconSettings, IconUser } from "./icons";
 import { MOD } from "./ui";
@@ -108,8 +108,10 @@ export function Palette() {
 
   const pid = state.selectedPersonaId;
   const persona = state.personas.find((p) => p.id === pid);
-  const session = conversationSession(state, pid);
-  const sid = pid ? state.conversations[pid] : undefined;
+  const session = state.goalsOpen || state.runPage ? null : conversationSession(state, pid);
+  // On the goals or a run, the conversation behind them isn't what its actions should be about.
+  const sid = pid && !state.goalsOpen && !state.runPage ? state.conversations[pid] : undefined;
+  const changes = shownSessionId(state);
   const items = sid ? state.transcripts[sid]?.items : undefined;
   const lastMessage = useMemo(() => [...(items ?? [])].reverse().find((it) => it.kind === "user" && !it.trigger), [items]);
   const names = useMemo(() => new Map(state.personas.map((p) => [p.id, p.name])), [state.personas]);
@@ -126,7 +128,7 @@ export function Palette() {
     };
     if (state.goalPlaybooks?.length) out.push({ id: "a:goals", group: "Actions", label: "Goals", keywords: "home tickets start goal", icon: "action", run: () => actions.openGoals(true) });
     if (pid) out.push({ id: "a:new", group: "Actions", label: "New conversation", hint: `${MOD} N`, icon: "plus", run: () => void actions.newConversation(pid) });
-    if (sid) out.push({ id: "a:changes", group: "Actions", label: "Show changes", keywords: "diff keep undo review", icon: "diff", run: () => actions.openDock("changes") });
+    if (changes) out.push({ id: "a:changes", group: "Actions", label: "Show changes", keywords: "diff keep undo review", icon: "diff", run: () => actions.openDock("changes") });
     if (sid && lastMessage) out.push({ id: "a:rewind", group: "Actions", label: "Rewind…", hint: "Esc Esc", keywords: "undo restore checkpoint", icon: "rewind", run: () => actions.askRewind(sid, lastMessage.id) });
     if (session && isWorking(session)) out.push({ id: "a:stop", group: "Actions", label: "Stop the agent", hint: `${MOD} .`, icon: "action", run: () => void actions.interrupt(session.id) });
     out.push({ id: "a:list", group: "Actions", label: state.ui.listOpen ? "Hide the conversation list" : "Show the conversation list", hint: `${MOD} \\`, keywords: "toggle sidebar conversations", icon: "action", run: () => actions.toggleList() });
@@ -178,7 +180,7 @@ export function Palette() {
         },
       });
     return out;
-  }, [state.sessions, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, persona, session, lastMessage, names, actions, playbooks]);
+  }, [state.sessions, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, changes, persona, session, lastMessage, names, actions, playbooks]);
 
   const sections = useMemo(() => searchPalette(query, all, recent), [query, all, recent]);
   const flat = sections.flatMap((s) => s.items);

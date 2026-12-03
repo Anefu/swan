@@ -7,15 +7,33 @@ import { DiffView } from "./Items";
 import { useLoad } from "./MemoryUsagePane";
 import { Empty, Spinner } from "./ui";
 
-const TEMPLATE = (name: string) => `export const meta = {
+const TEMPLATE = (name: string) => `// A goal: what you type fills \`what\`, and it is listed on the Goals screen.
+// Without \`goal\` in meta it is a plain run, with any inputs. The README's Goals section shows one from a ticket to an MR.
+export const meta = {
   name: "${name}",
   description: "What it does, in one line.",
-  inputs: { target: "string" },
-  limits: { time: "1h" },
+  inputs: { what: "string" },
+  goal: { from: "what", stages: ["Plan", "..."], repo: "." }, // "...": the stages the agent sets. repo: each goal gets a checkout of its own
 };
 
-const out = await run\`echo checking \${inputs.target}\`.text();
-await notify(\`Checked \${inputs.target}: \${out}\`);
+await stage("Plan");
+const notes = [];
+let plan, answer;
+do {
+  plan = await agent({ prompt: "Plan this and set the stages the work needs.", sees: { what: inputs.what, plan, notes }, output: { text: "string" } });
+  answer = await ask("Approve the plan", { detail: plan.text, options: ["Approve plan", "Send back"] });
+  if (answer.comment) notes.push(answer.comment);
+} while (answer.option !== "Approve plan");
+
+let s;
+while ((s = await nextStage())) {
+  await agent({
+    prompt: \`Do this stage of the plan, and commit it: \${s}\`,
+    sees: { what: inputs.what, plan, notes },
+    output: { summary: "string" },
+    check: { "Tests": () => run\`npm test\` }, // your own commands: the agent's work counts once they pass
+  });
+}
 `;
 
 const TRUST: Record<PlaybookSummary["trust"], string> = {

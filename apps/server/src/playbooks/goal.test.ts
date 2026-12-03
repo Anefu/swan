@@ -320,6 +320,8 @@ return did;`;
     const thread = (id: number, username: string, o: object = {}) => ({ notes: [{ id, author: { username, name: username === "ines" ? "Ines" : username }, system: false, resolved: false, ...o }] });
     const news: string[][] = [];
     const src = /```ts\n(export const meta = \{\n  name: "ticket-to-mr"[\s\S]*?)```/.exec(readme)![1]!;
+    // The same text is in the examples, which the agents' playbooks tool shows.
+    expect(await fs.readFile(path.resolve(import.meta.dirname, "../../../../examples/playbooks/ticket-to-mr.ts"), "utf8")).toContain(src);
     const o = await runCase(await parsePlaybook(src), {
       name: "x",
       inputs: { ticket: "PROJ-1" },

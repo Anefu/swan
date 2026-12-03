@@ -27,7 +27,7 @@ export function Header() {
           <IconSidebar size={18} />
         </button>
       )}
-      {(state.goalPlaybooks?.length || state.goalsOpen) && <GoalsButton />}
+      {(state.goalPlaybooks?.length || state.goalsOpen || Object.values(state.runs).some((r) => r.goal && RUN_LIVE.includes(r.status))) && <GoalsButton />}
       {state.personas.length > 0 && !onGoals && <PersonaMenu />}
       {state.selectedPersonaId && !onGoals && <HeaderTitle personaId={state.selectedPersonaId} />}
       <Rail />

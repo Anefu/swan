@@ -133,12 +133,10 @@ async function main() {
   memory.on("changed", (personaId) => hub.broadcast({ type: "memory.updated", personaId }));
   await sessions.loadAll();
   tracker.on("changed", (personaId) => hub.broadcast({ type: "tracker.updated", personaId }));
-  // A schedule's or watcher's turn is a run of its own, with a page and no conversation (set below, once runs exist).
-  let startTurn: (personaId: string, label: string, prompt: string) => void = () => {};
   const triggers = new TriggerManager({
     personas,
     tracker,
-    target: (id) => ({ trigger: (label, prompt) => startTurn(id, label, prompt), pollExec: (argv, ms) => sessions.triggerTarget(id).pollExec(argv, ms) }),
+    pollExec: (id, argv, ms) => sessions.pollExec(id, argv, ms),
   });
   triggers.on("changed", (personaId) => hub.broadcast({ type: "triggers.updated", personaId }));
   sessions.spendTurn = (id) => triggers.spendTurn(id);
@@ -154,17 +152,18 @@ async function main() {
   runs.on("step", (runId) => hub.broadcast({ type: "run.step", runId }));
   inbox.on("changed", (open, added) => hub.broadcast({ type: "suggestions.updated", suggestions: open, ...(added.length ? { added } : {}) }));
   usage.on("recorded", (e) => runs.recordUsage(e.sessionId, e.costUsd, e.ts, e.credits));
-  startTurn = (personaId, label, prompt) => void runs.startTurn(personaId, label, prompt, label.startsWith("watcher") ? "watcher" : "schedule").catch((e) => log.error("triggers", `${personaId}: ${errMsg(e)}`));
+  // Whatever starts by itself is a run: of a playbook, or of one step with the trigger's prompt.
   triggers.playbooks = {
     triggers: (personaId) => playbooks.approvedTriggers(personaId),
     start: async (personaId, playbook, inputs, origin) => void (await runs.start(personaId, playbook, inputs, origin)),
+    startPrompt: async (personaId, prompt, origin) => void (await runs.startPrompt(personaId, origin.label, prompt, origin.kind)),
   };
   sessions.setPlaybooks({
     list: (personaId) => playbooks.list(personaId),
     start: (personaId, name, inputs, origin) => runs.start(personaId, name, inputs, origin),
     waitFor: (id, asResult) => runs.waitFor(id, asResult),
     unwait: (id) => runs.unwait(id),
-  }, (s) => runs.sessionStatus(s));
+  });
 
   const personaSummaries = () => personas.list().map((p) => personas.summary(p));
   secrets.on("status", (error) => hub.broadcast({ type: "secrets.status", error }));

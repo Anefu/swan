@@ -180,6 +180,10 @@ const SCRIPTS: Record<string, Step[]> = {
     { tool: "result", args: { healthy: true, summary: "all good" } },
     { text: "Answered." },
   ],
+  "pb-morning": [
+    { tool: "bash", args: { command: "rm -rf /tmp/swan-e2e-cache" } },
+    { tool: "result", args: { summary: "The disk is full: rm was refused." } },
+  ],
   "pb-step-mute": [{ text: "I'd rather not say." }],
   "pb-step-review": [
     { tool: "bash", args: { command: "echo 'MR !512 merged, pipeline green'" } },

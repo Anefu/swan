@@ -5,16 +5,14 @@ import { api } from "../api";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
 import { cls, errorMessage, fmtDuration, fmtSpend, fmtUsd, relTime, useNow } from "../util";
 
-const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 import { Card, CardHead, focusPaneHead, PaneHead } from "./Cards";
 import { renderItems } from "./Conversation";
-import { AgentNames, PersonaName } from "./Items";
-import { NeedCard } from "./Goals";
-import { IconChevronLeft } from "./icons";
 import { useLoad } from "./MemoryUsagePane";
 import { Empty, Fold, Spinner } from "./ui";
 
 // ---------- what a run is doing ----------
+
+const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 const live = (r: RunSummary) => RUN_LIVE.includes(r.status);
 
@@ -458,7 +456,7 @@ function StateEditor({ detail, onSaved }: { detail: RunDetail; onSaved: (d: RunD
   );
 }
 
-/** A run's state and its steps as a timeline: on its page, and under "Every step" of a goal. */
+/** A run's state and its steps as a timeline (one row per check-in for long runs): under "Every step" of its page. */
 export function RunSteps({ detail, items, persona, now, onSaved }: { detail: RunDetail; items: ChatItem[]; persona: ReturnType<typeof useSelectedPersona>; now: number; onSaved: (d: RunDetail) => void }) {
   const its = detail.iterations;
   return (
@@ -470,128 +468,6 @@ export function RunSteps({ detail, items, persona, now, onSaved }: { detail: Run
         ))}
       </ol>
     </>
-  );
-}
-
-/** A run's page: its steps as a timeline (one row per iteration for long runs), its state, and its controls. */
-export function RunPage({ runId }: { runId: string }) {
-  const { state, actions } = useStore();
-  const persona = useSelectedPersona();
-  const rev = state.runStepRev[runId] ?? 0;
-  const summary = state.runs[runId];
-  const { data, error, setData } = useLoad(() => api.run(runId), [runId, rev, summary?.status, summary?.updatedAt]);
-  const now = useNow(1000);
-  const head = useRef<HTMLButtonElement>(null);
-  useEffect(() => head.current?.focus(), [runId]);
-  const r = summary ?? data?.run;
-  // The host session's items, live over the socket when subscribed, otherwise as loaded.
-  const items = (r && state.transcripts[r.sessionId]?.items) ?? data?.items ?? [];
-  const agentNames = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const it of items) if (it.kind === "tool_call" && it.agent) m.set(it.agent.id, String((it.input as { description?: string })?.description ?? it.inputPreview));
-    return m;
-  }, [items]);
-  const pending = items.filter((it) => it.kind === "tool_call" && it.status === "pending_approval" && !it.parentId);
-  const pendingNested = items.filter((it) => it.kind === "tool_call" && it.status === "pending_approval" && it.parentId);
-  const [busy, setBusy] = useState<string | null>(null);
-  const control = async (action: "pause" | "resume" | "stop" | "wake") => {
-    setBusy(action);
-    try {
-      await api.controlRun(runId, action);
-    } catch (e) {
-      actions.reportError(e, "Could not change the run");
-    } finally {
-      setBusy(null);
-    }
-  };
-  if (!r) {
-    return (
-      <div className="run-page column">
-        {error ? <Empty title="Can't show this run">{error}</Empty> : <Spinner label="Loading the run" />}
-      </div>
-    );
-  }
-  const need = live(r) ? r.need : undefined;
-  const spend = r.usdWeek === null ? fmtSpend(r) || "spend unknown (no price for this model)" : `${fmtUsd(r.usdWeek)}${r.limits.usdPerWeek ? ` of ${fmtUsd(r.limits.usdPerWeek)}` : ""} this week`;
-  const started = new Date(r.startedAt).toLocaleDateString([], { day: "numeric", month: "short" });
-  return (
-    <div className="run-page column">
-      <div className="run-head">
-        <button ref={head} type="button" className="icon-btn" aria-label="Back to the conversation" onClick={() => actions.openRun(null)}>
-          <IconChevronLeft size={18} />
-        </button>
-        <h2 className="run-title">
-          {r.playbook}
-          {r.key && <span className="mono muted"> {r.key}</span>}
-        </h2>
-        <span className="grow" />
-        {r.status === "sleeping" && (
-          <button type="button" className="btn" disabled={!!busy} onClick={() => void control("wake")}>
-            Run now
-          </button>
-        )}
-        {live(r) && r.status !== "paused" && r.status !== "queued" && (
-          <button type="button" className="btn ghost" disabled={!!busy} onClick={() => void control("pause")}>
-            Pause
-          </button>
-        )}
-        {r.status === "paused" && (
-          <button type="button" className="btn primary" disabled={!!busy} onClick={() => void control("resume")}>
-            Resume
-          </button>
-        )}
-        {live(r) && (
-          <button type="button" className="btn ghost" disabled={!!busy} onClick={() => void control("stop")}>
-            Stop
-          </button>
-        )}
-        {!live(r) && persona && (
-          <button type="button" className="btn ghost" onClick={() => actions.openRunDialog({ personaId: r.personaId, name: r.playbook })}>
-            Run again…
-          </button>
-        )}
-      </div>
-      <div className="muted run-meta" role="status" aria-live="polite">
-        <span className={cls(r.status === "failed" && "tone-error", (r.status === "waiting" || r.status === "paused" || pending.length > 0) && "tone-attention")}>{runStatusText(r, now, pending.length + pendingNested.length > 0)}</span>
-        <span>
-          Started {started} by {r.origin.label}
-          {r.iterations > 0 && ` · ${r.iterations} ${r.iterations === 1 ? "check-in" : "check-ins"}`}
-        </span>
-        <span>{spend}</span>
-        <span>
-          {r.kind === "turn" ? "Triggered turn" : `Playbook v${r.version}`}
-        </span>
-      </div>
-      {Object.keys(r.inputs).length > 0 && (
-        <p className="small muted run-inputs">
-          {Object.entries(r.inputs)
-            .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
-            .join(" · ")}
-        </p>
-      )}
-      {(pending.length > 0 || pendingNested.length > 0) && (
-        <div className="items run-pending">
-          <PersonaName.Provider value={persona?.name ?? ""}>
-            <AgentNames.Provider value={agentNames}>{renderItems(pending, r.sessionId, persona, pending[0]?.id ?? null)}</AgentNames.Provider>
-          </PersonaName.Provider>
-        </div>
-      )}
-      {need && (need.kind === "ask" || need.kind === "question" || need.kind === "stuck") && <NeedCard key={need.id} r={r} need={need} />}
-      {r.kind === "turn" ? (
-        <div className="items">
-          <PersonaName.Provider value={persona?.name ?? ""}>
-            <AgentNames.Provider value={agentNames}>{renderItems(items, r.sessionId, persona, pending[0]?.id ?? null)}</AgentNames.Provider>
-          </PersonaName.Provider>
-        </div>
-      ) : (
-        <PersonaName.Provider value={persona?.name ?? ""}>
-          <AgentNames.Provider value={agentNames}>
-            {data && <RunSteps detail={data} items={items} persona={persona} now={now} onSaved={setData} />}
-          </AgentNames.Provider>
-        </PersonaName.Provider>
-      )}
-      {!data && !error && <Spinner label="Loading steps" />}
-    </div>
   );
 }
 

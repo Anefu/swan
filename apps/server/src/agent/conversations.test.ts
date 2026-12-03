@@ -49,20 +49,6 @@ describe("several conversations per persona", () => {
     for (const s of m.list("p")) await m.remove(s.id);
   });
 
-  it("gives each scheduled run a conversation of its own", async () => {
-    const { m } = setup();
-    const trigger = vi.spyOn(Object.getPrototypeOf(m.create("p")), "trigger").mockImplementation(() => {});
-    const t = m.triggerTarget("p");
-    t.trigger("schedule a", "do a");
-    t.trigger("schedule a", "do a again");
-    expect(trigger).toHaveBeenCalledTimes(2);
-    const runs = m.list("p").filter((s) => s.trigger);
-    expect(runs.map((s) => s.title)).toEqual(["schedule a", "schedule a"]);
-    expect(new Set(runs.map((s) => s.id)).size).toBe(2);
-    trigger.mockRestore();
-    for (const s of m.list("p")) await m.remove(s.id);
-  });
-
   it("renames, and tells the app", async () => {
     const { m, broadcast } = setup();
     const s = m.create("p");
@@ -274,10 +260,10 @@ describe("a message from another conversation", () => {
 
   it("deletes a conversation that deleted itself once its turn ends, and doesn't write it back", async () => {
     const { m } = setup();
-    const run = m.create("p", "run", "watcher w");
+    const run = m.create("p", "run", "a message from X");
     await run.persist();
     stubbed(run, (s: { deleteWhenDone: boolean }) => (s.deleteWhenDone = true));
-    run.trigger("watcher w", "check");
+    run.deliver(m.create("p", "Sender").summary, "check");
     await idle(run);
     await vi.waitFor(() => expect(m.get(run.id)).toBeUndefined());
     await run.persist();

@@ -1,4 +1,4 @@
-import { RUN_LIVE, type RunChecks, type RunSummary } from "@ph/shared";
+import { RUN_LIVE, type PlaybookSummary, type RunChecks, type RunSummary } from "@ph/shared";
 
 // What the Goals screen shows, worked out from the runs (docs/design/goals.md).
 
@@ -38,6 +38,9 @@ export function groupGoals(runs: RunSummary[], now: number): GoalGroups {
   g.finished.sort(by((r) => r.endedAt)).reverse();
   return g;
 }
+
+/** Playbooks a goal can be started with now; the others wait for your approval or can't run. */
+export const startable = (list: PlaybookSummary[] | null): PlaybookSummary[] => (list ?? []).filter((p) => p.trust === "approved" && !p.errors.length);
 
 export function checksText(c: RunChecks): string | null {
   const running = c.list.find((x) => x.status === "running");

@@ -215,7 +215,7 @@ export interface State {
   suggestions: Suggestion[];
   /** The list of goals fills the window instead of a conversation. A run's page shows over either. */
   goalsOpen: boolean;
-  /** Playbooks that can start a goal; null until loaded. Once there is one, Swan opens on the goals. */
+  /** Playbooks for goals, also those waiting for your approval; null until loaded. Once there is one, Swan opens on the goals. */
   goalPlaybooks: PlaybookSummary[] | null;
   /** The playbook whose inputs form is open (palette, settings). */
   runDialog: { personaId: string; name: string } | null;
@@ -610,7 +610,7 @@ function reducer(state: State, a: Action): State {
       return { ...state, goalsOpen: a.open, runPage: null };
     case "goals.playbooks":
       // The first time they load, the goals open, unless you are already somewhere.
-      return { ...state, goalPlaybooks: a.playbooks, goalsOpen: a.playbooks.length > 0 && (state.goalsOpen || state.goalPlaybooks === null) };
+      return { ...state, goalPlaybooks: a.playbooks, goalsOpen: state.goalsOpen || (a.playbooks.length > 0 && state.goalPlaybooks === null) };
     case "run.page":
       return { ...state, runPage: a.id };
     case "run.step":
@@ -930,10 +930,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return p;
     };
 
-    /** Playbooks that can start a goal now. Servers before goals have none. */
+    /** Servers before goals have none. */
     const refreshGoals = () =>
       api.playbooks().then(
-        (list) => dispatch({ type: "goals.playbooks", playbooks: list.filter((p) => p.goal && p.trust === "approved" && !p.errors.length) }),
+        (list) => dispatch({ type: "goals.playbooks", playbooks: list.filter((p) => p.goal) }),
         () => {},
       );
 
@@ -1668,6 +1668,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 export function useSelectedPersona(): PersonaSummary | null {
   const { state } = useStore();
   return state.personas.find((p) => p.id === state.selectedPersonaId) ?? null;
+}
+
+/** The run on screen, if any: what the header and shortcuts are about then. */
+export const shownRun = (state: State): RunSummary | null => (state.runPage ? (state.runs[state.runPage] ?? null) : null);
+
+/** The session whose changes are on screen: a run's own, the conversation's, or none on the list of goals. */
+export function shownSessionId(state: State): string | undefined {
+  if (state.runPage) return shownRun(state)?.sessionId;
+  return state.goalsOpen || !state.selectedPersonaId ? undefined : state.conversations[state.selectedPersonaId];
 }
 
 export function conversationSession(state: State, personaId: string | null): SessionSummary | null {

@@ -6,10 +6,10 @@ import { Conversation } from "./components/Conversation";
 import { ConversationList } from "./components/ConversationList";
 import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock";
 import { FirstRun } from "./components/FirstRun";
-import { GoalPage, GoalsPage } from "./components/Goals";
+import { GoalsPage, RunPage } from "./components/Goals";
 import { Header } from "./components/Header";
 import { Palette } from "./components/Palette";
-import { RunDialog, RunPage } from "./components/Runs";
+import { RunDialog } from "./components/Runs";
 import { conversationSession, useStore } from "./store";
 import { isWorking } from "./status";
 
@@ -21,6 +21,7 @@ function useGlobalShortcuts(overlay: boolean) {
     const onKey = (e: KeyboardEvent) => {
       const s = actions.getState();
       const mod = e.metaKey || e.ctrlKey;
+      const away = s.goalsOpen || !!s.runPage; // the conversation isn't on screen: its shortcuts would act unseen
       if (mod && !e.altKey && e.key.toLowerCase() === "k") {
         if (s.personas.length === 0) return;
         e.preventDefault();
@@ -35,7 +36,7 @@ function useGlobalShortcuts(overlay: boolean) {
       } else if (mod && !e.altKey && !e.shiftKey && e.key === "\\") {
         e.preventDefault();
         actions.toggleList();
-      } else if (e.key === "F2" && !mod && !isEditable(e.target)) {
+      } else if (e.key === "F2" && !mod && !isEditable(e.target) && !away) {
         const sid = s.selectedPersonaId ? s.conversations[s.selectedPersonaId] : undefined;
         if (!sid) return;
         e.preventDefault();
@@ -43,7 +44,7 @@ function useGlobalShortcuts(overlay: boolean) {
       } else if (mod && !e.altKey && !e.shiftKey && e.key === ",") {
         e.preventDefault();
         actions.openSwanSettings();
-      } else if (mod && e.key === ".") {
+      } else if (mod && e.key === "." && !away) {
         const session = conversationSession(s, s.selectedPersonaId);
         if (session && isWorking(session)) {
           e.preventDefault();
@@ -114,7 +115,7 @@ export function App() {
           <RuntimeLine />
           <VersionLine />
           <RuleOrderLine />
-          {noPersonas ? <FirstRun /> : state.runPage ? state.runs[state.runPage]?.goal ? <GoalPage runId={state.runPage} /> : <RunPage runId={state.runPage} /> : state.goalsOpen ? <GoalsPage /> : <Conversation />}
+          {noPersonas ? <FirstRun /> : state.runPage ? <RunPage runId={state.runPage} /> : state.goalsOpen ? <GoalsPage /> : <Conversation />}
         </main>
         {dock && <Dock mode={dock} overlay={overlay} />}
       </div>

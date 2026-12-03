@@ -210,6 +210,7 @@ export const api = {
   runs: (all = false) => request<RunSummary[]>("GET", `/api/runs${all ? "?all=1" : ""}`),
   run: (id: string) => request<RunDetail>("GET", `/api/runs/${enc(id)}`),
   controlRun: (id: string, action: "pause" | "resume" | "stop" | "wake") => request<RunSummary>("POST", `/api/runs/${enc(id)}/${action}`),
+  runChanges: (id: string) => request<{ diff: DiffSummary | null }>("POST", `/api/runs/${enc(id)}/changes`),
   removeCheckout: (id: string) => request<RunSummary>("DELETE", `/api/runs/${enc(id)}/checkout`),
   editRunState: (id: string, state: Record<string, unknown>) => request<RunDetail>("PUT", `/api/runs/${enc(id)}/state`, { state }),
   replyToRun: (id: string, need: string, reply: { option?: string; comment?: string }) => request<RunSummary>("POST", `/api/runs/${enc(id)}/reply`, { need, ...reply }),
