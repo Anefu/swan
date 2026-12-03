@@ -32,7 +32,7 @@ import { PLAYBOOK_LIST, RUN_PLAYBOOK, playbookTools, type PlaybookAccess } from 
 import { CLEAR_DIFFS, SHOW_DIFF, diffTools, permissionView } from "./diff-tools.js";
 import { CONVERSATIONS, conversationAsks, conversationTools, type ConversationAccess } from "./conversation-tools.js";
 import { hasTools } from "../sandbox/image.js";
-import { inWorkspace } from "../sandbox/layout.js";
+import { agentHome, inWorkspace } from "../sandbox/layout.js";
 import { PermissionPolicy, type Evaluation } from "./permissions.js";
 import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
 import { isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
@@ -43,6 +43,8 @@ import { LiveOutputBuffer } from "./live-output.js";
 import { builtinTools, skillTool, zodTool, type ToolContext, type ToolDef, type ToolOutput } from "./tools.js";
 
 const DEFAULT_SUBAGENT_TURNS = 60;
+const STEP_OUTPUT_KEPT = 4000; // of a playbook command that succeeded: the run's record has the rest
+const STEPS_KEPT = 500;
 const LONG_COMMAND_MS = 30 * 60_000; // a check or a goal's command: an e2e suite takes a while
 // Tools that manage sub-agents: allowed by default for the main agent, refused inside a sub-agent.
 const AGENT_TOOLS = new Set(["agent", "agent_message", "agent_status", "agent_stop"]);
@@ -2782,12 +2784,12 @@ export class Session {
   }
 
   /** The goal is over: its worktree goes unless it has changes that aren't committed. The branch stays. */
-  async stepReleaseCheckout(): Promise<boolean> {
+  async stepReleaseCheckout(force = false): Promise<boolean> {
     const dir = this.summary.checkout;
     if (!dir) return true;
     await this.ensureStarted();
     const q = `'${dir.replace(/'/g, `'"'"'`)}'`;
-    const r = await this.deps.runtime.execShell(this.container!, `cd ${q} && common=$(cd "$(git rev-parse --git-common-dir)" && pwd) && cd / && git --git-dir="$common" worktree remove ${q}`, { cwd: "/", timeoutMs: 120_000, maxOutput: 100_000 });
+    const r = await this.deps.runtime.execShell(this.container!, `[ -d ${q} ] || exit 0; cd ${q} && common=$(cd "$(git rev-parse --git-common-dir)" && pwd) && cd / && git --git-dir="$common" worktree remove ${force ? "--force " : ""}${q}`, { cwd: "/", timeoutMs: 120_000, maxOutput: 100_000 });
     if (r.code !== 0) {
       log.info("playbooks", `kept ${dir}: ${r.stderr.trim().split("\n").at(-1) ?? ""}`);
       return false;
@@ -2885,9 +2887,18 @@ export class Session {
     // Said with its output, or an agent takes a test run that was cut off for a failed one.
     if (r.timedOut) r.stderr = `${r.stderr.trimEnd()}\n[Swan stopped this command after ${showDuration(timeoutMs)}: it had not finished. Give it longer with .timeout("…").]`.trim();
     const shown = [r.stdout.trimEnd(), r.stderr.trim() ? `[stderr]\n${r.stderr.trimEnd()}` : "", `[exit code ${r.code}]`].filter(Boolean).join("\n");
-    Object.assign(it, { status: o.signal.aborted ? "interrupted" : r.code === 0 ? "done" : "error", output: truncateMiddle(shown, this.deps.settings.toolOutputLimit), isError: r.code !== 0, durationMs: Date.now() - started });
+    Object.assign(it, { status: o.signal.aborted ? "interrupted" : r.code === 0 ? "done" : "error", output: truncateMiddle(shown, r.code === 0 ? STEP_OUTPUT_KEPT : this.deps.settings.toolOutputLimit), isError: r.code !== 0, durationMs: Date.now() - started });
     this.syncItem(it);
+    this.trimSteps();
     return { code: r.code, stdout: r.stdout, stderr: r.stderr, itemId: it.id };
+  }
+
+  /** A run that polls for weeks: the oldest of its own commands go, not its agents' work or what was said. */
+  private trimSteps() {
+    const own = (x: ChatItem) => x.kind === "tool_call" && x.name === "bash" && !x.parentId && x.status === "done";
+    let extra = this.items.filter(own).length - STEPS_KEPT;
+    if (extra <= 0) return;
+    this.items = this.items.filter((x) => !(extra > 0 && own(x) && extra--));
   }
 
   /** approve(): a decision with no command attached. It waits for the user however long it takes. */
@@ -3359,6 +3370,13 @@ export class SessionManager {
     if (purge) await this.dropFiles(id);
     this.sessions.delete(id);
     this.deps.broadcast({ type: "session.deleted", sessionId: id });
+  }
+
+  /** A run that ended long ago: its session goes with everything it left here. */
+  async forgetRun(id: string) {
+    if (!this.sessions.get(id)?.summary.runId) return;
+    await this.remove(id, true);
+    if (inWorkspace()) await fs.rm(agentHome(id), { recursive: true, force: true });
   }
 
   /** Undo a delete: the conversation comes back stopped, as after a restart. */

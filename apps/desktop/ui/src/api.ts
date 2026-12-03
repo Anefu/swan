@@ -66,6 +66,9 @@ export const pageMeta = (name: string) => metaFrom(document, name);
 /** The SSH host of a remote Swan the app connected to; null when the server runs on this Mac. */
 export const remoteHost = () => pageMeta("ph-server");
 
+/** This app's own version. */
+export const appVersion = () => pageMeta("ph-version");
+
 /** Where the server's folders and commands are: "this Mac" or the remote host. */
 export const serverMachine = () => remoteHost() ?? "this Mac";
 
@@ -207,6 +210,7 @@ export const api = {
   runs: (all = false) => request<RunSummary[]>("GET", `/api/runs${all ? "?all=1" : ""}`),
   run: (id: string) => request<RunDetail>("GET", `/api/runs/${enc(id)}`),
   controlRun: (id: string, action: "pause" | "resume" | "stop" | "wake") => request<RunSummary>("POST", `/api/runs/${enc(id)}/${action}`),
+  removeCheckout: (id: string) => request<RunSummary>("DELETE", `/api/runs/${enc(id)}/checkout`),
   editRunState: (id: string, state: Record<string, unknown>) => request<RunDetail>("PUT", `/api/runs/${enc(id)}/state`, { state }),
   replyToRun: (id: string, need: string, reply: { option?: string; comment?: string }) => request<RunSummary>("POST", `/api/runs/${enc(id)}/reply`, { need, ...reply }),
   commentOnRun: (id: string, text: string) => request<RunSummary>("POST", `/api/runs/${enc(id)}/comment`, { text }),

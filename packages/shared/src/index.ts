@@ -471,7 +471,7 @@ export type ClientMessage =
   | { type: "unsubscribe"; sessionId: string };
 
 export type ServerEvent =
-  | { type: "hello"; runtime: RuntimeStatus }
+  | { type: "hello"; runtime: RuntimeStatus; version?: string } // the server's version (not before 0.7.1)
   | { type: "runtime.status"; runtime: RuntimeStatus }
   | { type: "personas.updated"; personas: PersonaSummary[] }
   | { type: "connections.updated"; connections: ConnectionStatus[]; changed: string[] } // changed: credential refs
@@ -495,7 +495,7 @@ export type ServerEvent =
   | { type: "playbooks.updated"; personaId: string }
   | { type: "run.updated"; run: RunSummary }
   | { type: "run.step"; runId: string } // the run's page should reload its detail
-  | { type: "run.notified"; runId: string; personaId: string; playbook: string; text: string; failed?: boolean } // notify(), or the run ended (failed: it didn't finish)
+  | { type: "run.notified"; runId: string; personaId: string; playbook: string; text: string; title?: string; failed?: boolean } // notify(), or the run ended (failed: it didn't finish)
   | { type: "suggestions.updated"; suggestions: Suggestion[]; added?: Suggestion[] };
 
 // ---------- Attachments ----------
@@ -1064,7 +1064,7 @@ export interface GoalState {
   link?: { label: string; url: string }; // the merge request, once there is one
   stages: GoalStage[];
   slot: number; // where the agent's stages go: after this many of the playbook's
-  checkout?: { path: string; branch: string }; // in the sandbox
+  checkout?: { path: string; branch: string; kept?: boolean }; // in the sandbox; kept: it has changes that aren't committed, so it is still there after the goal ended
 }
 
 /** What a run waits for the user with. */

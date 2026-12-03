@@ -24,17 +24,8 @@ await buildServer(out, target);
 await addNode(out, target);
 
 fs.mkdirSync(path.join(out, "bin"));
-fs.writeFileSync(
-  path.join(out, "bin", "swan-server"),
-  `#!/bin/sh
-# Runs Swan's server ${version} with its own Node. Data lives in PH_HOME (default ~/.swan); the API
-# listens on 127.0.0.1 only. Stop it with Ctrl-C or SIGTERM.
-set -eu
-root=$(dirname "$(dirname "$(readlink -f "$0")")")
-PH_RESOURCES="$root" SWAN_VERSION="\${SWAN_VERSION:-${version}}" exec "$root/node" "$root/server/index.mjs" "$@"
-`,
-  { mode: 0o755 },
-);
+const launcher = fs.readFileSync(path.join(desktop, "scripts", "swan-server.sh"), "utf8").replaceAll("__VERSION__", version);
+fs.writeFileSync(path.join(out, "bin", "swan-server"), launcher, { mode: 0o755 });
 
 fs.mkdirSync(releaseDir, { recursive: true });
 const tarball = path.join(releaseDir, `${name}.tar.gz`);

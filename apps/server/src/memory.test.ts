@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MemoryStore } from "./memory.js";
 
 describe("the memory brief", () => {
-  const add = (m: MemoryStore, content: string, pinned = false) => m.add("brief", { content, type: "fact" as never, origin: "observation", sources: [], pinned, by: "agent" });
+  const add = (m: MemoryStore, content: string, pinned = false) => m.add("brief", { content, type: "observation", origin: "observation", sources: [], pinned, by: "agent" });
 
   it("leaves out only what doesn't fit, and starts with what is about the step", async () => {
     const m = new MemoryStore();

@@ -41,7 +41,7 @@ jobs:
           node apps/desktop/scripts/smoke-server.mjs --launcher "$RUNNER_TEMP/swan-server/bin/swan-server"
       - name: Install scripts (shellcheck, ASCII only for macOS's bash 3.2)
         run: |
-          shellcheck install.sh install-server.sh
+          shellcheck install.sh install-server.sh apps/desktop/scripts/swan-server.sh
           perl -ne 'if (/[^\x00-\x7F]/) { print "$ARGV:$.: $_"; $bad = 1 } close ARGV if eof; END { exit $bad }' install.sh install-server.sh
 
   sandbox-image:

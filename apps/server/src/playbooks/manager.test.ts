@@ -18,6 +18,8 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
   const plans = new Map<string, PlanState | undefined>();
   const reports: string[] = [];
   const notes: string[] = [];
+  const forgotten: string[] = [];
+  const kept = { value: false };
   let n = 0;
   const hosts: RunHosts = {
     createHost: () => `s_${++n}`,
@@ -47,11 +49,13 @@ function fakeHosts(commands: (r: CommandRequest) => Promise<{ code: number; stdo
     setPlan: (s, p) => void plans.set(s, p),
     notify: (_r: RunSummary, t: string) => void notes.push(t),
     idle: () => {},
-    ended: async () => {},
+    ended: async () => kept.value,
+    removeCheckout: async () => {},
+    forget: async (s) => void forgotten.push(s),
     started: () => {},
     remember: () => {},
   };
-  return { hosts, plans, reports, notes };
+  return { hosts, plans, reports, notes, forgotten, kept };
 }
 
 async function setup(commands = async (r: CommandRequest) => ({ code: 0, stdout: r.line, stderr: "" })) {
@@ -255,6 +259,25 @@ describe("durable runs", () => {
     expect(await b.waitFor(r.id)).toMatchObject({ status: "done", result: "made" });
     expect(b.list({ all: true }).filter((x) => x.playbook === "kid")).toHaveLength(1);
     expect(ran).toEqual(["work", "work"]);
+  });
+
+  it("are removed with their session 60 days after they ended, unless their checkout was kept", async () => {
+    const { lib, m } = await setup();
+    await lib.save("p", "old", `export const meta = { name: "old", inputs: { t: "string" }, goal: { from: "t" } };`);
+    const r = await m.start("p", "old", { t: "x" }, { kind: "hand", label: "you" });
+    const end = await ended(m, r.id);
+    const again = async (patch: Partial<RunSummary>) => {
+      await lib.store.files(r.id).saveSummary({ ...end, ...patch });
+      const h = fakeHosts(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const b = new RunManager(lib, h.hosts, new SuggestionInbox());
+      await b.load();
+      return { there: b.list({ all: true }).some((x) => x.id === r.id), forgotten: h.forgotten.includes(r.sessionId) };
+    };
+    const days = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+    expect(await again({ endedAt: days(59) })).toEqual({ there: true, forgotten: false });
+    expect(await again({ endedAt: days(70), goal: { ...end.goal!, checkout: { path: "/r", branch: "x", kept: true } } })).toEqual({ there: true, forgotten: false });
+    expect(await again({ endedAt: days(70) })).toEqual({ there: false, forgotten: true });
+    expect(await lib.store.list().then((l) => l.some((x) => x.id === r.id))).toBe(false);
   });
 
   it("take your edit of the state at once", async () => {

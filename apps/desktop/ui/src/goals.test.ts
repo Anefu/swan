@@ -1,6 +1,7 @@
 import type { RunSummary } from "@ph/shared";
 import { describe, expect, it } from "vitest";
 import { goalLine, groupGoals, inlineOptions } from "./goals";
+import { versionGap } from "./util";
 
 const now = Date.parse("2026-12-02T12:00:00Z");
 const ago = (min: number) => new Date(now - min * 60_000).toISOString();
@@ -42,5 +43,17 @@ describe("the Goals screen", () => {
     expect(inlineOptions(run("a", { need: need(1, { options: ["Approve", "Send back"], detail: "the plan" }) }))).toBeNull();
     expect(inlineOptions(run("a", { need: need(1, { options: ["a very long answer indeed", "another long answer"] }) }))).toBeNull();
     expect(inlineOptions(run("a", { need: need(1, { kind: "stuck" }) }))).toBeNull();
+  });
+});
+
+describe("versions of the app and the server", () => {
+  it("say which one is behind", () => {
+    expect(versionGap("0.7.1", "0.7.1")).toBeNull();
+    expect(versionGap("0.7.1", "0.7.0")).toBe("server");
+    expect(versionGap("0.10.0", "0.9.9")).toBe("server");
+    expect(versionGap("0.7.1", "0.8.0")).toBe("app");
+    expect(versionGap("0.7.1", "older")).toBe("server");
+    expect(versionGap("dev", "0.7.0")).toBeNull();
+    expect(versionGap(null, null)).toBeNull();
   });
 });

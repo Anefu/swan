@@ -485,6 +485,40 @@ function History({ detail, now }: { detail: RunDetail; now: number }) {
   );
 }
 
+/** The goal is over and its checkout still there, because of changes that aren't committed. */
+function KeptCheckout({ r }: { r: RunSummary }) {
+  const { actions } = useStore();
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const c = r.goal!.checkout!;
+  const remove = async () => {
+    setBusy(true);
+    await api.removeCheckout(r.id).catch((e) => actions.reportError(e, "Could not remove the checkout"));
+    setBusy(false);
+  };
+  return (
+    <div className="goal-kept">
+      <span className="grow">
+        Its checkout is still there, with changes that aren’t committed: <span className="mono">{c.path}</span>
+      </span>
+      {sure ? (
+        <>
+          <button type="button" className="btn sm danger" disabled={busy} onClick={() => void remove()}>
+            Remove with its changes
+          </button>
+          <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setSure(false)}>
+            Keep
+          </button>
+        </>
+      ) : (
+        <button type="button" className="btn sm ghost" onClick={() => setSure(true)}>
+          Remove…
+        </button>
+      )}
+    </div>
+  );
+}
+
 function CommentBox({ r }: { r: RunSummary }) {
   const { actions } = useStore();
   const [text, setText] = useState("");
@@ -622,6 +656,7 @@ export function GoalPage({ runId }: { runId: string }) {
             {data && <History detail={{ ...data, run: r }} now={now} />}
             {error && !data && <p className="tone-error">{error}</p>}
             {!data && !error && <Spinner label="Loading the goal" />}
+            {!live(r) && r.goal!.checkout?.kept && <KeptCheckout r={r} />}
             <div className="goal-foot">
               <button type="button" className="goal-foot-btn" aria-expanded={steps} aria-controls={stepsId} onClick={() => setSteps(!steps)}>
                 Every step

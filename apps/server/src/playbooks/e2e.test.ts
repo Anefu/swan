@@ -85,6 +85,11 @@ await waiting("Ines to approve");
 while (!(await comments()).length) await sleep("4h");
 return { answer: a, did, said, again: again.summary };
 `;
+const LEFT = `export const meta = { name: "left-behind", inputs: { ticket: "string" }, goal: { from: "ticket", repo: "." } };
+await run\`echo started\`;
+const v = await run\`cat version.txt\`.text();
+return v;
+`;
 const ASKS = `export const meta = { name: "e2e-asks" };
 await run\`rm -rf /tmp/swan-e2e-nothing\`;
 return "ran";
@@ -111,7 +116,7 @@ beforeAll(async () => {
   git("commit", "-qm", "first");
   await fs.writeFile(
     path.join(home, "personas", "goals.yaml"),
-    `name: Goals\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: true }\nfolders:\n  - { path: ${JSON.stringify(repo)}, mode: rw }\npermissions:\n  default: ask\n  allow: [write_file, "bash(grep *)", "bash(git *)", "bash(echo *)"]\n`,
+    `name: Goals\nmodel: { provider: fake, id: scripted }\nmemory: { autoBrief: false, autoDream: true }\nfolders:\n  - { path: ${JSON.stringify(repo)}, mode: rw }\npermissions:\n  default: ask\n  allow: [write_file, "bash(grep *)", "bash(git *)", "bash(echo *)", "bash(cat *)"]\n`,
   );
   const env = { ...process.env, PH_HOME: home, FAKE_MODEL_PORT: String(modelPort) };
   procs.push(spawn(tsx, ["scripts/fake-model.ts"], { cwd: server, env, stdio: "ignore" }));
@@ -126,6 +131,7 @@ beforeAll(async () => {
   await until(async () => (await api<{ available: boolean }>("GET", "/api/runtime")).available, "the workspace runtime");
   for (const [name, src] of [["e2e-demo", DEMO], ["e2e-mute", MUTE], ["e2e-asks", ASKS], ["e2e-on", ON], ["e2e-accept", ACCEPT]]) await api("PUT", `/api/personas/e2e/playbooks/${name}`, { source: src });
   await api("PUT", "/api/personas/goals/playbooks/ticket-to-mr", { source: GOAL });
+  await api("PUT", "/api/personas/goals/playbooks/left-behind", { source: LEFT });
 }, 90_000);
 
 afterAll(() => {
@@ -225,8 +231,29 @@ describe("playbooks end to end", () => {
     expect((await finished(card.runId)).run.result).toEqual({ before: "ApprovalError", after: "ran" });
   });
 
+  it("pauses a goal at an error, tries again, and says which checkout it left", async () => {
+    const { id } = await api<RunSummary>("POST", "/api/personas/goals/playbooks/left-behind/run", { inputs: { ticket: "Left 1" } });
+    const paused = await until(async () => {
+      const r = (await api<RunDetail>("GET", `/api/runs/${id}`)).run;
+      return r.need ? r : null;
+    }, "the pause");
+    expect(paused).toMatchObject({ status: "paused", need: { kind: "paused", action: "Try again", what: expect.stringMatching(/cat version\.txt.*exited with 1/) } });
+    const dir = paused.goal!.checkout!.path;
+    await fs.writeFile(path.join(dir, "version.txt"), "1.2\n");
+    await api("POST", `/api/runs/${id}/resume`);
+    const d = await finished(id);
+    expect(d.run).toMatchObject({ status: "done", result: "1.2" });
+    expect(d.iterations.flatMap((i) => i.steps).filter((s) => s.label === "echo started")).toHaveLength(1);
+    // The file isn't committed, so git keeps the checkout until the user says so.
+    await until(async () => (await api<RunDetail>("GET", `/api/runs/${id}`)).run.goal!.checkout!.kept, "the kept checkout");
+    expect((await api<RunSummary>("DELETE", `/api/runs/${id}/checkout`)).goal!.checkout).toMatchObject({ kept: false });
+    await expect(fs.access(dir)).rejects.toThrow();
+    expect(execFileSync("git", ["-C", repo, "branch", "--list", "left-1"]).toString()).toContain("left-1");
+    await expect(api("DELETE", `/api/runs/${id}/checkout`)).rejects.toThrow(/no checkout/);
+  });
+
   it("takes a goal from its ticket to the end: plan, the agent's stages, checks, a checkout of its own", async () => {
-    const [pb] = await api<{ goal?: { from: string } }[]>("GET", "/api/playbooks?personaId=goals");
+    const pb = (await api<{ name: string; goal?: { from: string } }[]>("GET", "/api/playbooks?personaId=goals")).find((p) => p.name === "ticket-to-mr");
     expect(pb!.goal).toEqual({ from: "ticket" });
     const { id } = await api<RunSummary>("POST", "/api/personas/goals/playbooks/ticket-to-mr/run", { inputs: { ticket: "PROJ-7" } });
     const run = async () => (await api<RunDetail>("GET", `/api/runs/${id}`)).run;

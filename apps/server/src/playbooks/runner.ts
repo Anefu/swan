@@ -130,7 +130,8 @@ export interface RunEnv {
   command(r: CommandRequest): Promise<CommandResult>;
   agent(r: AgentRequest): Promise<AgentResult>;
   approve(r: { question: string; timeoutMs?: number; signal: AbortSignal }): Promise<boolean>;
-  notify(text: string): Promise<void>;
+  /** `quiet`: noted where it belongs; what the run waits with is announced on its own. */
+  notify(text: string, quiet?: boolean): Promise<void>;
   suggest(r: SuggestRequest): Promise<string>;
   decisions(): Promise<Decision[]>;
   /** These answers were read by steps that will run again: decisions() returns them once more. */
@@ -525,7 +526,7 @@ export class PlaybookRun {
       return;
     }
     this.showNeed({ status: "paused", statusDetail: o.hint ? `${what}. ${o.hint}` : o.action ? what : `${what} · Resume retries the step` });
-    if (!o.quiet) await this.notifySafe(`Paused: ${what}`);
+    if (!o.quiet) await this.env.notify(`Paused: ${what}`, true).catch(() => {});
   }
 
   /** A goal with a repository works in a worktree of its own, made once, before its first step. */

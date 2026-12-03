@@ -80,7 +80,7 @@ export function validToken(text: string): string | null {
   return TOKEN_RE.test(t) ? t : null;
 }
 
-export const notRunning = (host: string) => `Swan isn't running on ${host}: start it with \`swan-server\`.`;
+export const notRunning = (host: string) => `Swan isn't running on ${host}: start it there with \`swan-server start\`.`;
 
 /** What ssh's stderr means, in words the user can act on. */
 export function sshProblem(stderr: string, host: string): string {
@@ -119,7 +119,7 @@ export async function readRemoteToken(r: RemoteServer, ssh = "ssh", exec: ExecFn
   if (res.code === 255 || res.code === "killed" || res.code === "ETIMEDOUT") return { error: sshProblem(res.stderr, r.host), detail: stderrTail(res.stderr) };
   if (res.code !== 0)
     return /No such file/i.test(res.stderr)
-      ? { error: `No Swan at ${r.home} on ${r.host}: start it with \`swan-server\` (or set Swan's home if it uses another folder).`, detail: stderrTail(res.stderr) }
+      ? { error: `No Swan at ${r.home} on ${r.host}: start it there with \`swan-server start\` (or set Swan's home if it uses another folder).`, detail: stderrTail(res.stderr) }
       : { error: `Couldn't read ${r.home}/api-token on ${r.host}.`, detail: stderrTail(res.stderr) };
   const token = validToken(res.stdout);
   return token ? { token } : { error: `${r.home}/api-token on ${r.host} doesn't hold a Swan API token.`, detail: "" };

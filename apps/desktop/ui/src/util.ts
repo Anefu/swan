@@ -194,6 +194,16 @@ export function fmtUsd(n: number): string {
   return n < 0.01 && n > 0 ? "<$0.01" : `$${n.toFixed(2)}`;
 }
 
+/** Which side is behind when the app and the server differ; null when they match or it can't be told (development). */
+export function versionGap(app: string | null, server: string | null): "server" | "app" | null {
+  if (!app || !server || app === server || app === "dev" || server === "dev") return null;
+  if (server === "older") return "server";
+  const n = (v: string) => v.split(".").map(Number);
+  const [a, b] = [n(app), n(server)];
+  const i = a.findIndex((x, k) => x !== b[k]);
+  return i < 0 ? null : a[i]! > (b[i] ?? 0) ? "server" : "app";
+}
+
 /** What a run has cost so far, in what its provider counts; "" when nothing is known. */
 export function fmtSpend(r: { usdTotal: number | null; creditsTotal?: number }): string {
   const credits = r.creditsTotal ? `${r.creditsTotal < 10 ? r.creditsTotal.toFixed(1) : Math.round(r.creditsTotal)} credits` : "";

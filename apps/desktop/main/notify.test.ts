@@ -116,6 +116,15 @@ describe("playbook notifications", () => {
     expect(st.sessionUpdated(session("idle", { runId: "run_1" }))).toEqual([]);
   });
 
+  it("name the goal, also for its approvals and its end, and count a pause as needing you", () => {
+    const st = new NotifyState();
+    st.reset([], 0, []);
+    const goal = { id: "run_1", sessionId: "s_1", personaId: "ops", playbook: "ticket-to-mr", status: "paused", goal: { title: "Show refunds", stages: [], slot: 0 } };
+    expect(st.runUpdated({ ...goal, need: { id: "paused", kind: "paused", what: "401 Unauthorized", since: "" } } as unknown as RunSummary)).toMatchObject([{ kind: "needs-you", title: "Show refunds", body: "Paused: 401 Unauthorized" }]);
+    expect(st.approvalsUpdated([{ sessionId: "s_1", personaId: "ops", toolUseId: "t", name: "bash", inputPreview: "git push", rule: "ask", since: "" }])).toMatchObject([{ title: "Show refunds", body: "Run git push?" }]);
+    expect(st.runNotified({ runId: "run_1", personaId: "ops", playbook: "ticket-to-mr", title: "Show refunds", text: "merged" })[0]).toMatchObject({ kind: "finished", title: "Show refunds", body: "merged" });
+  });
+
   it("announces a run's question once, counts it until it is answered, and leaves approvals to their cards", () => {
     const st = new NotifyState();
     const run = (need?: Partial<NonNullable<RunSummary["need"]>>) => ({ id: "run_1", personaId: "ops", playbook: "ticket-to-mr", status: "waiting", goal: { title: "Show refunds", stages: [], slot: 0 }, ...(need ? { need: { id: "n1", kind: "ask", what: "Approve the plan", since: "", ...need } } : {}) }) as unknown as RunSummary;

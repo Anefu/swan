@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FolderMount } from "@ph/shared";
 import { diffLines, revertHunk, splitLines } from "./linediff.js";
-import { ChangedSinceError, SnapshotStore, toHost, toSandbox } from "./snapshots.js";
+import { ChangedSinceError, SnapshotStore, toHost, toSandbox, walkFiles } from "./snapshots.js";
 
 let n = 0;
 async function setup() {
@@ -35,6 +35,17 @@ describe("line diff", () => {
     const a = splitLines("a\nb\nc\nd\ne");
     const b = splitLines("A\nb\nc\nd\nE");
     expect(diffLines(a, b)).toHaveLength(1);
+  });
+});
+
+describe("a walk", () => {
+  it("leaves out goals' checkouts, but not a project's playbooks or another folder called goals", async () => {
+    const { work } = await setup();
+    for (const f of [".swan/goals/proj-1/a.ts", ".swan/playbooks/p.ts", "src/goals/b.ts"]) {
+      await fs.mkdir(path.join(work, path.dirname(f)), { recursive: true });
+      await fs.writeFile(path.join(work, f), "x");
+    }
+    expect([...(await walkFiles([work], 100)).files.keys()].map((f) => path.relative(work, f)).sort()).toEqual([".swan/playbooks/p.ts", "src/goals/b.ts"]);
   });
 });
 

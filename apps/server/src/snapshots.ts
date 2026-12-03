@@ -8,7 +8,9 @@ import { paths } from "./settings.js";
 import { errMsg, exists, log, nowIso, randomId, writeFileAtomic } from "./util.js";
 
 /** Folders a walk never enters: rebuilt or managed by tools, and often huge. */
-export const IGNORED_DIRS = new Set([".git", "node_modules", ".hg", ".svn", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox", ".next", ".nuxt", ".turbo", ".cache", ".gradle", ".idea", "target", "dist", "build", ".terraform", ".DS_Store"]);
+const IGNORED_DIRS = new Set([".git", "node_modules", ".hg", ".svn", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox", ".next", ".nuxt", ".turbo", ".cache", ".gradle", ".idea", "target", "dist", "build", ".terraform", ".DS_Store"]);
+/** Not entered either: rebuilt folders, and goals' checkouts (<repo>/.swan/goals), which are other work going on at the same time. */
+export const skipped = (dir: string, name: string) => IGNORED_DIRS.has(name) || (name === "goals" && path.basename(dir) === ".swan");
 const WATCH_FILES = 10_000; // files a command watch looks at per folder set; past this it is partial
 const COPY_MAX = 50 * 1024 * 1024; // a file tool's write keeps a copy of files up to this size
 const DIFF_MAX = 2 * 1024 * 1024; // larger files show as binary: only Undo file
@@ -84,7 +86,7 @@ export async function walkFiles(roots: string[], limit: number): Promise<{ files
       continue;
     }
     for (const e of entries) {
-      if (IGNORED_DIRS.has(e.name)) continue;
+      if (skipped(dir, e.name)) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) stack.push(full);
       else if (e.isFile()) {

@@ -77,6 +77,8 @@ export class NotifyState {
   suggestions = 0; // open in the inbox
   private needs = new Map<string, string>(); // run id -> what it waits for you with (approvals are counted on their own)
 
+  private goals = new Map<string, string>(); // a goal's session -> its title
+
   /** What the Dock icon counts. */
   get waitingCount() {
     return this.approvals.length + this.suggestions + this.needs.size;
@@ -93,6 +95,7 @@ export class NotifyState {
   /** On (re)connect: everything waiting now is known, not new. */
   reset(approvals: PendingApproval[] | null, suggestions = 0, runs: RunSummary[] = []) {
     this.needs = new Map(runs.flatMap((r) => (asks(r) ? [[r.id, r.need!.id] as const] : [])));
+    for (const r of runs) if (r.goal) this.goals.set(r.sessionId, r.goal.title);
     this.suggestions = suggestions;
     this.status.clear();
     this.approvals = approvals ?? [];
@@ -107,7 +110,7 @@ export class NotifyState {
     this.seeded = true;
     return fresh.map((a) => ({
       kind: "needs-you",
-      title: `${this.personaName(a.personaId)} needs you`,
+      title: this.goals.get(a.sessionId) ?? `${this.personaName(a.personaId)} needs you`,
       body: a.name === "ask_user" ? `Asks: ${a.inputPreview}` : a.inputPreview ? `${verb(a.name)} ${a.inputPreview}?` : `Wants to use ${a.name}`,
       sessionId: a.sessionId,
       approval: a,
@@ -135,21 +138,22 @@ export class NotifyState {
     return (added ?? []).map((s) => ({ kind: "suggestion", title: `${this.personaName(s.personaId)} suggests`, body: s.title, sessionId: s.runId }));
   }
 
-  /** A run asks you something: ask(), its agent's question, or it is stuck. A pause says so itself (runNotified). */
+  /** A run can't go on without you: ask(), its agent's question, stuck, or paused with an error. */
   runUpdated(r: RunSummary): Note[] {
+    if (r.goal) this.goals.set(r.sessionId, r.goal.title);
     const before = this.needs.get(r.id);
     if (!asks(r)) {
       this.needs.delete(r.id);
       return [];
     }
     this.needs.set(r.id, r.need!.id);
-    if (before === r.need!.id || r.need!.kind === "paused") return [];
-    return [{ kind: "needs-you", title: r.goal?.title ?? `${this.personaName(r.personaId)} · ${r.playbook}`, body: r.need!.kind === "stuck" ? `Stuck: ${r.need!.what}` : r.need!.what, sessionId: r.id }];
+    if (before === r.need!.id) return [];
+    return [{ kind: "needs-you", title: r.goal?.title ?? `${this.personaName(r.personaId)} · ${r.playbook}`, body: r.need!.kind === "stuck" ? `Stuck: ${r.need!.what}` : r.need!.kind === "paused" ? `Paused: ${r.need!.what}` : r.need!.what, sessionId: r.id }];
   }
 
   /** A run's notify(), or its end. */
-  runNotified(ev: { runId: string; personaId: string; playbook: string; text: string; failed?: boolean }): Note[] {
-    return [{ kind: ev.failed ? "failed" : "finished", title: `${this.personaName(ev.personaId)} · ${ev.playbook}`, body: ev.text, sessionId: ev.runId }];
+  runNotified(ev: { runId: string; personaId: string; playbook: string; text: string; title?: string; failed?: boolean }): Note[] {
+    return [{ kind: ev.failed ? "failed" : "finished", title: ev.title ?? `${this.personaName(ev.personaId)} · ${ev.playbook}`, body: ev.text, sessionId: ev.runId }];
   }
 
   sessionDeleted(id: string) {

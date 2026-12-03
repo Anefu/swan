@@ -334,7 +334,7 @@ for (;;) {
 - **`repo`** (a folder, from the persona's working directory) gives each goal a git worktree and branch of
   its own, in `<repo>/.swan/goals`, so goals don't touch each other's files or yours. It starts from the
   remote's default branch (or `base`), is named after the ticket (or `branch`), and goes when the goal ends unless it
-  has uncommitted changes; the branch stays. Swan never merges.
+  has uncommitted changes (its page then shows where, and can remove it); the branch stays. Swan never merges.
 - **Restarts**: questions keep waiting, an agent goes on where it was, and a check runs again. Any other
   command that was running waits for you to say Resume.
 - `ask()` replaces `suggest()`; that, its inbox and the tracker still work, and will be removed once goals have settled in.
@@ -387,8 +387,9 @@ in the persona's Settings under Allowed hosts → On your company network.
 ## In a cloud workspace
 
 Swan can run in a Linux cloud workspace (a Coder workspace, say) so its agents keep working after
-you close your laptop. Install the server there, start it, and connect the Mac app to it over SSH
-(see [docs/DESKTOP.md](docs/DESKTOP.md)). In the workspace's `~/.swan/config.yaml`:
+you close your laptop. Install the server there, start it with `swan-server start`, and connect the Mac app to it over
+SSH (see [docs/DESKTOP.md](docs/DESKTOP.md)). The same command in the workspace's startup script brings Swan and its
+goals back after a stop; the app says when the server there needs an update. In the workspace's `~/.swan/config.yaml`:
 
 ```yaml
 runtime:
@@ -435,7 +436,7 @@ Everything is in `~/.swan`:
 | `personas/<id>/playbooks/` | A persona's playbooks |
 | `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash, the suggestion inbox, how long runs waited for you |
 | `skills/` | Skills |
-| `sessions/` | Conversations |
+| `sessions/` | Conversations, and the hidden ones of runs (removed with their run 60 days after it ended) |
 | `memory/` | Each persona's memory |
 | `attachments/` | Files you attached |
 | `audit/` | Every outbound request the agents made (hosts and decisions, never values), and every model request with its usage |

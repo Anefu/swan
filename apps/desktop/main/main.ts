@@ -118,6 +118,7 @@ async function handleApp(req: Request): Promise<Response> {
   if (!api) return new Response(null, { status: 503 });
   const html = (await fs.readFile(path.join(uiDir, "index.html"), "utf8"))
     .replace("__PH_TOKEN__", escapeAttr(api.token))
+    .replace("__PH_VERSION__", escapeAttr(app.isPackaged ? app.getVersion() : "dev"))
     .replace("__PH_WS__", escapeAttr(`ws://127.0.0.1:${api.port}/api/ws`))
     .replace("__PH_SERVER__", escapeAttr(remoteHost ?? ""));
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": appCsp(api.port) } });

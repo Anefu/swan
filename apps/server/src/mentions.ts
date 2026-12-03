@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { MENTION_INLINE_BYTES, fuzzyFilter, type FolderMount, type Mention, type MentionCandidate, type SessionSummary } from "@ph/shared";
-import { IGNORED_DIRS, toHost, toSandbox } from "./snapshots.js";
+import { skipped, toHost, toSandbox } from "./snapshots.js";
 
 const INDEX_ENTRIES = 50_000; // files and folders per persona
 const INDEX_TTL_MS = 15_000;
@@ -51,7 +51,7 @@ async function walk(folders: FolderMount[]): Promise<Entry[]> {
         continue;
       }
       for (const e of names) {
-        if (IGNORED_DIRS.has(e.name) || out.length >= INDEX_ENTRIES) continue;
+        if (skipped(dir, e.name) || out.length >= INDEX_ENTRIES) continue;
         const full = path.join(dir, e.name);
         if (e.isDirectory()) {
           out.push({ path: toSandbox(full, [f]), dir: true, label: label(full, true) });

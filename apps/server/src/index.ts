@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import path from "node:path";
 import type { LauncherMessage, PendingApproval } from "@ph/shared";
 import { ProviderRegistry } from "./agent/providers.js";
 import { SessionManager, type Presence } from "./agent/session.js";
@@ -40,6 +41,15 @@ async function apiToken(): Promise<string> {
   const t = randomId("", 24);
   await writeFileAtomic(paths.apiToken, t, 0o600);
   return t;
+}
+
+const AUDIT_DAYS = 90; // how long the log of requests through the proxy is kept
+
+async function dropOldFiles(dir: string, days: number) {
+  for (const f of await fs.readdir(dir)) {
+    const day = /(\d{4}-\d{2}-\d{2})/.exec(f)?.[1];
+    if (day && Date.now() - Date.parse(day) > days * 86_400_000) await fs.rm(path.join(dir, f));
+  }
 }
 
 const VERSION = process.env.SWAN_VERSION ?? "dev";
@@ -137,7 +147,7 @@ async function main() {
   const playbooks = new PlaybookLibrary(personas);
   const inbox = new SuggestionInbox();
   await inbox.load();
-  const runs = new RunManager(playbooks, new SessionRunHosts(sessions, inbox, (run, text, failed) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text, ...(failed ? { failed } : {}) })), inbox);
+  const runs = new RunManager(playbooks, new SessionRunHosts(sessions, inbox, (run, text, failed) => hub.broadcast({ type: "run.notified", runId: run.id, personaId: run.personaId, playbook: run.playbook, text, ...(run.goal ? { title: run.goal.title } : {}), ...(failed ? { failed } : {}) })), inbox);
   tellRuns = (approvals) => runs.approvalsChanged(approvals);
   playbooks.on("changed", (personaId) => hub.broadcast({ type: "playbooks.updated", personaId }));
   runs.on("updated", (run) => hub.broadcast({ type: "run.updated", run }));
@@ -189,7 +199,7 @@ async function main() {
   proxy.on("event", (e) => hub.broadcast({ type: "egress", event: e }));
 
   settings.port = await choosePort(settings.port, portFallback);
-  const { port } = await startApi({ settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, tracker, triggers, diffs, snapshots, mentions, playbooks, runs }, hub);
+  const { port } = await startApi({ version: VERSION, settings, token, secrets, connections, personas, skills, runtime, proxy, providers, sessions, memory, usage, catalog, attachments, tracker, triggers, diffs, snapshots, mentions, playbooks, runs }, hub);
   await lock.update({ port, proxyPort: settings.proxyPort });
   log.info("main", `harness home: ${paths.home}`);
   void tellLauncher({ type: "ready", url: `http://127.0.0.1:${port}/`, port, proxyPort: settings.proxyPort, home: paths.home, version: VERSION });
@@ -201,6 +211,7 @@ async function main() {
     .catch((e) => log.warn("main", `sandbox runtime: ${errMsg(e)}`))
     .finally(() => runs.load().catch((e) => log.error("playbooks", `could not resume runs: ${errMsg(e)}`)));
   triggers.start();
+  void dropOldFiles(paths.audit, AUDIT_DAYS).catch((e) => log.warn("main", `could not tidy ${paths.audit}: ${errMsg(e)}`));
 
   let stopping = false;
   const shutdown = async () => {

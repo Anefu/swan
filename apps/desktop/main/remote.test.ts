@@ -83,7 +83,7 @@ describe("tokens", () => {
   });
 
   it("names the usual ssh failures", () => {
-    expect(sshProblem("channel 2: open failed: connect failed: Connection refused", "h")).toBe("Swan isn't running on h: start it with `swan-server`.");
+    expect(sshProblem("channel 2: open failed: connect failed: Connection refused", "h")).toBe("Swan isn't running on h: start it there with `swan-server start`.");
     expect(sshProblem("Host key verification failed.", "h")).toContain("host key");
     expect(sshProblem("ssh: connect to host h port 22: Operation timed out", "h")).toContain("Can't reach h");
   });
@@ -276,7 +276,7 @@ describe("waitForServer", () => {
     t2.start();
     f.children.at(-1)!.stderr.write("channel 2: open failed: connect failed: Connection refused\n");
     expect(await waitForServer({ origin: `http://127.0.0.1:${port}`, token: TOKEN, tunnel: t2, host: "h", intervalMs: 10 })).toMatchObject({
-      error: "Swan isn't running on h: start it with `swan-server`.",
+      error: "Swan isn't running on h: start it there with `swan-server start`.",
     });
     t2.stop();
   });

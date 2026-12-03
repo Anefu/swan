@@ -197,3 +197,12 @@ jobs:
           curl -fsS "http://127.0.0.1:$(jq .port "$PH_HOME/server.json")/" >/dev/null
           kill -TERM "$pid"
           wait "$pid"
+          # In the background: it answers again after a crash, and stops when told.
+          "$bin" start
+          for _ in $(seq 1 60); do curl -fsS "http://127.0.0.1:$(jq .port "$PH_HOME/server.json")/" >/dev/null 2>&1 && break; sleep 1; done
+          kill -KILL "$(jq .pid "$PH_HOME/server.json")"
+          sleep 5
+          for _ in $(seq 1 60); do curl -fsS "http://127.0.0.1:$(jq .port "$PH_HOME/server.json")/" >/dev/null 2>&1 && break; sleep 1; done
+          "$bin" status
+          curl -fsS "http://127.0.0.1:$(jq .port "$PH_HOME/server.json")/" >/dev/null
+          "$bin" stop

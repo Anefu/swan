@@ -74,11 +74,11 @@ export function debounce<T extends (...args: never[]) => void>(fn: T, ms: number
 
 export const log = {
   info: (scope: string, msg: string, extra?: unknown) =>
-    console.log(`${new Date().toISOString().slice(11, 19)} [${scope}] ${msg}`, extra ?? ""),
+    console.log(`${new Date().toISOString().slice(0, 19)} [${scope}] ${msg}`, extra ?? ""),
   warn: (scope: string, msg: string, extra?: unknown) =>
-    console.warn(`${new Date().toISOString().slice(11, 19)} [${scope}] WARN ${msg}`, extra ?? ""),
+    console.warn(`${new Date().toISOString().slice(0, 19)} [${scope}] WARN ${msg}`, extra ?? ""),
   error: (scope: string, msg: string, extra?: unknown) =>
-    console.error(`${new Date().toISOString().slice(11, 19)} [${scope}] ERROR ${msg}`, extra ?? ""),
+    console.error(`${new Date().toISOString().slice(0, 19)} [${scope}] ERROR ${msg}`, extra ?? ""),
 };
 
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));

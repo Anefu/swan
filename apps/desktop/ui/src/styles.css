@@ -4953,6 +4953,13 @@ html[data-highlight="off"] .md .tok {
   max-height: 200px;
   resize: none;
 }
+.goal-kept {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
 .goal-paused p {
   margin: 0;
   overflow-wrap: anywhere;

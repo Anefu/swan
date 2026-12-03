@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { api } from "./api";
 import { desktop } from "./desktop";
-import { ConnectionLine, RuleOrderLine, RuntimeLine, ServerGate, Toasts } from "./components/Banners";
+import { ConnectionLine, RuleOrderLine, RuntimeLine, ServerGate, Toasts, VersionLine } from "./components/Banners";
 import { Conversation } from "./components/Conversation";
 import { ConversationList } from "./components/ConversationList";
 import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock";
@@ -112,6 +112,7 @@ export function App() {
         <main className="main">
           <ConnectionLine />
           <RuntimeLine />
+          <VersionLine />
           <RuleOrderLine />
           {noPersonas ? <FirstRun /> : state.runPage ? state.runs[state.runPage]?.goal ? <GoalPage runId={state.runPage} /> : <RunPage runId={state.runPage} /> : state.goalsOpen ? <GoalsPage /> : <Conversation />}
         </main>

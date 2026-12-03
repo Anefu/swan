@@ -17,6 +17,8 @@ async function tree() {
   await fs.writeFile(path.join(api, "helm", "values.yaml"), "pool: 10\n");
   await fs.writeFile(path.join(api, "node_modules", "pay", "index.js"), "x");
   await fs.writeFile(path.join(api, ".git", "payload"), "x");
+  await fs.mkdir(path.join(api, ".swan", "goals", "proj-1"), { recursive: true });
+  await fs.writeFile(path.join(api, ".swan", "goals", "proj-1", "payout.ts"), "x");
   await fs.writeFile(path.join(api, "big.log"), "x".repeat(MENTION_INLINE_BYTES + 1));
   await fs.writeFile(path.join(api, "image.bin"), Buffer.from([0, 1, 2, 3]));
   const folders: FolderMount[] = [{ hostPath: api, mountPath: "/workspace/payments-api", mode: "ro" }];

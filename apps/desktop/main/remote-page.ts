@@ -37,7 +37,7 @@ button:last-child{margin-right:auto}
 code{font:12px ui-monospace,Menlo,monospace}
 </style>
 <form action="${CONNECT_URL}" method="get">
-<p>Use a Swan server on another machine. It must already be running there (<code>swan-server</code>), and <code>ssh</code> to it must work without a password prompt.</p>
+<p>Use a Swan server on another machine. It must already be running there (<code>swan-server start</code>), and <code>ssh</code> to it must work without a password prompt.</p>
 ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ""}
 ${field("host", "SSH host", v.host, "A name from ~/.ssh/config, such as coder.myworkspace after <code>coder config-ssh</code>.", 'autofocus required placeholder="coder.myworkspace"')}
 ${field("port", "Port", v.port, "The port: setting in Swan's config.yaml there.", 'inputmode="numeric"')}

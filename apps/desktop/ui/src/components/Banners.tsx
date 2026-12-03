@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { RuntimeStatus } from "@ph/shared";
-import { remoteHost } from "../api";
+import { appVersion, remoteHost } from "../api";
 import { useStore } from "../store";
-import { cls, runtimeLevel, runtimeProblems } from "../util";
+import { cls, loadPref, runtimeLevel, runtimeProblems, savePref, versionGap } from "../util";
 import { IconAlert, IconCheck, IconInfo, IconUnplug, IconWarning, IconX } from "./icons";
 import { CopyButton, Spinner } from "./ui";
 
@@ -100,6 +100,42 @@ export function RuntimeLine() {
       <span>{text}</span>
       <button type="button" className="btn sm" onClick={actions.openSwanSettings}>
         Open Swan settings
+      </button>
+    </div>
+  );
+}
+
+const VERSION_KEY = "swan.versionLine.v1"; // the pair of versions the line was closed for
+
+/** A Swan on another machine is updated on its own: say when it isn't the app's version, and what to run. */
+export function VersionLine() {
+  const { state } = useStore();
+  const host = remoteHost();
+  const app = appVersion();
+  const gap = versionGap(app, state.serverVersion);
+  const pair = `${app}/${state.serverVersion}`;
+  const [closed, setClosed] = useState(() => loadPref(VERSION_KEY, { pair: "" }).pair);
+  if (!host || !gap || closed === pair) return null;
+  const server = state.serverVersion === "older" ? "an older version" : state.serverVersion;
+  const update = `curl -fsSL https://raw.githubusercontent.com/Anefu/swan/main/install-server.sh | bash -s -- ${app} && swan-server restart`;
+  return (
+    <div className="line-banner info" role="status">
+      <IconInfo size={16} />
+      <span>
+        Swan on {host} is {server}, this app is {app}.{" "}
+        {gap === "server" ? "Until it is updated, parts of the app may not work. Goals go on after the restart." : "Update the app to match."}
+      </span>
+      {gap === "server" && <CopyButton text={update} label="Copy the command to run there" showLabel />}
+      <button
+        type="button"
+        className="icon-btn sm"
+        aria-label="Close"
+        onClick={() => {
+          savePref(VERSION_KEY, { pair });
+          setClosed(pair);
+        }}
+      >
+        <IconX size={14} />
       </button>
     </div>
   );

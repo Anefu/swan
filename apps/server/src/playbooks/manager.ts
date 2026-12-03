@@ -32,8 +32,12 @@ export interface RunHosts {
   notify(run: RunSummary, text: string, failed?: boolean): void;
   /** The run sleeps for a while or ended: its sandbox can go. */
   idle(sessionId: string): void;
-  /** The run ended; `clean`: a checkout of its own goes too. */
-  ended(sessionId: string, clean: boolean): Promise<void>;
+  /** The run ended and its checkout goes; true when that was kept for changes that aren't committed. */
+  ended(sessionId: string): Promise<boolean>;
+  /** Remove the checkout whatever is in it. */
+  removeCheckout(sessionId: string): Promise<void>;
+  /** The run is gone: its session and files go too. */
+  forget(sessionId: string): Promise<void>;
   /** What the user typed to start a goal. */
   started(sessionId: string, text: string): void;
   /** After a restart: what the user said to this run may still have to be consolidated into memory. */
@@ -55,6 +59,7 @@ interface Spend {
 }
 
 const LONG_SLEEP_MS = 5 * 60_000; // longer than this, the run's sandbox stops until it wakes
+const KEEP_MS = 60 * 86_400_000; // finished runs are removed after this
 const REMEMBER_MS = 7 * 86_400_000; // how far back a restart looks for runs whose memory isn't consolidated
 const TURN_LIMITS = { timeMs: 0, iterations: 0, turns: 0 };
 
@@ -81,6 +86,11 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   /** Runs on disk: live ones resume (an overdue one wakes once), finished ones are listed. */
   async load() {
     for (const s of await this.lib.store.list()) {
+      if (!RUN_LIVE.includes(s.status) && Date.now() - Date.parse(s.endedAt ?? s.updatedAt) > KEEP_MS && !s.goal?.checkout?.kept) {
+        await this.hosts.forget(s.sessionId).catch((e) => log.warn("playbooks", `${s.id}: ${errMsg(e)}`));
+        await this.lib.store.files(s.id).remove();
+        continue;
+      }
       this.bySession.set(s.sessionId, s.id);
       const files = this.lib.store.files(s.id);
       this.spend.set(s.id, await files.loadSpend());
@@ -138,7 +148,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     if (!run) return;
     this.runs.delete(r.id);
     this.finished.set(r.id, r);
-    void this.hosts.ended(r.sessionId, r.status !== "failed");
+    void this.hosts.ended(r.sessionId).then((kept) => kept && this.patchFinished(r.id, { kept }));
     void this.lib.store.files(r.id).dropContexts();
     void this.suggestions.dropRun(r.id);
     if (r.origin.sessionId) this.hosts.setPlan(r.origin.sessionId, undefined);
@@ -155,6 +165,24 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     // The next run waiting for the same key.
     const key = this.keyOf(r);
     if (key) for (const q of this.runs.values()) if (q.summary.status === "queued" && this.keyOf(q.summary) === key) return this.startQueued(q);
+  }
+
+  private async patchFinished(id: string, checkout: { kept: boolean }): Promise<RunSummary> {
+    const r = this.finished.get(id);
+    if (!r?.goal?.checkout) throw new Error("That run has no checkout.");
+    const next = { ...r, goal: { ...r.goal, checkout: { ...r.goal.checkout, ...checkout } } };
+    this.finished.set(id, next);
+    await this.lib.store.files(id).saveSummary(next);
+    this.emit("updated", this.withSpend(next));
+    return this.withSpend(next);
+  }
+
+  /** An ended goal's checkout that was kept for its changes: remove it with them. The branch stays. */
+  async removeCheckout(id: string): Promise<RunSummary> {
+    const r = this.finished.get(id);
+    if (!r?.goal?.checkout?.kept) throw new Error("That goal has no checkout to remove.");
+    await this.hosts.removeCheckout(r.sessionId);
+    return this.patchFinished(id, { kept: false });
   }
 
   private asking = new Map<string, NodeJS.Timeout>();

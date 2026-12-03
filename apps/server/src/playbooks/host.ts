@@ -219,11 +219,11 @@ export class SessionRunHosts implements RunHosts {
         throw new StepError(out.error.slice(0, 500), out.why, out.turns, out.unread);
       },
       approve: async (r) => (await session().stepApprove(r.question, r.signal, r.timeoutMs)).ok,
-      notify: async (text) => {
+      notify: async (text, quiet) => {
         const s = run();
         session().stepNotice(text);
         if (s.origin.sessionId) this.sessions.get(s.origin.sessionId)?.stepNotice(`${s.playbook}: ${text}`);
-        this.notifyUser(s, text);
+        if (!quiet) this.notifyUser(s, text);
       },
       suggest: async (r) => {
         const s = run();
@@ -270,13 +270,23 @@ export class SessionRunHosts implements RunHosts {
     this.notifyUser(run, text, failed);
   }
 
-  /** The run ended: `clean`, its checkout goes too, unless it holds uncommitted changes. */
-  async ended(sessionId: string, clean: boolean) {
+  /** The run ended: its checkout goes too, unless it holds changes that aren't committed (true: it was kept). */
+  async ended(sessionId: string): Promise<boolean> {
     const s = this.sessions.get(sessionId);
     s?.resetAllowances();
     await s?.stepEndDream().catch((e) => log.warn("playbooks", `could not consolidate memory: ${errMsg(e)}`));
-    if (clean && s?.summary.checkout) await s.stepReleaseCheckout().catch((e) => log.warn("playbooks", `could not remove a goal's checkout: ${errMsg(e)}`));
+    const gone = !s?.summary.checkout || (await s.stepReleaseCheckout().catch((e) => (log.warn("playbooks", `could not remove a goal's checkout: ${errMsg(e)}`), false)));
     this.idle(sessionId);
+    return !gone;
+  }
+
+  async removeCheckout(sessionId: string) {
+    if (!(await this.session(sessionId).stepReleaseCheckout(true))) throw new Error("git couldn't remove the checkout; the server's log says why.");
+    this.idle(sessionId);
+  }
+
+  async forget(sessionId: string) {
+    await this.sessions.forgetRun(sessionId);
   }
 
   started(sessionId: string, text: string) {

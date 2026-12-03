@@ -152,6 +152,8 @@ export interface State {
   ws: WsState;
   loaded: boolean;
   runtime: RuntimeStatus | null;
+  /** What the connected server says it is; "older" when it doesn't say. */
+  serverVersion: string | null;
   providers: ProviderStatus[];
   personas: PersonaSummary[];
   connections: ConnectionStatus[];
@@ -256,6 +258,7 @@ function initState(): State {
     ws: { status: "connecting", attempt: 0, nextRetryAt: null },
     loaded: false,
     runtime: null,
+    serverVersion: null,
     providers: [],
     personas: [],
     connections: [],
@@ -315,6 +318,7 @@ type Action =
   | { type: "ws"; ws: WsState }
   | { type: "loaded" }
   | { type: "runtime"; runtime: RuntimeStatus }
+  | { type: "server.version"; version: string }
   | { type: "providers"; providers: ProviderStatus[] }
   | { type: "personas"; personas: PersonaSummary[] }
   | { type: "persona.upsert"; persona: PersonaSummary }
@@ -421,6 +425,8 @@ function reducer(state: State, a: Action): State {
       return state.loaded ? state : { ...state, loaded: true };
     case "runtime":
       return { ...state, runtime: a.runtime };
+    case "server.version":
+      return { ...state, serverVersion: a.version };
     case "providers":
       return { ...state, providers: a.providers };
     case "personas": {
@@ -1501,6 +1507,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     flushDeltas();
     switch (ev.type) {
       case "hello":
+        dispatch({ type: "server.version", version: ev.version ?? "older" });
+        dispatch({ type: "runtime", runtime: ev.runtime });
+        break;
       case "runtime.status":
         dispatch({ type: "runtime", runtime: ev.runtime });
         break;

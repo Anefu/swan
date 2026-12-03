@@ -37,6 +37,7 @@ import type { PlaybookLibrary } from "./playbooks/library.js";
 import { RunRefused, type RunManager } from "./playbooks/manager.js";
 
 export interface ApiDeps {
+  version: string;
   settings: Settings;
   token: string;
   secrets: SecretStore;
@@ -418,6 +419,13 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     }
   });
   app.get("/api/goals/waits", async (req: FastifyRequest<{ Querystring: { days?: string } }>) => d.runs.waited(Math.min(60, Math.max(1, Number(req.query.days) || 7))));
+  app.delete("/api/runs/:id/checkout", async (req: P) => {
+    try {
+      return await d.runs.removeCheckout(req.params.id);
+    } catch (e) {
+      throw new HttpError(409, errMsg(e));
+    }
+  });
   app.post("/api/runs/:id/:action", async (req: P<{ id: string; action: string }>) => {
     if (!["pause", "resume", "stop", "wake"].includes(req.params.action)) throw new HttpError(404, `unknown action ${req.params.action}`);
     try {
@@ -850,7 +858,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   app.get("/api/ws", { websocket: true }, (ws, req) => {
     const watcher = new URLSearchParams(req.url.split("?")[1] ?? "").get("presence") === "none";
     const client = hub.add(ws, !watcher);
-    ws.send(JSON.stringify({ type: "hello", runtime: d.runtime.status } satisfies ServerEvent));
+    ws.send(JSON.stringify({ type: "hello", runtime: d.runtime.status, version: d.version } satisfies ServerEvent));
     ws.on("message", (raw) => {
       let msg: ClientMessage;
       try {

@@ -135,7 +135,7 @@ main() {
   if [ -n "$current" ] && [ "$current" != "$version" ]; then
     prune "$root" "$version" "$current"
     say "Updated Swan's server from $current to $version in $root."
-    say "A server that is running keeps the old version until you restart it."
+    say "A server that is running keeps the old version until you restart it: swan-server restart"
   else
     say "Installed Swan's server $version in $root."
   fi
@@ -146,8 +146,10 @@ main() {
   cat <<EOF
 
 Start it:
-  swan-server                              # in the foreground; Ctrl-C stops it
-  tmux new-session -d -s swan swan-server  # or in the background, in tmux
+  swan-server start   # in the background: starts again after a crash, logs to ~/.swan/server.log
+  swan-server         # or here, until Ctrl-C
+"swan-server start" does nothing when Swan already runs, so it can go in the workspace's startup
+script or ~/.profile. Also: swan-server stop, restart and status.
 
 It keeps its data in ~/.swan (set PH_HOME for another folder) and listens on 127.0.0.1 only
 (port 4317, set in ~/.swan/config.yaml).

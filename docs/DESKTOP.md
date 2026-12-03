@@ -45,9 +45,20 @@ curl -fsSL https://raw.githubusercontent.com/Anefu/swan/main/install-server.sh |
 `bash -s --` installs that one; `SWAN_SERVER_DIR` and `SWAN_BIN_DIR` install somewhere else.
 
 ```bash
-swan-server                              # in the foreground; Ctrl-C stops it
-tmux new-session -d -s swan swan-server  # or in the background
+swan-server start    # in the background
+swan-server          # or here, until Ctrl-C
 ```
+
+`swan-server start` starts the server again when it crashes (it gives up after four times within a minute) and
+logs to `~/.swan/server.log` (10 MB, and one older file). It does nothing when Swan already runs there, so one line
+brings Swan and its goals back after the workspace was stopped. For Coder, in the workspace's startup script; elsewhere
+in `~/.profile`:
+
+```bash
+command -v swan-server >/dev/null && swan-server start
+```
+
+`swan-server stop`, `restart` (after an update) and `status` do what they say.
 
 The package holds the same server, examples and Containerfile as the app, with its own Node (the
 version in `apps/desktop/node-runtime.json`); nothing else needs installing. The Copilot SDK is
@@ -173,7 +184,7 @@ The app can use a Swan server on another machine, such as a Linux cloud workspac
 one it starts on this Mac. Agents then work there: submit a task, close the laptop, and reconnect
 later to see the result.
 
-1. On the remote machine, start Swan with `swan-server`. It listens on its own `127.0.0.1` only
+1. On the remote machine, start Swan with `swan-server start`. It listens on its own `127.0.0.1` only
    (`port:` in its `~/.swan/config.yaml`, 4317 by default).
 2. On the Mac, make sure `ssh <host>` works in Terminal without a password prompt (keys or an
    agent). For a Coder workspace, run `coder config-ssh` once; the host is then
