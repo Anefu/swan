@@ -1,52 +1,34 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { RUN_LIVE } from "@ph/shared";
-import { hasGoals, usePendingApprovals, useSelectedPersona, useStore } from "../store";
+import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
 import { personaModelLine, personaStatus } from "../status";
 import { cls } from "../util";
-import { IconCheck, IconChevronDown, IconChevronLeft, IconPersonaAdd, IconSearch, IconSidebar, IconUpload } from "./icons";
+import { IconCheck, IconChevronDown, IconPersonaAdd, IconSearch, IconSidebar, IconUpload } from "./icons";
 import { HeaderTitle } from "./ConversationList";
 import { Rail } from "./Rail";
 import { Kbd, MOD } from "./ui";
 
-/** Title bar: the list toggle, the persona picker and the conversation's name; the panel buttons and Swan settings on the right. */
+/** Title bar: the toggle of the pane on the left, the persona picker and the conversation's name; the panel buttons and Swan settings on the right. */
 export function Header() {
   const { state, actions } = useStore();
   const open = state.ui.listOpen;
-  const onGoals = state.goalsOpen || !!(state.runPage && state.runs[state.runPage]?.goal);
   return (
     <header className="app-header">
       {state.selectedPersonaId && (
         <button
           type="button"
           className="icon-btn list-toggle"
-          aria-label={open ? "Hide conversation list" : "Show conversation list"}
+          aria-label={open ? "Hide goals and conversations" : "Show goals and conversations"}
           aria-pressed={open}
-          title={`${open ? "Hide" : "Show"} conversations (${MOD}\\)`}
+          title={`${open ? "Hide" : "Show"} goals and conversations (${MOD}\\)`}
           onClick={() => actions.toggleList()}
         >
           <IconSidebar size={18} />
         </button>
       )}
-      {(state.goalsOpen || hasGoals(state)) && <GoalsButton />}
-      {state.personas.length > 0 && !onGoals && <PersonaMenu />}
-      {state.selectedPersonaId && !onGoals && <HeaderTitle personaId={state.selectedPersonaId} />}
+      {state.personas.length > 0 && <PersonaMenu />}
+      {state.selectedPersonaId && !state.runPage && !state.newGoal && <HeaderTitle personaId={state.selectedPersonaId} />}
       <Rail />
     </header>
-  );
-}
-
-/** The way to the goals: the screen's name while it shows, the way back from one, with how many wait for you elsewhere. */
-function GoalsButton() {
-  const { state, actions } = useStore();
-  const one = !!(state.runPage && (state.goalsOpen || state.runs[state.runPage]?.goal));
-  const here = state.goalsOpen && !state.runPage;
-  const waiting = here ? 0 : Object.values(state.runs).filter((r) => r.need && r.kind === "playbook" && r.id !== state.runPage && RUN_LIVE.includes(r.status)).length;
-  return (
-    <button type="button" className={cls("goals-btn", (here || one) && "is-on")} aria-current={here ? "page" : undefined} aria-label={one ? "Back to goals" : waiting ? `Goals, ${waiting} waiting for you` : "Goals"} onClick={() => actions.openGoals(true)}>
-      {one && <IconChevronLeft size={16} />}
-      Goals
-      {waiting > 0 && <span className="goals-count">{waiting}</span>}
-    </button>
   );
 }
 

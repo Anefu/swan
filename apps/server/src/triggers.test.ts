@@ -2,35 +2,40 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { paths } from "./settings.js";
+import { TrackerStore } from "./tracker.js";
 import { lookup, render, TriggerManager } from "./triggers.js";
 import type { PersonaStore } from "./personas.js";
 import { PersonaSchema } from "./personas.js";
 
 describe("watcher templates", () => {
   it("looks up paths and converts page URLs to API URLs", () => {
-    const ctx = { item: { fields: { summary: "Fix it" }, n: 3 }, mr: { url: "https://gitlab.example.com/platform/api/-/merge_requests/482" } };
+    const ctx = { item: { fields: { summary: "Fix it" }, n: 3 }, tracker: { url: "https://gitlab.example.com/platform/api/-/merge_requests/482" } };
     expect(lookup(ctx, "item.fields.summary")).toBe("Fix it");
     expect(render("{{item.fields.summary}} #{{ item.n }} {{nope.x}}", ctx)).toBe("Fix it #3 ");
-    expect(render("{{gitlabApi mr.url}}/notes", ctx)).toBe("https://gitlab.example.com/api/v4/projects/platform%2Fapi/merge_requests/482/notes");
+    expect(render("{{gitlabApi tracker.url}}/notes", ctx)).toBe("https://gitlab.example.com/api/v4/projects/platform%2Fapi/merge_requests/482/notes");
     expect(render("{{githubApi u}}", { u: "https://github.com/o/r/pull/5" })).toBe("https://api.github.com/repos/o/r/issues/5");
   });
 });
 
 describe("watchers", () => {
   const setup = async (responses: (() => { code: number; stdout: string; stderr: string })[]) => {
-    for (const d of ["triggers"]) await fs.rm(path.join(paths.home, d), { recursive: true, force: true });
+    for (const d of ["triggers", "tracker"]) await fs.rm(path.join(paths.home, d), { recursive: true, force: true });
     const cfg = PersonaSchema.parse({
       name: "W",
       watchers: [
-        { name: "notes", every: "1m", get: "https://gitlab.example.com/api/v4/projects/1/merge_requests/1/notes", items: "", id: "id", skip: { system: true }, prompt: "{{item.author}}: {{item.body}}" },
+        { name: "notes", every: "1m", forEach: { tracker: { kind: "mr" } }, get: "{{tracker.url}}/notes", items: "", id: "id", skip: { system: true }, prompt: "{{item.author}}: {{item.body}}" },
       ],
       unattended: { maxTurnsPerDay: 1 },
     });
     const personas = { get: () => ({ id: "w", config: cfg }), list: () => [{ id: "w", config: cfg }] } as unknown as PersonaStore;
+    const tracker = new TrackerStore();
+    await tracker.track("w", { url: "https://gitlab.example.com/g/p/-/merge_requests/1", title: "MR", kind: "mr" }, "agent");
+    await tracker.track("w", { url: "https://gitlab.example.com/g/p/-/merge_requests/2", title: "A goal's, which follows it itself", kind: "mr", runId: "run_1" }, "agent");
     const fired: { label: string; prompt: string }[] = [];
     const argvs: string[][] = [];
     const m = new TriggerManager({
       personas,
+      tracker,
       pollExec: async (_p, argv) => {
         argvs.push(argv);
         return responses.shift()!();
@@ -49,7 +54,7 @@ describe("watchers", () => {
     ]);
     await m.runNow("w", "notes");
     expect(fired).toEqual([]);
-    expect(argvs[0]!.at(-1)).toBe("https://gitlab.example.com/api/v4/projects/1/merge_requests/1/notes");
+    expect(argvs[0]!.at(-1)).toBe("https://gitlab.example.com/g/p/-/merge_requests/1/notes");
     await m.runNow("w", "notes");
     expect(fired).toEqual([{ label: "watcher notes · 1 new", prompt: "lee: LGTM" }]);
     await m.runNow("w", "notes");
@@ -66,13 +71,6 @@ describe("watchers", () => {
     expect(new Date(t.nextRun!).getTime()).toBeGreaterThan(Date.now() + 60_000);
   });
 
-  it("that repeated over the tracker say what to do instead, and the persona still loads", async () => {
-    const { m } = await setup([]);
-    (m as unknown as { d: { personas: PersonaStore } }).d.personas = { get: () => ({ id: "w", config: PersonaSchema.parse({ name: "W", watchers: [{ name: "notes", every: "1m", forEach: { tracker: { kind: "mr" } }, get: "{{tracker.url}}", prompt: "x" }] }) }) } as unknown as PersonaStore;
-    await m.runNow("w", "notes");
-    expect((await m.info("w")).triggers[0]!.lastError).toMatch(/tracker, which Swan no longer has/);
-  });
-
   it("tests a watcher without recording or starting anything", async () => {
     const { m, fired } = await setup([ok([{ id: 7, author: "sam", body: "hi" }])]);
     const r = await m.test("w", "notes");
@@ -84,11 +82,11 @@ describe("watchers", () => {
 
 describe("reminders", () => {
   it("run once when due, late if need be, and never again", async () => {
-    for (const d of ["triggers"]) await fs.rm(path.join(paths.home, d), { recursive: true, force: true });
+    for (const d of ["triggers", "tracker"]) await fs.rm(path.join(paths.home, d), { recursive: true, force: true });
     const cfg = PersonaSchema.parse({ name: "R", schedules: [{ name: "call", once: "2026-01-05 17:00", prompt: "Remind the user to call Sam." }] });
     const personas = { get: () => ({ id: "r", config: cfg }), list: () => [{ id: "r", config: cfg }] } as unknown as PersonaStore;
     const fired: string[] = [];
-    const m = new TriggerManager({ personas, pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) });
+    const m = new TriggerManager({ personas, tracker: new TrackerStore(), pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) });
     m.playbooks = { triggers: async () => [], start: async () => {}, startPrompt: async (_p, prompt) => void fired.push(prompt) };
     const tick = () => (m as unknown as { tick(): Promise<void> }).tick();
     await tick();
@@ -106,7 +104,7 @@ describe("turns between conversations", () => {
     await fs.rm(path.join(paths.home, "triggers"), { recursive: true, force: true });
     const cfg = PersonaSchema.parse({ name: "W", unattended: { maxTurnsPerDay: 1 } });
     const personas = { get: () => ({ id: "w", config: cfg }), list: () => [{ id: "w", config: cfg }] } as unknown as PersonaStore;
-    const m = new TriggerManager({ personas, pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) });
+    const m = new TriggerManager({ personas, tracker: new TrackerStore(), pollExec: async () => ({ code: 0, stdout: "", stderr: "" }) });
     await m.setPaused("w", true);
     expect(await m.spendTurn("w")).toContain("paused");
     await m.setPaused("w", false);
@@ -118,11 +116,11 @@ describe("turns between conversations", () => {
 
 describe("playbook triggers (meta.on)", () => {
   const setup = async (on: Record<string, unknown>[], responses: (() => { code: number; stdout: string; stderr: string })[] = []) => {
-    for (const d of ["triggers"]) await fs.rm(path.join(paths.home, d), { recursive: true, force: true });
+    for (const d of ["triggers", "tracker"]) await fs.rm(path.join(paths.home, d), { recursive: true, force: true });
     const cfg = PersonaSchema.parse({ name: "P", unattended: { maxTurnsPerDay: 5 } });
     const personas = { get: () => ({ id: "p", config: cfg }), list: () => [{ id: "p", config: cfg }] } as unknown as PersonaStore;
     const started: { playbook: string; inputs: Record<string, unknown>; label: string }[] = [];
-    const m = new TriggerManager({ personas, pollExec: async () => responses.shift()!() });
+    const m = new TriggerManager({ personas, tracker: new TrackerStore(), pollExec: async () => responses.shift()!() });
     let refuse: string | null = null;
     m.playbooks = {
       triggers: async () => on.map((o) => ({ playbook: "shepherd", on: { inputs: {}, items: "", id: "id", ...o } as never })),

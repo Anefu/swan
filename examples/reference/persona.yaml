@@ -56,7 +56,7 @@ network:
 subagents:
   agents:
     - { name: reviewer, model: copilot/gpt-5 }   # "provider/id", or "auto" to let the agent choose per task
-  maxBackground: 4      # sub-agents running in the background at once
+  maxBackground: 4      # sub-agents at once: in the background of a conversation, or of an agent in a goal (0: none)
   maxTurns: 200         # model turns per sub-agent task
 
 memory:

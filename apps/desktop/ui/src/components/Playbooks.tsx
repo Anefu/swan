@@ -7,7 +7,7 @@ import { DiffView } from "./Items";
 import { useLoad } from "./MemoryUsagePane";
 import { Empty, Spinner } from "./ui";
 
-const TEMPLATE = (name: string) => `// A goal: what you type fills \`what\`, and it is listed on the Goals screen.
+const TEMPLATE = (name: string) => `// A goal: what you type fills \`what\`, and it is listed under Goals.
 // Without \`goal\` in meta it is a plain run, with any inputs. The README's Goals section shows one from a ticket to an MR.
 export const meta = {
   name: "${name}",

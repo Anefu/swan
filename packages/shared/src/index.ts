@@ -315,6 +315,7 @@ export interface AgentRun {
   auto: boolean; // the parent chose the model (an auto sub-agent)
   context: "brief" | "fork";
   background: boolean;
+  helper?: boolean; // of an agent in a goal, which waits for it
   maxTurns: number;
   turns: number;
   state: "running" | "asking" | "done" | "error" | "stopped";
@@ -489,6 +490,7 @@ export type ServerEvent =
   | { type: "secrets.status"; error: string | null } // secrets.yaml / secrets.env cannot be read (null: fine again)
   | { type: "usage.updated"; personaId: string }
   | { type: "memory.updated"; personaId: string }
+  | { type: "tracker.updated"; personaId: string }
   | { type: "triggers.updated"; personaId: string }
   | { type: "changes.updated"; sessionId: string }
   | { type: "playbooks.updated"; personaId: string }
@@ -610,7 +612,7 @@ export interface WatcherView {
   every: string;
   get?: string; // either get or run
   run?: string[];
-  forEach?: unknown; // repeated over the tracker, which Swan had until 0.7.0: such a watcher only says so
+  forEach?: { tracker: { kind?: string; status?: TrackStatus[] } };
   items?: string;
   id?: string;
   changed?: string;
@@ -776,12 +778,28 @@ export interface PersonaImportResult {
   skillsAdded: string[];
 }
 
-// ---------- Triggers ----------
+// ---------- Tracker and triggers ----------
+
+export type TrackStatus = "in_progress" | "waiting" | "done" | "dropped";
+
+export interface TrackerItem {
+  url: string; // identifies the item
+  title: string;
+  kind: string; // mr, ticket, doc, deploy, or anything
+  status: TrackStatus;
+  note?: string;
+  created: string;
+  updated: string;
+  itemId?: string; // the conversation item where it was registered
+  sessionId?: string; // the conversation that item is in, while there is one
+  runId?: string; // the goal it belongs to
+  history: { at: string; status: TrackStatus; by: "agent" | "user" }[];
+}
 
 export interface TriggerStatus {
   name: string;
   type: "schedule" | "watcher";
-  summary: string; // "Weekdays at 09:00", "Every 5m"
+  summary: string; // "Weekdays at 09:00", "Every 5 min · watching 2 MRs"
   lastRun: string | null;
   nextRun: string | null;
   lastError: string | null;
@@ -969,7 +987,7 @@ export interface PlaybookSummary {
   inputs: PlaybookInput[];
   on: string[]; // "schedule nightly", "watcher open-mrs": what starts it besides you
   errors: string[]; // the file can't be read as a playbook
-  goal?: { from: string }; // it can be started from the Goals screen; what is typed there goes to this input
+  goal?: { from: string }; // it can be started with New goal; what is typed there goes to this input
   whenAway: "deny" | "proceed";
 }
 
@@ -1023,7 +1041,7 @@ export interface RunSummary {
   limits: RunLimits;
   result?: unknown; // what the body returned, or end()'s reason
   concurrencyKey?: string; // meta.concurrency.key with the inputs filled in
-  goal?: GoalState; // meta.goal: it is listed on the Goals screen
+  goal?: GoalState; // meta.goal: it is listed under Goals
   need?: RunNeed; // it can't go on without the user
   waitingOn?: { what: string; since: string }; // waiting(): on a pipeline, a reviewer
   checks?: RunChecks; // of the agent step it is in, or was in last
@@ -1064,13 +1082,6 @@ export interface RunChecks {
   try: number;
   tries: number;
   list: { name: string; status: "todo" | "running" | "passed" | "failed" | "skipped"; failures: number; durationMs?: number; output?: string }[];
-}
-
-/** How long runs waited for the user, by what they asked for. */
-export interface GoalWaits {
-  days: number;
-  totalMs: number;
-  rows: { what: string; kind: RunNeed["kind"]; command?: boolean; times: number; typicalMs: number; totalMs: number }[];
 }
 
 export interface RunLimits {

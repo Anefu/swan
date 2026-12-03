@@ -1,7 +1,7 @@
 // Every run of every persona: starting (by hand, from an agent, from a trigger), concurrency keys,
 // resuming after a restart, pause / resume / stop, spend, and what the app sees.
 
-import type { ChatItem, DiffSummary, GoalWaits, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary } from "@ph/shared";
+import type { ChatItem, DiffSummary, PendingApproval, PlanState, RunDetail, RunOrigin, RunStep, RunSummary } from "@ph/shared";
 import { RUN_LIVE } from "@ph/shared";
 import { debounce, errMsg, log, nowIso, randomId, TypedEmitter } from "../util.js";
 import type { StepContext } from "../agent/session.js";
@@ -12,7 +12,6 @@ import { limitsOf, PlaybookRun, type Reply, type RunEnv } from "./runner.js";
 import { concurrencyKey, runKey, type Playbook } from "./source.js";
 import { withDefaults } from "./spec.js";
 import type { RunFiles } from "./store.js";
-import { WaitLog } from "./waits.js";
 
 /** What the manager needs from Swan's sessions for each run. */
 export interface RunHosts {
@@ -70,7 +69,6 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   constructor(
     private lib: PlaybookLibrary,
     private hosts: RunHosts,
-    readonly waits = new WaitLog(),
   ) {
     super();
   }
@@ -119,7 +117,6 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
       stepsChanged: () => this.stepped(r.id),
       latest: () => this.lib.latestApproved(r.personaId, r.playbook),
       version: (h) => this.lib.version(h),
-      waited: (w) => void this.waits.add(w),
     });
     const r = s;
     this.runs.set(s.id, run);
@@ -438,10 +435,6 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   /** Approval cards changed: each run hears of its own. */
   approvalsChanged(list: PendingApproval[]) {
     for (const r of this.runs.values()) r.approvalsChanged(list.filter((a) => a.sessionId === r.summary.sessionId));
-  }
-
-  waited(days: number): Promise<GoalWaits> {
-    return this.waits.summary(days);
   }
 
   async editState(id: string, state: Record<string, unknown>): Promise<RunDetail> {

@@ -33,12 +33,18 @@ export async function exists(p: string): Promise<boolean> {
 }
 
 /** Keep the head and tail of long tool output so both the command echo and the final error survive. */
+/** For an agent, which has to know that something is missing. The app shows the mark as "…". */
 export function truncateMiddle(s: string, max: number): string {
   if (s.length <= max) return s;
   const head = Math.floor(max * 0.4);
-  const tail = max - head;
-  const dropped = s.length - head - tail;
-  return `${s.slice(0, head)}\n\n… [${dropped} characters truncated] …\n\n${s.slice(-tail)}`;
+  return `${s.slice(0, head)}\n\n… [${s.length - max} characters truncated] …\n\n${s.slice(head - max)}`;
+}
+
+/** For a person: "…" where the middle was. */
+export function shorten(s: string, max: number, gap = " … "): string {
+  if (s.length <= max) return s;
+  const tail = Math.floor(max * 0.4);
+  return `${s.slice(0, max - tail).trimEnd()}${gap}${s.slice(-tail).trimStart()}`;
 }
 
 /** Host pattern match: "api.github.com" exact, "*.github.com" any subdomain (not the apex). */

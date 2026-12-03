@@ -6,7 +6,7 @@
 // any wait it was in (docs/design/playbooks.md, "Decisions while building").
 
 import type { GoalState, PendingApproval, RunChecks, RunDetail, RunIteration, RunNeed, RunStatus, RunStep, RunStepKind, RunSummary } from "@ph/shared";
-import { errMsg, log, nowIso, randomId, truncateMiddle } from "../util.js";
+import { errMsg, log, nowIso, randomId, shorten } from "../util.js";
 import { GONE } from "./gone.js";
 import { Engine, FatalError, HostError, stableHash, type EngineResult } from "./engine.js";
 import { checkoutOf, describeStages, endStages, enterStage, nextStage, openStages, setStages, StageError } from "./goal.js";
@@ -71,6 +71,8 @@ export interface AgentRequest {
   tools?: string[];
   model?: string;
   maxTurns: number;
+  /** What the run has left, for the agent and its sub-agents together. */
+  turnsLeft: number;
   timeMs?: number;
   unattended: boolean;
   signal: AbortSignal;
@@ -108,16 +110,6 @@ export interface Reply {
   comment?: string;
 }
 
-/** One time a run waited for the user, for the Goals screen's "Waited for you". */
-export interface Wait {
-  runId: string;
-  kind: RunNeed["kind"];
-  what: string;
-  command?: boolean;
-  since: string;
-  ms: number;
-}
-
 /** What a run needs from Swan; tests give it fakes. */
 export interface RunEnv {
   command(r: CommandRequest): Promise<CommandResult>;
@@ -146,7 +138,6 @@ export interface RunEnv {
 }
 
 export interface RunHooks {
-  waited?(w: Wait): void;
   changed(r: RunSummary): void;
   stepsChanged(): void;
   /** A newer approved version of this playbook, picked up at the next checkpoint. */
@@ -202,7 +193,7 @@ export function commandLine(strings: string[], values: unknown[]): string {
   return s.trim();
 }
 
-const oneLine = (s: string, n = 160) => truncateMiddle(s.replace(/\s+/g, " ").trim(), n);
+const oneLine = (s: string, n = 160) => shorten(s.replace(/\s+/g, " ").trim(), n);
 
 /** What identifies a call in the record: replay must make the same call at the same place. */
 function callKey(kind: string, args: unknown): string {
@@ -612,6 +603,11 @@ export class PlaybookRun {
     this.set({ status: "paused", statusDetail: "Paused by you" });
   }
 
+  /** Its status once the user has answered: paused before the question came, it still is. */
+  private goingOn(): Partial<RunSummary> {
+    return this.resumeGate ? { status: "paused", statusDetail: "Paused by you" } : { status: "running", statusDetail: undefined };
+  }
+
   /** Resume a paused run; Resume after a temporary error retries the step. */
   resume() {
     const g = this.resumeGate;
@@ -698,8 +694,6 @@ export class PlaybookRun {
     if (!n) return;
     this.needs = this.needs.filter((x) => x !== n);
     if (this.detached) return;
-    const command = n.tool === "bash";
-    this.hooks.waited?.({ runId: this.id, kind: n.kind, what: command ? n.what.split(/\s+/).slice(0, 2).join(" ") : n.what, ...(command ? { command } : {}), since: n.since, ms: Math.max(0, Date.now() - Date.parse(n.since)) });
     this.showNeed();
   }
 
@@ -739,7 +733,7 @@ export class PlaybookRun {
       late.abort();
       dl.clear();
       this.unneed(id);
-      if (this.summary.status === "waiting" && !this.needs.length) this.set({ status: "running", statusDetail: undefined });
+      if (this.summary.status === "waiting" && !this.needs.length) this.set(this.goingOn());
     }
   }
 
@@ -778,7 +772,7 @@ export class PlaybookRun {
 
   private addStep(kind: RunStepKind, label: string, detail?: string, status: RunStep["status"] = "running"): RunStep {
     const cur = this.iterations.at(-1)!;
-    const step: RunStep = { id: randomId("st_", 4), kind, label: oneLine(label, 300), ...(detail ? { detail: truncateMiddle(detail, 4000) } : {}), status, at: nowIso() };
+    const step: RunStep = { id: randomId("st_", 4), kind, label: oneLine(label, 300), ...(detail ? { detail: shorten(detail, 4000, "\n…\n") } : {}), status, at: nowIso() };
     cur.steps.push(step);
     // Polling goes first, so what a person did and what was decided stays.
     while (cur.steps.length > STEPS_KEPT) cur.steps.splice(Math.max(0, cur.steps.findIndex((s) => s.kind === "run" || s.kind === "sleep")), 1);
@@ -787,7 +781,7 @@ export class PlaybookRun {
   }
 
   private endStep(step: RunStep, status: RunStep["status"], detail?: string, patch: Partial<RunStep> = {}) {
-    Object.assign(step, { status, durationMs: Date.now() - Date.parse(step.at), ...patch }, detail !== undefined ? { detail: truncateMiddle(detail, 4000) } : {});
+    Object.assign(step, { status, durationMs: Date.now() - Date.parse(step.at), ...patch }, detail !== undefined ? { detail: shorten(detail, 4000, "\n…\n") } : {});
     this.stepsChanged(this.iterations.at(-1)!);
   }
 
@@ -1052,7 +1046,8 @@ export class PlaybookRun {
     // A goal's agent goes on in its kept context and is told to look first; a check is made to run again.
     const goesOn = entry.kind === "agent" ? !!entry.ref : !!this.summary.checks?.list.some((c) => c.status === "running");
     if (!goesOn && ((entry.kind === "run" && entry.phase === "executing") || entry.kind === "agent")) {
-      // It may have done its work: don't repeat it without the user.
+      // It may have done its work: don't repeat it without the user. On hold, that is asked once they resume.
+      if (this.summary.status === "paused" && !this.needs.length) await this.gateOpen();
       const since = this.pausedSince;
       this.pausedSince = undefined;
       await this.pausedFor(entry.kind === "run" ? `Swan stopped while it ran ${oneLine(String((entry.input as { line?: string })?.line ?? ""), 80)}` : "Swan stopped during an agent step", { action: "Run it again", hint: "It may have finished.", since, quiet: true });
@@ -1194,6 +1189,11 @@ export class PlaybookRun {
       return this.settle(entry, before);
     }
     if (a.options.length > 6 || a.options.some((o) => !o.trim() || o.length > 60)) throw new HostError("PlaybookError", "ask() options: at most 6, each at most 60 characters");
+    if (this.summary.status === "paused" && !this.needs.length) {
+      // On hold: it asks, and its time starts, once the user resumes it.
+      await this.gateOpen();
+      entry.at = nowIso();
+    }
     if (a.timeout !== undefined && !entry.wakeAt) {
       entry.wakeAt = new Date(this.env.now() + a.timeout).toISOString();
       await this.files.appendRecord(entry);
@@ -1331,6 +1331,7 @@ export class PlaybookRun {
           tools: Array.isArray(a.tools) ? a.tools.map(String) : undefined,
           model: typeof a.model === "string" ? a.model : undefined,
           maxTurns: Math.max(1, Math.min(turns, this.summary.limits.turns - this.turnsUsed)),
+          turnsLeft: Math.max(1, this.summary.limits.turns - this.turnsUsed),
           timeMs,
           unattended: this.unattended(),
           signal: dl.signal,
@@ -1398,7 +1399,7 @@ export class PlaybookRun {
       const ok = await this.retrying(step, () => this.env.approve({ question: a.question, timeoutMs: a.timeout, signal: dl.signal }));
       const why = dl.why();
       if (why) throw new HostError(why === "stopped" ? "StopError" : "LimitError", why);
-      this.set({ status: "running", statusDetail: undefined });
+      this.set(this.goingOn());
       if (!ok) {
         this.endStep(step, "error", "Denied");
         throw new HostError("ApprovalError", `Not approved: ${oneLine(a.question, 200)}`);

@@ -1,5 +1,5 @@
 import type { ConnectionState, PendingApproval, PersonaSummary, RuleApi, SessionSummary } from "@ph/shared";
-import { conversationSession, modelLabel, type State } from "./store";
+import { conversationSession, modelLabel, waitingRuns, type State } from "./store";
 import { EFFORT_LABEL } from "./util";
 
 export type Tone = "attention" | "muted" | "error" | "ok";
@@ -16,6 +16,7 @@ export function personaStatus(
 ): { text: string; tone: Tone } | null {
   const waiting = approvals.filter((a) => a.personaId === p.id).length;
   if (waiting > 0) return { text: plural(waiting, "decision"), tone: "attention" };
+  if (waitingRuns(state).some((r) => r.personaId === p.id)) return { text: "Needs you", tone: "attention" };
   if (p.errors.length > 0) return { text: "Configuration error", tone: "error" };
   const mine = Object.values(state.sessions).filter((x) => x.personaId === p.id);
   if (mine.some((x) => x.status === "running")) return { text: "Working", tone: "muted" };

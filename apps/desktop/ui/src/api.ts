@@ -1,6 +1,5 @@
 import type {
   ChangesScope,
-  GoalWaits,
   Mention,
   MentionCandidate,
   RewindInfo,
@@ -26,6 +25,8 @@ import type {
   PersonaImportResult,
   DiffSummary,
   DiffView,
+  TrackerItem,
+  TrackStatus,
   TriggersInfo,
   WatcherTestResult,
   ProviderAllowance,
@@ -194,6 +195,10 @@ export const api = {
   removeQueued: (id: string, qid: string) => request<SessionSummary>("DELETE", `/api/sessions/${enc(id)}/queue/${enc(qid)}`),
   forkSession: (id: string, before?: string) =>
     request<SessionSummary & { draft?: { text: string; mentions: Mention[] } }>("POST", `/api/sessions/${enc(id)}/fork`, before ? { before } : undefined),
+  tracker: (personaId: string) => request<TrackerItem[]>("GET", `/api/personas/${enc(personaId)}/tracker`),
+  track: (personaId: string, item: { url: string; title?: string; kind?: string; status?: TrackStatus; note?: string }) =>
+    request<TrackerItem>("POST", `/api/personas/${enc(personaId)}/tracker`, item),
+  untrack: (personaId: string, url: string) => request<{ removed: boolean }>("DELETE", `/api/personas/${enc(personaId)}/tracker?url=${encodeURIComponent(url)}`),
   playbooks: (personaId?: string) => request<PlaybookSummary[]>("GET", `/api/playbooks${personaId ? `?personaId=${enc(personaId)}` : ""}`),
   playbook: (personaId: string, name: string) => request<PlaybookSource>("GET", `/api/personas/${enc(personaId)}/playbooks/${enc(name)}`),
   savePlaybook: (personaId: string, name: string, source: string) => request<PlaybookSummary>("PUT", `/api/personas/${enc(personaId)}/playbooks/${enc(name)}`, { source }),
@@ -210,7 +215,6 @@ export const api = {
   replyToRun: (id: string, need: string, reply: { option?: string; comment?: string }) => request<RunSummary>("POST", `/api/runs/${enc(id)}/reply`, { need, ...reply }),
   commentOnRun: (id: string, text: string) => request<RunSummary>("POST", `/api/runs/${enc(id)}/comment`, { text }),
   setRunStages: (id: string, stages: string[]) => request<RunSummary>("PUT", `/api/runs/${enc(id)}/stages`, { stages }),
-  goalWaits: (days: number) => request<GoalWaits>("GET", `/api/goals/waits?days=${days}`),
   triggers: (personaId: string) => request<TriggersInfo>("GET", `/api/personas/${enc(personaId)}/triggers`),
   pauseTriggers: (personaId: string, paused: boolean) => request<TriggersInfo>("POST", `/api/personas/${enc(personaId)}/triggers/pause`, { paused }),
   runTrigger: (personaId: string, name: string) => request<TriggersInfo>("POST", `/api/personas/${enc(personaId)}/triggers/${enc(name)}/run`),

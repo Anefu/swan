@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { RunSummary } from "@ph/shared";
 import { goalOf } from "./goal.js";
-import { limitsOf, PlaybookRun, type RunEnv, type Wait } from "./runner.js";
+import { limitsOf, PlaybookRun, type RunEnv } from "./runner.js";
 import { parsePlaybook, type Playbook } from "./source.js";
 import { RunFiles } from "./store.js";
 
@@ -15,7 +15,6 @@ export const pbOf = (body: string, meta = GOAL) => parsePlaybook(`export const m
 export async function harness(body: string, env: Partial<RunEnv> = {}, meta = GOAL, origin: RunSummary["origin"]["kind"] = "hand") {
   const pb = await pbOf(body, meta);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "goal-run-"));
-  const waits: Wait[] = [];
   const inputs = { ticket: "PROJ-1" };
   const ts = new Date().toISOString();
   const base: RunEnv = {
@@ -37,7 +36,7 @@ export async function harness(body: string, env: Partial<RunEnv> = {}, meta = GO
     await files.ensure();
     await files.flush();
     const s = await files.loadSummary().catch(() => first);
-    return new PlaybookRun(s, files, base, { changed: () => {}, stepsChanged: () => {}, latest: async () => latest, version: async (h) => (latest?.hash === h ? latest : pb), waited: (w) => waits.push(w) });
+    return new PlaybookRun(s, files, base, { changed: () => {}, stepsChanged: () => {}, latest: async () => latest, version: async (h) => (latest?.hash === h ? latest : pb) });
   };
   const until = async (cond: () => boolean, what: string) => {
     for (let i = 0; i < 600; i++) {
@@ -46,6 +45,6 @@ export async function harness(body: string, env: Partial<RunEnv> = {}, meta = GO
     }
     throw new Error(`timed out waiting for ${what}`);
   };
-  return { make, until, waits, files: new RunFiles(dir), setLatest: (p: Playbook) => void (latest = p) };
+  return { make, until, files: new RunFiles(dir), setLatest: (p: Playbook) => void (latest = p) };
 }
 

@@ -28,7 +28,7 @@ async function reference(): Promise<string> {
     "# The calls (playbook.d.ts)",
     await read("playbook.d.ts"),
     "# meta",
-    "name; description; inputs and state: { field: \"string\" | \"number = 2\" | \"a|b\" | \"string[] = []\" | \"boolean?\" }; limits: { time, turns, iterations, usd, usdPerWeek, credits }; concurrency: { key, ifRunning: queue|skip|cancel }; on: schedules and watchers that start it; goal: { from: the input the user types, stages, repo, base, branch }, which lists it on the Goals screen.",
+    "name; description; inputs and state: { field: \"string\" | \"number = 2\" | \"a|b\" | \"string[] = []\" | \"boolean?\" }; limits: { time, turns, iterations, usd, usdPerWeek, credits }; concurrency: { key, ifRunning: queue|skip|cancel }; on: schedules and watchers that start it; goal: { from: the input the user types, stages, repo, base, branch }, which lists it under Goals.",
     "# An example: a goal from a ticket to a merge request",
     await read("ticket-to-mr.ts"),
   ].join("\n\n");

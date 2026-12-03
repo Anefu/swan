@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hostMatches, hostMatchesAny, truncateMiddle, wildcardMatch } from "./util.js";
+import { hostMatches, hostMatchesAny, shorten, truncateMiddle, wildcardMatch } from "./util.js";
 
 describe("hostMatches", () => {
   it("matches exact hosts case-insensitively, ignoring a trailing dot", () => {
@@ -33,6 +33,11 @@ describe("truncateMiddle", () => {
     const out = truncateMiddle("a".repeat(500) + "b".repeat(500), 200);
     expect(out.startsWith("a")).toBe(true);
     expect(out.endsWith("b")).toBe(true);
-    expect(out).toMatch(/characters truncated/);
+    expect(out).toMatch(/\[800 characters truncated\]/);
+  });
+
+  it("says only … to a person", () => {
+    expect(shorten("short", 100)).toBe("short");
+    expect(shorten("Deploy the payments service to staging and check it", 30)).toBe("Deploy the payment … and check it");
   });
 });

@@ -173,6 +173,7 @@ export class SessionRunHosts implements RunHosts {
           tools: r.tools ? [...r.tools] : undefined,
           model: r.model,
           maxTurns: r.maxTurns,
+          turnsLeft: r.turnsLeft,
           timeMs: r.timeMs,
           unattended: r.unattended,
           signal: r.signal,

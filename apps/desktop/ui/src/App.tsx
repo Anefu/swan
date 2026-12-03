@@ -6,10 +6,11 @@ import { Conversation } from "./components/Conversation";
 import { ConversationList } from "./components/ConversationList";
 import { closeDockAndRestoreFocus, Dock, useMediaQuery } from "./components/Dock";
 import { FirstRun } from "./components/FirstRun";
-import { GoalsPage, RunPage } from "./components/Goals";
+import { NewGoal, RunPage } from "./components/Goals";
 import { Header } from "./components/Header";
 import { Palette } from "./components/Palette";
 import { RunDialog } from "./components/Runs";
+import { startable } from "./goals";
 import { conversationSession, useStore } from "./store";
 import { isWorking } from "./status";
 
@@ -21,18 +22,21 @@ function useGlobalShortcuts(overlay: boolean) {
     const onKey = (e: KeyboardEvent) => {
       const s = actions.getState();
       const mod = e.metaKey || e.ctrlKey;
-      const away = s.goalsOpen || !!s.runPage; // the conversation isn't on screen: its shortcuts would act unseen
+      const away = s.newGoal || !!s.runPage; // the conversation isn't on screen: its shortcuts would act unseen
       if (mod && !e.altKey && e.key.toLowerCase() === "k") {
         if (s.personas.length === 0) return;
         e.preventDefault();
-        // ⌘K opens the palette (personas are in it); ⇧⌘K the persona menu, which the goals don't show.
-        const onGoals = s.goalsOpen || !!(s.runPage && s.runs[s.runPage]?.goal);
-        if (e.shiftKey && !onGoals) actions.openPersonaMenu();
+        // ⌘K opens the palette (personas are in it); ⇧⌘K the persona menu.
+        if (e.shiftKey) actions.openPersonaMenu();
         else actions.openPalette(!s.paletteOpen);
       } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "n") {
         if (!s.selectedPersonaId) return;
         e.preventDefault();
         void actions.newConversation(s.selectedPersonaId);
+      } else if (mod && !e.altKey && e.shiftKey && e.key.toLowerCase() === "n") {
+        if (!startable(s.goalPlaybooks).some((p) => p.personaId === s.selectedPersonaId)) return;
+        e.preventDefault();
+        actions.openNewGoal(true);
       } else if (mod && !e.altKey && !e.shiftKey && e.key === "\\") {
         e.preventDefault();
         actions.toggleList();
@@ -115,7 +119,7 @@ export function App() {
           <RuntimeLine />
           <VersionLine />
           <RuleOrderLine />
-          {noPersonas ? <FirstRun /> : state.runPage ? <RunPage runId={state.runPage} /> : state.goalsOpen ? <GoalsPage /> : <Conversation />}
+          {noPersonas ? <FirstRun /> : state.runPage ? <RunPage runId={state.runPage} /> : state.newGoal ? <NewGoal /> : <Conversation />}
         </main>
         {dock && <Dock mode={dock} overlay={overlay} />}
       </div>

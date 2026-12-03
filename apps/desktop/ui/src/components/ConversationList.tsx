@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary } from "@ph/shared";
-import { groupConversations, marker, matchesQuery, rowTime, type Marker } from "../conversations";
+import { groupConversations, marker, matchesQuery, needsYou, rowTime, type Marker } from "../conversations";
 import { usePendingApprovals, useStore } from "../store";
 import { cls, useNow } from "../util";
-import { IconPlus, IconSearch } from "./icons";
+import { GoalList } from "./Goals";
+import { IconSearch } from "./icons";
+import { NeedsYou, SideSection } from "./SideSection";
 import { MOD, Spinner } from "./ui";
 
-/** The persona's conversations beside the one on screen, shown with ⌘\ (remembered). */
+/** The persona's goals and conversations beside what is on screen, shown with ⌘\ (remembered). */
 export function ConversationList({ personaId }: { personaId: string }) {
   const { state, actions } = useStore();
   const approvals = usePendingApprovals();
@@ -16,11 +18,12 @@ export function ConversationList({ personaId }: { personaId: string }) {
   const [menu, setMenu] = useState<{ id: string; x: number; y: number; confirm?: boolean } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const currentId = state.conversations[personaId];
+  const currentId = state.runPage || state.newGoal ? undefined : state.conversations[personaId];
 
   // A run's session is on its page, not in the list.
   const mine = useMemo(() => Object.values(state.sessions).filter((s) => s.personaId === personaId && !s.runId), [state.sessions, personaId]);
   const archived = mine.filter((s) => s.archived);
+  const waiting = mine.filter((s) => !s.archived && needsYou(s, approvals)).length;
   const shown = (showArchived ? archived : mine.filter((s) => !s.archived)).filter((s) => matchesQuery(s, query));
   const groups = showArchived ? [{ name: "Archived", items: [...shown].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }] : groupConversations(shown, approvals, now);
 
@@ -39,10 +42,10 @@ export function ConversationList({ personaId }: { personaId: string }) {
   const open = (s: SessionSummary) => void actions.openConversation(personaId, s.id);
 
   return (
-    <nav className="conv-list" aria-label="Conversations">
+    <nav className="conv-list" aria-label="Goals and conversations">
       <label className="conv-search">
         <IconSearch size={15} />
-        <span className="sr-only">Search conversations</span>
+        <span className="sr-only">Search goals and conversations</span>
         <input
           ref={searchRef}
           type="text"
@@ -54,19 +57,16 @@ export function ConversationList({ personaId }: { personaId: string }) {
               e.preventDefault();
               e.stopPropagation();
               setQuery("");
-            } else if (e.key === "Enter" && groups[0]?.items[0]) open(groups[0].items[0]);
+            } else if (e.key === "Enter") e.currentTarget.closest("nav")?.querySelector<HTMLElement>(".conv-groups .conv-row")?.click();
           }}
         />
         <span className="small muted" aria-hidden="true">
           {MOD}J
         </span>
       </label>
-      <button type="button" className="conv-row conv-new" onClick={() => void actions.newConversation(personaId)}>
-        <IconPlus size={15} />
-        <span className="conv-title">New conversation</span>
-        <span className="small muted">{MOD}N</span>
-      </button>
       <div className="conv-groups">
+        <GoalList personaId={personaId} query={query} now={now} />
+        <SideSection id="conversations" title="Conversations" waiting={waiting} query={query} add={{ label: "New conversation", keys: `${MOD}N`, run: () => void actions.newConversation(personaId) }}>
         {groups.map((g) => (
           <section key={g.name} aria-label={g.name}>
             <div className="conv-group small muted">{g.name}</div>
@@ -87,12 +87,13 @@ export function ConversationList({ personaId }: { personaId: string }) {
           </section>
         ))}
         {shown.length === 0 && <p className="conv-none small muted">{query ? `No conversation matches “${query}”.` : showArchived ? "Nothing archived." : "No conversations yet."}</p>}
-      </div>
       {(archived.length > 0 || showArchived) && (
         <button type="button" className="link-btn small conv-archived" aria-pressed={showArchived} onClick={() => setShowArchived(!showArchived)}>
           {showArchived ? "Back to conversations" : `Archived (${archived.length})`}
         </button>
       )}
+        </SideSection>
+      </div>
       {menu && state.sessions[menu.id] && (
         <RowMenu
           s={state.sessions[menu.id]!}
@@ -110,7 +111,6 @@ export function ConversationList({ personaId }: { personaId: string }) {
 
 function MarkerGlyph({ mark }: { mark: Marker }) {
   if (mark === "running") return <Spinner size={11} />;
-  if (mark === "needs-you") return <span className="conv-dot attention" aria-hidden="true" />;
   if (mark === "unread") return <span className="conv-dot unread" aria-hidden="true" />;
   return <span className="conv-dot none" aria-hidden="true" />;
 }
@@ -172,7 +172,7 @@ function Row({
         <span className="conv-title" title={s.title}>
           {s.title}
         </span>
-        {mark === "needs-you" ? <span className="small tone-attention">Needs you</span> : <span className="small muted conv-time">{time}</span>}
+        <span className="small muted conv-time">{mark === "needs-you" ? <NeedsYou /> : time}</span>
       </button>
       <button
         ref={more}

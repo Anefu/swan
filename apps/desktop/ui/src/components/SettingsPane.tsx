@@ -1033,7 +1033,7 @@ function PersonaSettings({
             </button>
             <p className="hint">Auto lets the agent choose the model and effort for each task.</p>
           </div>
-          <Field label="Background agents at once" error={errors.maxBackground}>
+          <Field label="Sub-agents at once, in the background or in a goal" error={errors.maxBackground}>
             {(id) => (
               <input
                 id={id}

@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { planVisible, type PlaybookSummary } from "@ph/shared";
+import { planVisible, RUN_LIVE, type PlaybookSummary } from "@ph/shared";
 import { api } from "../api";
+import { goalTitle, startable } from "../goals";
 import { remember, searchPalette, type PaletteItem } from "../palette";
 import { isWorking } from "../status";
-import { conversationSession, hasGoals, shownSessionId, useStore, type DockMode } from "../store";
+import { conversationSession, shownSessionId, useStore, type DockMode } from "../store";
 import { cls, loadPref, savePref } from "../util";
 import { IconDiff, IconMessage, IconPlay, IconPlus, IconRewind, IconSearch, IconSettings, IconUser } from "./icons";
 import { MOD } from "./ui";
@@ -36,6 +37,7 @@ const DOCKS: [DockMode, string, string?][] = [
   ["usage", "Show usage", "tokens cost"],
   ["network", "Show network", "egress hosts requests"],
   ["attachments", "Show attachments", "files"],
+  ["tracker", "Show tracked work", "tracker tickets merge requests"],
   ["triggers", "Show schedules and watchers", "triggers"],
   ["runs", "Show runs", "playbooks automation"],
 ];
@@ -107,11 +109,11 @@ export function Palette() {
 
   const pid = state.selectedPersonaId;
   const persona = state.personas.find((p) => p.id === pid);
-  const session = state.goalsOpen || state.runPage ? null : conversationSession(state, pid);
-  // On the goals or a run, the conversation behind them isn't what its actions should be about.
-  const sid = pid && !state.goalsOpen && !state.runPage ? state.conversations[pid] : undefined;
+  const session = state.newGoal || state.runPage ? null : conversationSession(state, pid);
+  // On a run or a new goal, the conversation behind them isn't what its actions should be about.
+  const sid = pid && !state.newGoal && !state.runPage ? state.conversations[pid] : undefined;
   const changes = shownSessionId(state);
-  const goals = hasGoals(state);
+  const goals = startable(state.goalPlaybooks).some((p) => p.personaId === pid);
   const items = sid ? state.transcripts[sid]?.items : undefined;
   const lastMessage = useMemo(() => [...(items ?? [])].reverse().find((it) => it.kind === "user" && !it.trigger), [items]);
   const names = useMemo(() => new Map(state.personas.map((p) => [p.id, p.name])), [state.personas]);
@@ -126,12 +128,12 @@ export function Palette() {
       if (personaId !== actions.getState().selectedPersonaId) actions.selectPersona(personaId);
       void actions.openConversation(personaId, sessionId);
     };
-    if (goals) out.push({ id: "a:goals", group: "Actions", label: "Goals", keywords: "home tickets start goal", icon: "action", run: () => actions.openGoals(true) });
+    if (goals) out.push({ id: "a:goals", group: "Actions", label: "New goal", hint: `⇧${MOD} N`, keywords: "start ticket", icon: "plus", run: () => actions.openNewGoal(true) });
     if (pid) out.push({ id: "a:new", group: "Actions", label: "New conversation", hint: `${MOD} N`, icon: "plus", run: () => void actions.newConversation(pid) });
     if (changes) out.push({ id: "a:changes", group: "Actions", label: "Show changes", keywords: "diff keep undo review", icon: "diff", run: () => actions.openDock("changes") });
     if (sid && lastMessage) out.push({ id: "a:rewind", group: "Actions", label: "Rewind…", hint: "Esc Esc", keywords: "undo restore checkpoint", icon: "rewind", run: () => actions.askRewind(sid, lastMessage.id) });
     if (session && isWorking(session)) out.push({ id: "a:stop", group: "Actions", label: "Stop the agent", hint: `${MOD} .`, icon: "action", run: () => void actions.interrupt(session.id) });
-    out.push({ id: "a:list", group: "Actions", label: state.ui.listOpen ? "Hide the conversation list" : "Show the conversation list", hint: `${MOD} \\`, keywords: "toggle sidebar conversations", icon: "action", run: () => actions.toggleList() });
+    out.push({ id: "a:list", group: "Actions", label: state.ui.listOpen ? "Hide goals and conversations" : "Show goals and conversations", hint: `${MOD} \\`, keywords: "toggle sidebar list", icon: "action", run: () => actions.toggleList() });
     if (session && planVisible(session.plan, isWorking(session))) out.push({ id: "a:plan", group: "Actions", label: state.ui.planOpen ? "Hide the plan" : "Show the plan", hint: "⌃T", keywords: "steps todo", icon: "action", run: () => actions.setUiPrefs({ planOpen: !state.ui.planOpen }) });
     if (pid && sid) out.push({ id: "a:fork", group: "Actions", label: "Fork this conversation", icon: "action", run: () => void actions.forkConversation(pid, sid) });
     if (sid) out.push({ id: "a:rename", group: "Actions", label: "Rename this conversation", hint: "F2", icon: "action", run: () => actions.startRename(sid) });
@@ -143,6 +145,19 @@ export function Palette() {
     for (const p of playbooks ?? []) {
       if (p.trust !== "approved" || p.errors.length) continue;
       out.push({ id: `r:${p.personaId}:${p.name}`, group: "Playbooks", label: `Run ${p.name}…`, detail: names.get(p.personaId) ?? p.personaId, keywords: `playbook ${p.description}`, icon: "play", run: () => actions.openRunDialog({ personaId: p.personaId, name: p.name }) });
+    }
+    for (const r of Object.values(state.runs)) {
+      if (!r.goal) continue;
+      out.push({
+        id: `g:${r.id}`,
+        group: "Goals",
+        label: goalTitle(r),
+        detail: `${names.get(r.personaId) ?? r.personaId} · ${r.need && RUN_LIVE.includes(r.status) ? "needs you" : when(r.updatedAt)}`,
+        keywords: [r.key, ...Object.values(r.inputs)].filter((v) => typeof v === "string").join(" "),
+        icon: "play",
+        ts: r.updatedAt,
+        run: () => actions.openRun(r.id),
+      });
     }
     for (const c of Object.values(state.sessions)) {
       if (c.archived || c.runId || (c.messages ?? 1) === 0) continue;
@@ -180,7 +195,7 @@ export function Palette() {
         },
       });
     return out;
-  }, [state.sessions, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, changes, goals, persona, session, lastMessage, names, actions, playbooks]);
+  }, [state.sessions, state.runs, state.personas, state.ui.listOpen, state.ui.planOpen, pid, sid, changes, goals, persona, session, lastMessage, names, actions, playbooks]);
 
   const sections = useMemo(() => searchPalette(query, all, recent), [query, all, recent]);
   const flat = sections.flatMap((s) => s.items);
@@ -210,12 +225,12 @@ export function Palette() {
       <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
         <label className="palette-search">
           <IconSearch size={18} className="palette-icon" />
-          <span className="sr-only">Search actions, conversations and settings</span>
+          <span className="sr-only">Search goals, conversations, actions and settings</span>
           <input
             ref={inputRef}
             type="text"
             value={query}
-            placeholder="Search conversations, actions and settings"
+            placeholder="Search goals, conversations, actions and settings"
             role="combobox"
             aria-expanded="true"
             aria-controls={listId}

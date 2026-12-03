@@ -1,6 +1,6 @@
 import { fuzzyFilter } from "@ph/shared";
 
-export type PaletteGroup = "Recent" | "Playbooks" | "Conversations" | "Actions" | "Personas" | "Settings";
+export type PaletteGroup = "Recent" | "Playbooks" | "Goals" | "Conversations" | "Actions" | "Personas" | "Settings";
 
 export interface PaletteItem {
   id: string; // stable, for "recent": "c:<session>", "a:new", "p:<persona>", "s:<persona>:<section>"
@@ -18,8 +18,8 @@ export interface PaletteSection {
   items: (PaletteItem & { at?: number[] })[];
 }
 
-const LIMIT: Record<PaletteItem["group"], number> = { Playbooks: 4, Conversations: 6, Actions: 5, Personas: 4, Settings: 5 };
-const ORDER: PaletteItem["group"][] = ["Playbooks", "Conversations", "Actions", "Personas", "Settings"];
+const LIMIT: Record<PaletteItem["group"], number> = { Playbooks: 4, Goals: 6, Conversations: 6, Actions: 5, Personas: 4, Settings: 5 };
+const ORDER: PaletteItem["group"][] = ["Playbooks", "Goals", "Conversations", "Actions", "Personas", "Settings"];
 
 /**
  * The palette's sections for what was typed. Nothing typed: recent picks first, then the actions,
@@ -33,11 +33,12 @@ export function searchPalette(query: string, items: PaletteItem[], recent: strin
     const rec = recent.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : [])).slice(0, 5);
     const seen = new Set(rec.map((i) => i.id));
     const of = (g: PaletteItem["group"]) => items.filter((i) => i.group === g && !seen.has(i.id));
-    const convs = of("Conversations").sort((a, b) => (b.ts ?? "").localeCompare(a.ts ?? ""));
+    const newest = (g: PaletteItem["group"]) => of(g).sort((a, b) => (b.ts ?? "").localeCompare(a.ts ?? ""));
     return [
       { group: "Recent" as const, items: rec },
       { group: "Actions" as const, items: of("Actions").slice(0, 6) },
-      { group: "Conversations" as const, items: convs.slice(0, 5) },
+      { group: "Goals" as const, items: newest("Goals").slice(0, 4) },
+      { group: "Conversations" as const, items: newest("Conversations").slice(0, 5) },
       { group: "Personas" as const, items: of("Personas").slice(0, 6) },
     ].filter((s) => s.items.length);
   }

@@ -37,7 +37,9 @@ declare function agent<T = any>(o: {
   prompt: string;
   sees?: unknown;
   output: Record<string, unknown>;
+  /** Only these tools (and its answer). In a goal, "agent" lets it start sub-agents, which it can by default. */
   tools?: string[];
+  /** "provider/model", such as "copilot/gpt-5"; without it, the persona's. */
   model?: string;
   limits?: { turns?: number; time?: Duration };
   /** A named agent: steps with the same name go on in one context, so it remembers its earlier ones. Without a name, every step starts fresh. One step at a time per name. */

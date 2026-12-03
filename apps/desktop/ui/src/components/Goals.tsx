@@ -1,294 +1,154 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { RUN_LIVE, type ChatItem, type GoalStage, type GoalWaits, type PlaybookSummary, type RunDetail, type RunNeed, type RunStep, type RunSummary } from "@ph/shared";
+import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunNeed, type RunStep, type RunSummary } from "@ph/shared";
 import { api } from "../api";
-import { checksText, goalLine, goalTitle, groupGoals, inlineOptions, startable } from "../goals";
+import { rowTime } from "../conversations";
+import { checksText, goalLine, goalTitle, groupGoals, matchesGoal, startable } from "../goals";
 import { useSelectedPersona, useStore } from "../store";
-import { cls, fmtDuration, fmtSpend, fmtUsd, loadPref, relTime, savePref, useNow } from "../util";
+import { cls, fmtDuration, fmtSpend, fmtUsd, loadPref, readable, relTime, savePref, useNow } from "../util";
 import { renderItems } from "./Conversation";
 import { IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight } from "./icons";
 import { AgentNames, PersonaName } from "./Items";
 import { Markdown } from "./Markdown";
 import { useLoad } from "./MemoryUsagePane";
+import { NeedsYou, SideSection } from "./SideSection";
 import { RunSteps } from "./Runs";
-import { Empty, Spinner } from "./ui";
+import { Empty, MOD, Spinner } from "./ui";
 
 const live = (r: RunSummary) => RUN_LIVE.includes(r.status);
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const keyOf = (p: PlaybookSummary) => `${p.personaId}/${p.name}`;
 const LAST_KEY = "swan.goals.v1"; // { playbook: the one a goal was last started with }
 
-/** "42m", "1h 10m", "2d": how long something has waited. */
-function long(ms: number): string {
-  const m = Math.round(ms / 60_000);
-  if (m < 60) return `${m}m`;
-  if (m < 48 * 60) return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}`;
-  return `${Math.round(m / 1440)}d`;
-}
+// ---------- in the pane on the left ----------
 
-// ---------- the list ----------
-
-function StageTrack({ stages, ask }: { stages: GoalStage[]; ask: boolean }) {
-  const shown = stages.filter((s) => s.status !== "skipped");
-  const at = shown.findIndex((s) => s.status === "current");
-  const name = at >= 0 ? shown[at]!.name : shown.length && shown.every((s) => s.status === "done") ? "Done" : "Starting";
+function GoalRow({ r, now, held }: { r: RunSummary; now: number; held?: boolean }) {
+  const { state, actions } = useStore();
+  const current = state.runPage === r.id;
+  const need = live(r) && !!r.need;
+  const stage = live(r) && !held ? r.goal?.stages.find((s) => s.status === "current")?.name : undefined;
+  const line = goalLine(r, clock);
   return (
-    <span className={cls("goal-track", ask && "is-ask")}>
-      <span className="goal-track-name">{name}</span>
-      {shown.length > 0 && (
-        <span className="goal-segs" role="img" aria-label={at >= 0 ? `Stage ${at + 1} of ${shown.length}` : `${shown.length} stages`}>
-          {shown.map((s, i) => (
-            <span key={i} className={`goal-seg is-${s.status}`} />
-          ))}
-        </span>
-      )}
-    </span>
-  );
-}
-
-function GoalRow({ r, now, type, persona }: { r: RunSummary; now: number; type: boolean; persona: string | null }) {
-  const { actions } = useStore();
-  const [busy, setBusy] = useState(false);
-  const need = live(r) ? r.need : undefined;
-  const options = inlineOptions(r);
-  const open = () => actions.openRun(r.id);
-  const since = need?.since ?? r.waitingOn?.since ?? (live(r) ? r.startedAt : (r.endedAt ?? r.updatedAt));
-  const act = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    await fn();
-    setBusy(false);
-  };
-  const title = goalTitle(r);
-  const kind = [type && r.goal ? r.playbook : null, persona].filter(Boolean).join(" · ");
-  const button = need && !options && (need.kind === "paused" ? (need.action ?? "Resume") : need.kind === "stuck" ? "See why" : need.kind === "question" || !need.detail ? "Answer" : "Review");
-  return (
-    <li className="goal-row">
-      <div className="goal-main">
-        <div className="goal-name">
-          <button type="button" className="goal-open" title={title} onClick={open}>
-            {title}
-          </button>
-          {r.key && r.key !== title && <span className="mono muted goal-key" title={r.key}>{r.key}</span>}
-          {kind && (
-            <span className="muted goal-type" title={kind}>
-              {kind}
-            </span>
-          )}
-        </div>
-        <div className={cls("goal-line", !need && "muted", r.status === "failed" && "tone-error")}>{goalLine(r, clock)}</div>
-      </div>
-      {(options || button) && (
-        <div className="goal-acts">
-          {options?.map((o) => (
-            <button key={o} type="button" className="btn sm" disabled={busy} aria-label={`${o}: ${need!.what}`} onClick={() => void act(() => actions.replyToRun(r.id, need!.id, { option: o }))}>
-              {o}
-            </button>
-          ))}
-          {options && (
-            <button type="button" className="btn sm ghost" onClick={open}>
-              Other…
-            </button>
-          )}
-          {button && (
-            <button
-              type="button"
-              className={cls("btn sm", button === "Review" && "primary")}
-              disabled={busy}
-              aria-label={`${button}: ${title}`}
-              onClick={() => (need!.kind === "paused" ? void act(() => api.controlRun(r.id, "resume").catch((e) => actions.reportError(e, "Could not resume"))) : open())}
-            >
-              {button}
-            </button>
-          )}
-        </div>
-      )}
-      <StageTrack stages={r.goal?.stages ?? []} ask={!!need} />
-      <span className={cls("goal-time", need ? "tone-attention" : "muted")}>{relTime(since, now)}</span>
-    </li>
-  );
-}
-
-function Section({ title, note, runs, now, types, personas }: { title: string; note?: string; runs: RunSummary[]; now: number; types: boolean; personas: Map<string, string> | null }) {
-  const id = useId();
-  if (!runs.length) return null;
-  return (
-    <section aria-labelledby={id}>
-      <div className="goal-sec">
-        <h2 id={id}>{title}</h2>
-        {note && <span>{note}</span>}
-      </div>
-      <ul className="goal-list">
-        {runs.map((r) => (
-          <GoalRow key={r.id} r={r} now={now} type={types} persona={personas?.get(r.personaId) ?? null} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function StartGoal({ playbooks, names }: { playbooks: PlaybookSummary[]; names: Map<string, string> }) {
-  const { actions } = useStore();
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [picked, setPicked] = useState(() => loadPref(LAST_KEY, { playbook: "" }).playbook);
-  const p = playbooks.find((x) => keyOf(x) === picked) ?? playbooks[0]!;
-  const several = new Set(playbooks.map((x) => x.personaId)).size > 1;
-  const inputId = useId();
-  const submit = async () => {
-    const said = text.trim();
-    if (!said || busy) return;
-    setBusy(true);
-    if (await actions.startGoal(p, said)) {
-      setText("");
-      savePref(LAST_KEY, { playbook: keyOf(p) });
-    }
-    setBusy(false);
-  };
-  return (
-    <form
-      className="goal-start"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-    >
-      <label className="sr-only" htmlFor={inputId}>
-        Ticket or goal
-      </label>
-      <input id={inputId} value={text} placeholder="Start a goal: a ticket, or what you want done" autoComplete="off" onChange={(e) => setText(e.target.value)} />
-      {/* What it starts is part of the button, and only there once there is something to start. */}
-      {text.trim() && (
-        <span className="goal-go">
-          <button type="submit" className="btn sm primary" disabled={busy}>
-            Start{playbooks.length > 1 ? ` ${p.name}` : ""}
-          </button>
-          {playbooks.length > 1 && (
-            <span className="btn sm primary goal-go-pick">
-              <IconChevronDown size={14} />
-              <select aria-label="Start another type of goal" title="Start another type of goal" value={keyOf(p)} onChange={(e) => setPicked(e.target.value)}>
-                {playbooks.map((x) => (
-                  <option key={keyOf(x)} value={keyOf(x)}>
-                    {x.name}
-                    {several ? ` · ${names.get(x.personaId) ?? x.personaId}` : ""}
-                  </option>
-                ))}
-              </select>
-            </span>
-          )}
-        </span>
-      )}
-    </form>
-  );
-}
-
-/** "Waited for you 5h 20m this week", and what it was for. */
-function Waited({ rev }: { rev: string }) {
-  const { data } = useLoad<GoalWaits>(() => api.goalWaits(7), [rev]);
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const id = useId();
-  useEffect(() => {
-    if (!open) return;
-    const down = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener("pointerdown", down);
-    return () => document.removeEventListener("pointerdown", down);
-  }, [open]);
-  if (!data || data.totalMs < 60_000) return null;
-  return (
-    <div
-      className="goal-waited"
-      ref={box}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape" || !open) return;
-        e.preventDefault();
-        setOpen(false);
-        button.current?.focus();
-      }}
-    >
-      <button ref={button} type="button" className="goal-foot-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-        Waited for you {long(data.totalMs)} this week
+    <div className={cls("conv-row-wrap", current && "is-current")}>
+      <button type="button" className="conv-row" aria-current={current ? "true" : undefined} aria-label={`${goalTitle(r)}${need ? ", needs you" : ""}: ${line}`} title={`${goalTitle(r)}\n${line}`} onClick={() => actions.openRun(r.id)}>
+        {!need && r.status === "running" ? <Spinner size={11} /> : <span className="conv-dot none" aria-hidden="true" />}
+        <span className="conv-title">{goalTitle(r)}</span>
+        {need ? (
+          <NeedsYou />
+        ) : r.status === "failed" ? (
+          <span className="small tone-error">Failed</span>
+        ) : (
+          <span className="small muted goal-stage">{stage ?? rowTime(r.endedAt ?? r.updatedAt, now)}</span>
+        )}
       </button>
-      {open && (
-        <div className="goal-waits" id={id}>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Asked for</th>
-                <th scope="col">Times</th>
-                <th scope="col">Typical wait</th>
-                <th scope="col">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows.slice(0, 8).map((w) => (
-                <tr key={`${w.kind}/${w.what}`}>
-                  <td className={cls(w.command && "mono")}>{w.what}</td>
-                  <td>{w.times}</td>
-                  <td>{long(w.typicalMs)}</td>
-                  <td>{long(w.totalMs)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
     </div>
   );
 }
 
-/** Swan's home once a playbook can start a goal: what needs you, what is being worked on, what waits on others. */
-export function GoalsPage() {
+/** The persona's goals in the pane on the left: what needs you first, then what is at work, on hold and over. */
+export function GoalList({ personaId, query, now }: { personaId: string; query: string; now: number }) {
   const { state, actions } = useStore();
-  const now = useNow(15_000);
-  const g = useMemo(() => groupGoals(Object.values(state.runs), now), [state.runs, now]);
-  const names = useMemo(() => new Map(state.personas.map((p) => [p.id, p.name])), [state.personas]);
-  const all = state.goalPlaybooks ?? [];
-  const playbooks = startable(all);
-  const waiting = all.filter((p) => !playbooks.includes(p));
-  const shown = [...g.you, ...g.working, ...g.others, ...g.failed, ...g.finished];
-  const personas = new Set([...shown, ...playbooks].map((x) => x.personaId)).size > 1 ? names : null;
-  const types = new Set([...shown.filter((r) => r.goal).map((r) => r.playbook), ...playbooks.map((p) => p.name)]).size > 1;
-  const [finished, setFinished] = useState(false);
-  const finishedId = useId();
+  const [over, setOver] = useState(false);
+  const mine = useMemo(() => Object.values(state.runs).filter((r) => r.personaId === personaId && matchesGoal(r, query)), [state.runs, personaId, query]);
+  const g = groupGoals(mine, now);
+  const playbooks = (state.goalPlaybooks ?? []).filter((p) => p.personaId === personaId);
+  const ready = startable(playbooks);
+  const open = [...g.you, ...g.failed, ...g.working, ...g.others];
+  const none = !open.length && !g.hold.length && !g.finished.length;
+  if (none && (query || !playbooks.length)) return null;
+  const rows = (runs: RunSummary[], held?: boolean) => runs.map((r) => <GoalRow key={r.id} r={r} now={now} held={held} />);
+  return (
+    <SideSection
+      id="goals"
+      title="Goals"
+      waiting={g.you.length}
+      query={query}
+      add={ready.length ? { label: "New goal", keys: `⇧${MOD}N`, run: () => actions.openNewGoal(true) } : undefined}
+    >
+      {rows(open)}
+      {playbooks
+        .filter((p) => !ready.includes(p) && !query)
+        .map((p) => (
+          <button key={p.name} type="button" className="conv-row" title={p.errors[0]} onClick={() => actions.openSettings({ section: "playbooks", personaId })}>
+            <span className="conv-dot none" aria-hidden="true" />
+            <span className="conv-title">
+              {p.name} {p.errors.length ? "can’t run" : p.trust === "new" ? "is new" : "changed"}
+            </span>
+            <span className="small tone-attention">Review</span>
+          </button>
+        ))}
+      {g.hold.length > 0 && <div className="conv-group small muted">On hold</div>}
+      {rows(g.hold, true)}
+      {none && ready.length > 0 && <p className="conv-none small muted">No goals yet.</p>}
+      {g.finished.length > 0 && !query && (
+        <button type="button" className="conv-group conv-fold small muted" aria-expanded={over} onClick={() => setOver(!over)}>
+          Finished ({g.finished.length})
+          <IconChevronRight size={13} className={cls("goal-chev", over && "is-open")} />
+        </button>
+      )}
+      {g.finished.length > 0 && !!query && <div className="conv-group small muted">Finished</div>}
+      {(over || !!query) && rows(g.finished)}
+    </SideSection>
+  );
+}
+
+// ---------- starting one ----------
+
+/** One line: a ticket, or what you want done. */
+export function NewGoal() {
+  const { state, actions } = useStore();
+  const persona = useSelectedPersona();
+  const playbooks = startable(state.goalPlaybooks).filter((p) => p.personaId === persona?.id);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [picked, setPicked] = useState(() => loadPref(LAST_KEY, { playbook: "" }).playbook);
+  const p = playbooks.find((x) => keyOf(x) === picked) ?? playbooks[0];
+  const inputId = useId();
+  const submit = async () => {
+    const said = text.trim();
+    if (!said || busy || !p) return;
+    setBusy(true);
+    if (await actions.startGoal(p, said)) savePref(LAST_KEY, { playbook: keyOf(p) });
+    else setBusy(false);
+  };
+  if (!p)
+    return (
+      <div className="goals-scroll">
+        <Empty title="No goals here yet">{persona?.name ?? "This persona"} has no approved playbook for goals. Add one in its Settings, under Playbooks.</Empty>
+      </div>
+    );
   return (
     <div className="goals-scroll">
-      <div className="goals">
-        <h1 className="sr-only">Goals</h1>
-        {playbooks.length > 0 && <StartGoal playbooks={playbooks} names={names} />}
-        {waiting.map((p) => (
-          <p key={keyOf(p)} className="goal-review">
-            <span className="grow">
-              <span className="strong">{p.name}</span> {p.errors.length ? `can’t run: ${p.errors[0]}` : p.trust === "new" ? "has a new version from its repository" : "changed outside Swan"}
-            </span>
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => actions.openSettings({ section: "playbooks", personaId: p.personaId })}
-            >
-              Review
+      <div className="goals goal-new">
+        <h1>New goal</h1>
+        <form
+          className="goal-start"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <label className="sr-only" htmlFor={inputId}>
+            Ticket or goal
+          </label>
+          <input id={inputId} autoFocus value={text} placeholder="A ticket, or what you want done" autoComplete="off" onChange={(e) => setText(e.target.value)} />
+          <span className="goal-go">
+            <button type="submit" className="btn sm primary" disabled={busy || !text.trim()}>
+              Start{playbooks.length > 1 ? ` ${p.name}` : ""}
             </button>
-          </p>
-        ))}
-        {shown.length === 0 && playbooks.length > 0 && <Empty title="No goals yet">Start one from a ticket, or say what you want done.</Empty>}
-        <Section title="Waiting for you" note={g.you.length > 1 ? "Longest wait first" : undefined} runs={g.you} now={now} types={types} personas={personas} />
-        <Section title="Working" runs={g.working} now={now} types={types} personas={personas} />
-        <Section title="Waiting on others" runs={g.others} now={now} types={types} personas={personas} />
-        <Section title="Failed this week" runs={g.failed} now={now} types={types} personas={personas} />
-        {finished && (
-          <div id={finishedId}>
-            <Section title="Finished this week" runs={g.finished} now={now} types={types} personas={personas} />
-          </div>
-        )}
-        <div className="goal-foot">
-          {g.finished.length > 0 && (
-            <button type="button" className="goal-foot-btn" aria-expanded={finished} aria-controls={finishedId} onClick={() => setFinished(!finished)}>
-              {g.finished.length} finished this week
-              <IconChevronRight size={14} className={cls("goal-chev", finished && "is-open")} />
-            </button>
-          )}
-          <span className="grow" />
-          <Waited rev={`${g.you.length}/${g.finished.length}/${g.working.length}`} />
-        </div>
+            {playbooks.length > 1 && (
+              <span className="btn sm primary goal-go-pick">
+                <IconChevronDown size={14} />
+                <select aria-label="Start another type of goal" title="Start another type of goal" value={keyOf(p)} onChange={(e) => setPicked(e.target.value)}>
+                  {playbooks.map((x) => (
+                    <option key={keyOf(x)} value={keyOf(x)}>
+                      {x.name}
+                    </option>
+                  ))}
+                </select>
+              </span>
+            )}
+          </span>
+        </form>
       </div>
     </div>
   );
@@ -382,7 +242,7 @@ export function NeedCard({ r, need }: { r: RunSummary; need: RunNeed }) {
   return (
     <section className="goal-need" aria-label={need.what}>
       <h2>{stuck ? `Stuck: ${need.what}` : need.what}</h2>
-      {need.detail && <div className="goal-detail">{stuck ? <pre className="goal-output">{need.detail}</pre> : <Markdown text={need.detail} />}</div>}
+      {need.detail && <div className="goal-detail">{stuck ? <pre className="goal-output">{readable(need.detail)}</pre> : <Markdown text={need.detail} />}</div>}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -444,7 +304,7 @@ function Checks({ r }: { r: RunSummary }) {
               </span>
               <span className="muted small">{x.status === "failed" ? `Try ${c.try} of ${c.tries}` : x.status === "passed" ? fmtDuration(x.durationMs) : ""}</span>
             </div>
-            {x.status === "failed" && x.output && r.need?.kind !== "stuck" && <pre className="goal-output">{x.output.split("\n").slice(-12).join("\n")}</pre>}
+            {x.status === "failed" && x.output && r.need?.kind !== "stuck" && <pre className="goal-output">{readable(x.output).split("\n").slice(-12).join("\n")}</pre>}
           </li>
         ))}
       </ul>
@@ -475,7 +335,7 @@ function History({ detail, now }: { detail: RunDetail; now: number }) {
     if (d.toDateString() === new Date(now).toDateString()) return clock(iso);
     return `${now - d.getTime() < 6 * 86_400_000 ? d.toLocaleDateString([], { weekday: "short" }) : d.toLocaleDateString([], { day: "numeric", month: "short" })} ${clock(iso)}`;
   };
-  const text = (s: RunStep): ReactNode => (s.kind === "stage" && stages.has(s.label) ? `Started ${s.label}` : s.label);
+  const text = (s: RunStep): ReactNode => (s.kind === "stage" && stages.has(s.label) ? `Started ${s.label}` : readable(s.label));
   return (
     <section className="goal-history">
       <h2>So far</h2>
@@ -617,6 +477,12 @@ export function RunPage({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false);
   const items: ChatItem[] = (r && state.transcripts[r.sessionId]?.items) ?? data?.items ?? [];
   const agentNames = useMemo(() => new Map(items.flatMap((it) => (it.kind === "tool_call" && it.agent ? [[it.agent.id, String((it.input as { description?: string })?.description ?? it.inputPreview)] as const] : []))), [items]);
+  // Sub-agents at work now, each with what it is doing. A finished one is under "Every step".
+  const helpers = useMemo(() => {
+    const at = items.flatMap((it) => (it.kind === "tool_call" && it.parentId && it.agent?.helper && it.status === "running" ? [{ ...it, parentId: undefined }] : []));
+    const ids = new Set(at.map((it) => it.id));
+    return at.length ? [...at, ...items.filter((it) => it.kind === "tool_call" && !!it.parentId && ids.has(it.parentId))] : [];
+  }, [items]);
   if (!r) return <div className="goals-scroll">{error ? <Empty title="Can't show this run">{error}</Empty> : <Spinner label="Loading the run" />}</div>;
   const control = async (action: "pause" | "resume" | "stop" | "wake") => {
     setBusy(true);
@@ -631,7 +497,7 @@ export function RunPage({ runId }: { runId: string }) {
   const again = !live(r) && goal ? startable(state.goalPlaybooks).find((p) => p.personaId === r.personaId && p.name === r.playbook) : undefined;
   const status = need
     ? `Waiting for you · ${ago(need.since)}`
-    : r.waitingOn && live(r)
+    : r.waitingOn && live(r) && r.status !== "paused"
       ? `${r.waitingOn.what} · ${ago(r.waitingOn.since)}`
       : r.status === "running"
         ? `Working · ${ago(r.startedAt)}`
@@ -654,8 +520,8 @@ export function RunPage({ runId }: { runId: string }) {
       <article className="goals goal-page">
         <header>
           <div className="goal-head">
-            {/* From the goals, the header's button leads back. */}
-            {!goal && !state.goalsOpen && (
+            {/* The pane on the left leads everywhere; without it, this is the way back. */}
+            {!state.ui.listOpen && (
               <button type="button" className="icon-btn" aria-label="Back to the conversation" onClick={() => actions.openRun(null)}>
                 <IconChevronLeft size={18} />
               </button>
@@ -690,7 +556,7 @@ export function RunPage({ runId }: { runId: string }) {
               </button>
             )}
             {again && (
-              <button type="button" className="btn sm" disabled={busy} onClick={() => void actions.startGoal(again, String(r.inputs[again.goal!.from] ?? "")).then((ok) => ok && actions.openGoals(true))}>
+              <button type="button" className="btn sm" disabled={busy} onClick={() => void actions.startGoal(again, String(r.inputs[again.goal!.from] ?? ""))}>
                 Start again
               </button>
             )}
@@ -734,6 +600,7 @@ export function RunPage({ runId }: { runId: string }) {
                 <span className="grow">{(r.checks && checksText(r.checks)) ?? r.statusDetail ?? "Working"}</span>
               </div>
             )}
+            {helpers.length > 0 && live(r) && <div className="items goal-helpers">{renderItems(helpers, r.sessionId, persona, null)}</div>}
             {r.checks && <Checks r={r} />}
             {goal?.checkout && live(r) && <ChangesLine r={r} />}
             {!live(r) && goal?.checkout?.kept && <KeptCheckout r={r} />}

@@ -203,6 +203,62 @@ describe("a restart while a goal waits", () => {
     expect(ran).toEqual(["a", "git push"]);
   });
 
+  it("stays on hold when a command was still running, and asks about it once you resume", async () => {
+    const ran: string[] = [];
+    const h = await harness("await run`git push`; return 1;", { command: async (r) => (r.started(), ran.push(r.line), ran.length === 1 ? await new Promise(() => {}) : ok) as never });
+    const one = await h.make();
+    void one.start();
+    await h.until(() => ran.length === 1, "the push");
+    one.pause();
+    one.detach();
+    const two = await h.make();
+    const done = two.start();
+    await wait(60);
+    expect([two.summary.status, two.summary.need]).toEqual(["paused", undefined]);
+    two.resume();
+    await paused(h, two);
+    expect(two.summary.need).toMatchObject({ action: "Run it again" });
+    two.resume();
+    await done;
+    expect(ran).toEqual(["git push", "git push"]);
+  });
+
+  it("asks nothing new while you have it on hold", async () => {
+    const ran: string[] = [];
+    const h = await harness("await run`a`; return (await ask('Go?', { options: ['Yes'] })).option;", { command: async (r) => (r.started(), ran.push(r.line), await wait(30), ok) });
+    const run = await h.make();
+    const done = run.start();
+    await h.until(() => ran.length === 1, "a");
+    run.pause();
+    await wait(80);
+    expect([run.summary.status, run.summary.need]).toEqual(["paused", undefined]);
+    run.resume();
+    await h.until(() => !!run.summary.need, "the question");
+    run.reply(run.summary.need!.id, { option: "Yes" });
+    await done;
+    expect(run.summary.result).toBe("Yes");
+  });
+
+  it("is still on hold after you answer an agent that was at work", async () => {
+    const ran: string[] = [];
+    let pause = () => {};
+    const h = await harness("await agent({ prompt: 'x', output: { ok: 'boolean' } }); await run`b`; return 1;", {
+      agent: async (r) => (pause(), await r.goal!.ask({ question: "Which?", options: ["One"] }), { value: { ok: true }, turns: 1 }),
+      command: async (r) => (r.started(), ran.push(r.line), ok),
+    });
+    const run = await h.make();
+    pause = () => run.pause();
+    const done = run.start();
+    await h.until(() => !!run.summary.need, "the question");
+    expect(run.summary.need).toMatchObject({ kind: "question" });
+    run.reply(run.summary.need!.id, { option: "One" });
+    await wait(60);
+    expect([run.summary.status, run.summary.statusDetail, ran]).toEqual(["paused", "Paused by you", []]);
+    run.resume();
+    await done;
+    expect(ran).toEqual(["b"]);
+  });
+
   it("doesn't call a command once more while Swan is quitting, nor ask about one that never got through", async () => {
     let n = 0;
     const h = await harness("await run`git push`; return 1;", { command: async (r) => { r.started(); if (++n === 1) throw new TemporaryError("no such host", true); return ok; } });

@@ -12,22 +12,18 @@ decides the prompts and the checks (unit tests, the repo's e2e tests, lint). Swa
 playbook; it shows any playbook that declares itself one. The stages belong to the goal, and its agent
 can change them.
 
-## The home screen
+## Where goals are
 
-- **Start**: one line. Once you type, a button says what it starts ("Start ticket-to-mr"): the type you used
-  last, with an arrow to pick another. (A picker that always showed looked like a filter for the list.)
-  Watchers and schedules start goals too, as they start playbooks today.
-- **Waiting for you**: goals that can't go on without you, the longest wait first. Each says what it
-  needs. Short answers are given in the row; a plan opens the goal. The Dock icon counts these.
-- **Working**: what each one is doing now, in a few words.
-- **Waiting on others**: a pipeline, a reviewer. Nothing for you to do.
-- **Merged this week**, folded, and how long goals waited for you.
+In the pane on the left, above the persona's conversations (since 3 Dec 2026; before that they had a home screen, see
+"No home screen" below).
 
-Each row shows the goal's own stages: the current one's name, over one segment per stage. With several types of
-goal, it also names the type. Long titles are cut to one line; the full one shows on hover.
-
-Goals of every persona are in one list. Swan opens here once a goal playbook exists; until then it opens
-on the conversation, as today. The conversation list button and ⌘N still lead to conversations.
+- **Start**: + beside Goals, or ⇧⌘N, opens one line: a ticket, or what you want done. Its page opens once it has started.
+  With several goal playbooks, the button names the one you used last, with an arrow to pick another. Watchers and
+  schedules start goals too.
+- **The list**: what needs you, the longest wait first; what failed this week; what is at work or waits on others, with the
+  stage it is in; **On hold**, which you paused; and Finished, folded. Hovering a row says what it is doing.
+- **Another persona's goals** are in its own pane. The number at the top right and the Dock icon count what waits for you
+  in all of them, and a click goes there. ⌘K finds any goal.
 
 ## A goal's page
 
@@ -224,7 +220,7 @@ Batch 2 of the review.
    failed check goes on in it. Something said while tools ran is sent as the SDK's "immediate" message before their
    results. Both are tested against a scripted SDK only, not against Copilot. A named agent whose next answer has another
    shape still starts a new session, because the shape is part of its tools.
-2. **A step has no tools that would only refuse** (sub-agents, conversations, the plan) and none about the user's
+2. **A step has no tools that would only refuse** (sub-agents, until "Sub-agents in goals" below; conversations, the plan) and none about the user's
    conversation (track, schedule, watch, show_diff, run_playbook) unless `tools` names them, and a prompt to match.
 3. **Full contexts** are handled in the sub-agent's own loop, so a conversation's sub-agents get it too.
 4. **The memory brief** of a step starts, after pinned ones, with memories that share uncommon words with its prompt
@@ -242,6 +238,34 @@ Batch 4 of the review.
    goal is on screen.
 4. **Every trigger starts a playbook.** A schedule or watcher with a prompt is a run of a built-in one of one step, with an
    agent that has a conversation's tools except sub-agents. "Turn" runs are gone; old ones still open.
-5. **The tracker and suggestions are gone.** No `forEach: { goals: mr }`: a goal follows its own MR. A persona whose watcher
+5. **The tracker and suggestions are gone** (the tracker came back, see below). No `forEach: { goals: mr }`: a goal follows its own MR. A persona whose watcher
    still has `forEach` loads, and that watcher says what to do. A live run that calls `suggest()` or `decisions()` waits
    and goes on, from its state, with a corrected version.
+
+## No home screen (3 Dec 2026)
+
+1. **Goals and conversations share the pane on the left.** The home screen made them two places, with no way to see both.
+   The persona picker stays, also on a goal. How long runs had waited for you is gone (the number told nobody what to do), and a playbook that needs Review is a row under Goals.
+2. **On hold** is for goals you paused. One that stopped on an error needs you. While on hold, a playbook asks nothing new;
+   an agent in the middle of a step finishes it.
+3. **The tracker is back**, for finding old work: runs are removed after 60 days, the tracker keeps everything. It has a
+   search, and a goal's merge request is put in it. A watcher with `forEach: { tracker }` leaves those out, as the goal
+   follows its own. `suggest()` and `decisions()` stay gone.
+
+## Sub-agents in goals (3 Dec 2026)
+
+For work that splits: one ticket that touches three services needn't be done one after the other.
+
+1. **The agent decides, not the playbook.** It knows the parts only once it has planned. An agent step in a goal has the
+   `agent` tool; several calls in one response run side by side, and it waits for them. There is no background and no
+   `ask_parent`: a step has no conversation for a late report to arrive in.
+2. **Files.** Sharing the checkout is enough for research and for edits to separate files, and costs no set-up. Builds, tests
+   and commits get in each other's way there, so `own_checkout` gives a sub-agent a worktree beside the goal's, on
+   `<goal's branch>--<task>` from its last commit. Swan removes the worktree when nothing is uncommitted. The agent merges the
+   branch, as it knows what both sides meant. The checks run on the result, as always.
+3. **Nothing new to allow.** Same sandbox, rules, "Allow for this goal" and unattended rules. Turns and spend count towards
+   the goal, and a sub-agent has up to the persona's `subagents.maxTurns`. `maxBackground` is how many work at once; more wait.
+4. **Trouble.** A sub-agent waits 1, 5 and 15 minutes for a provider that fails, so its work isn't thrown away. When the step
+   is cut off (a restart, a limit), the agent is told which reports it never read, and which parts to start again: the same
+   description goes on in the checkout it had.
+5. Sub-agents can't start sub-agents, and other playbooks' steps have none.

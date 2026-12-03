@@ -16,7 +16,7 @@ import {
 } from "../receipts";
 import { attachmentFileUrl } from "../api";
 import { attachmentPreviews, modelLabel, useStore } from "../store";
-import { basename, cls, EFFORT_LABEL, exitCode, fmtBytes, fmtDuration, isEditableTarget, isRecord, prettyJson, toolDisplayName, useNow } from "../util";
+import { basename, cls, EFFORT_LABEL, exitCode, fmtBytes, fmtDuration, isEditableTarget, isRecord, prettyJson, readable, toolDisplayName, useNow } from "../util";
 import { DeviceCodePanel } from "./DeviceCode";
 import { IconChevronDown, IconChevronRight, IconEdit, IconFile, IconFork, IconRepeat, IconRewind } from "./icons";
 import { EditMessage, RewindMenu } from "./Rewind";
@@ -547,8 +547,8 @@ export const ToolLine = memo(function ToolLine({
           <ToolInput item={item} />
           {streams && <LiveTail id={item.id} />}
           {item.output !== undefined && (
-            <Section label={item.isError ? "Error output" : "Output"} copy={item.output}>
-              <pre className={cls("code-plain", item.isError && "tone-error")}>{item.output || "(empty)"}</pre>
+            <Section label={item.isError ? "Error output" : "Output"} copy={readable(item.output)}>
+              <pre className={cls("code-plain", item.isError && "tone-error")}>{readable(item.output) || "(empty)"}</pre>
             </Section>
           )}
           <Facts item={item} />
@@ -1299,18 +1299,23 @@ function agentStatus(item: ToolItem, state: AgentRun["state"] | null, live: bool
   return t ? { text: t, tone: item.status === "interrupted" ? "tone-muted" : "tone-error" } : null;
 }
 
+const NONE: ToolItem[] = [];
+
 /** An `agent` call: one line; its own tool calls and its report show indented when expanded. */
 export const AgentLine = memo(function AgentLine({
   item,
   sessionId,
   persona,
   subItems,
+  nested = NONE,
   oldestPendingId,
 }: {
   item: ToolItem;
   sessionId: string;
   persona: PersonaSummary | null;
   subItems: ToolItem[];
+  /** What the agents it started did: those of a goal's agent. */
+  nested?: ToolItem[];
   oldestPendingId: string | null;
 }) {
   const { actions } = useStore();
@@ -1322,7 +1327,7 @@ export const AgentLine = memo(function AgentLine({
   const st = agentState(item);
   const live = agentLive(item);
   const asking = st === "asking";
-  const pendingChild = subItems.some((c) => c.status === "pending_approval");
+  const pendingChild = [...subItems, ...nested].some((c) => c.status === "pending_approval");
   const expanded = open || pendingChild;
   const started = Date.parse(run?.startedAt ?? item.ts);
   const ms = run?.endedAt
@@ -1342,8 +1347,8 @@ export const AgentLine = memo(function AgentLine({
     : lastChild
       ? `${describeTool(lastChild).verb} ${describeTool(lastChild).target}`
       : null;
-  const report = !live && item.output !== undefined && !isHandoff(item.output) ? item.output : undefined;
-  const canStop = !!run?.background && live;
+  const report = !live && item.output !== undefined && !isHandoff(item.output) ? readable(item.output) : undefined;
+  const canStop = !!(run?.background || run?.helper) && live;
 
   const line = (
     <button type="button" className={cls("line", canStop && "grow")} aria-expanded={expanded} onClick={() => setOpen(!open)}>
@@ -1385,6 +1390,8 @@ export const AgentLine = memo(function AgentLine({
           {subItems.map((c) =>
             c.name === "ask_parent" ? (
               <AskParentLines key={c.id} item={c} />
+            ) : c.name === "agent" && c.agent ? (
+              <AgentLine key={c.id} item={c} sessionId={sessionId} persona={persona} subItems={nested.filter((x) => x.parentId === c.id)} oldestPendingId={oldestPendingId} />
             ) : (
               <ToolLine key={c.id} item={c} sessionId={sessionId} persona={persona} promptOpen={c.id === oldestPendingId} />
             ),
@@ -1407,7 +1414,7 @@ export const AgentLine = memo(function AgentLine({
       )}
     </div>
   );
-}, (a, b) => a.item === b.item && a.sessionId === b.sessionId && a.persona === b.persona && a.oldestPendingId === b.oldestPendingId && sameList(a.subItems, b.subItems));
+}, (a, b) => a.item === b.item && a.sessionId === b.sessionId && a.persona === b.persona && a.oldestPendingId === b.oldestPendingId && sameList(a.subItems, b.subItems) && sameList(a.nested ?? NONE, b.nested ?? NONE));
 
 function AgentFacts({ item, run, persona }: { item: ToolItem; run: AgentRun; persona: PersonaSummary | null }) {
   const { state } = useStore();
@@ -1431,7 +1438,7 @@ function AgentFacts({ item, run, persona }: { item: ToolItem; run: AgentRun; per
       <dt>Context</dt>
       <dd>{run.context === "fork" ? "Forked from this conversation" : "Brief only"}</dd>
       <dt>Runs</dt>
-      <dd>{run.background ? "In the background" : "While this conversation waits"}</dd>
+      <dd>{run.background ? "In the background" : run.helper ? "Beside the goal’s other sub-agents" : "While this conversation waits"}</dd>
       <dt>Turns</dt>
       <dd>
         {run.turns} of {run.maxTurns}
@@ -1465,7 +1472,7 @@ function AskParentLines({ item }: { item: ToolItem }) {
               ↳
             </span>
             <span className="line-verb">Answer</span>
-            <span className="line-target plain">{item.output}</span>
+            <span className="line-target plain">{readable(item.output ?? "")}</span>
           </div>
         </div>
       )}

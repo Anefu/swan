@@ -41,8 +41,8 @@ export type ToastKind = "info" | "success" | "warn" | "error";
  * "overview" is the rail of cards; memory, usage, network and attachments open from it and lead back to it.
  * "settings" is the selected persona's settings; "swan" is Swan's own (providers, connections, sandbox).
  */
-export type DockMode = "overview" | "settings" | "swan" | "memory" | "usage" | "network" | "attachments" | "import" | "triggers" | "changes" | "runs";
-export const RAIL_MODES: readonly DockMode[] = ["overview", "memory", "usage", "network", "attachments", "triggers", "runs"];
+export type DockMode = "overview" | "settings" | "swan" | "memory" | "usage" | "network" | "attachments" | "import" | "tracker" | "triggers" | "changes" | "runs";
+export const RAIL_MODES: readonly DockMode[] = ["overview", "memory", "usage", "network", "attachments", "tracker", "triggers", "runs"];
 export const inRail = (mode: DockMode | null): boolean => !!mode && RAIL_MODES.includes(mode);
 /** The rail and the screens it opens share one width, so moving between them never jumps. */
 export const dockWidthKey = (mode: DockMode): DockMode => (inRail(mode) ? "overview" : mode);
@@ -68,8 +68,10 @@ export interface Transcript {
 export interface UiPrefs {
   dock: DockMode | null;
   widths: Record<DockMode, number>;
-  /** The conversation list beside the conversation (⌘\\). */
+  /** The pane on the left, with the goals and conversations (⌘\\). */
   listOpen: boolean;
+  /** Its sections that are folded. */
+  folded: { goals: boolean; conversations: boolean };
   textSize: TextSize;
   /** Syntax colours in code blocks. */
   highlight: boolean;
@@ -197,6 +199,7 @@ export interface State {
   importFile: { name: string; text: string } | null;
   usageRev: Record<string, number>;
   memoryRev: Record<string, number>;
+  trackerRev: Record<string, number>;
   triggersRev: Record<string, number>;
   changesRev: Record<string, number>;
   toasts: Toast[];
@@ -210,9 +213,9 @@ export interface State {
   runPage: string | null;
   runStepRev: Record<string, number>;
   playbooksRev: Record<string, number>;
-  /** The list of goals fills the window instead of a conversation. A run's page shows over either. */
-  goalsOpen: boolean;
-  /** Playbooks for goals, also those waiting for your approval; null until loaded. Once there is one, Swan opens on the goals. */
+  /** The line to start a goal with is on screen instead of a conversation. A run's page shows over either. */
+  newGoal: boolean;
+  /** Playbooks for goals, also those waiting for your approval; null until loaded. */
   goalPlaybooks: PlaybookSummary[] | null;
   /** The playbook whose inputs form is open (palette, settings). */
   runDialog: { personaId: string; name: string } | null;
@@ -229,22 +232,24 @@ const MAX_EGRESS = 2000;
 export const DOCK_DEFAULT = 380;
 export const CHANGES_DEFAULT = 680; // code needs the room
 const DEFAULT_UI: UiPrefs = {
-  listOpen: false,
+  listOpen: true,
+  folded: { goals: false, conversations: false },
   textSize: "default",
   highlight: true,
   editor: "text",
   planOpen: true,
   dock: null,
-  widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT, runs: DOCK_DEFAULT },
+  widths: { overview: DOCK_DEFAULT, settings: DOCK_DEFAULT, swan: DOCK_DEFAULT, memory: DOCK_DEFAULT, usage: DOCK_DEFAULT, network: DOCK_DEFAULT, attachments: DOCK_DEFAULT, import: DOCK_DEFAULT, tracker: DOCK_DEFAULT, triggers: DOCK_DEFAULT, changes: CHANGES_DEFAULT, runs: DOCK_DEFAULT },
 };
 
 /** Saved prefs hold every width, chosen or not; 400 and 440 were earlier defaults, so they move to the new one. */
 function loadUi(): UiPrefs {
-  const ui = loadPref(PREFS_KEY, DEFAULT_UI);
+  const ui = loadPref<Partial<UiPrefs>>(PREFS_KEY, {});
   const widths = { ...DEFAULT_UI.widths, ...ui.widths };
   for (const k of Object.keys(widths) as DockMode[]) if (widths[k] === 400 || widths[k] === 440) widths[k] = DOCK_DEFAULT;
-  // A pane an earlier version had (the tracker) is closed.
-  return { ...DEFAULT_UI, ...ui, widths, dock: ui.dock && ui.dock in DEFAULT_UI.widths ? ui.dock : null };
+  // A pane an earlier version had is closed.
+  // Before 0.7.2 the goals had a screen of their own: the pane that took its place shows once, then it is as you leave it.
+  return { ...DEFAULT_UI, ...ui, listOpen: ui.folded ? !!ui.listOpen : true, widths, dock: ui.dock && ui.dock in DEFAULT_UI.widths ? ui.dock : null };
 }
 
 function initState(): State {
@@ -290,6 +295,7 @@ function initState(): State {
     importFile: null,
     usageRev: {},
     memoryRev: {},
+    trackerRev: {},
     triggersRev: {},
     changesRev: {},
     toasts: [],
@@ -300,7 +306,7 @@ function initState(): State {
     runPage: null,
     runStepRev: {},
     playbooksRev: {},
-    goalsOpen: false,
+    newGoal: false,
     goalPlaybooks: null,
     runDialog: null,
   };
@@ -323,7 +329,7 @@ type Action =
   | { type: "migration"; note: MigrationNote | null }
   | { type: "ruleOrder"; note: RuleOrderNote | null }
   | { type: "list"; open: boolean }
-  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">> }
+  | { type: "uiPrefs"; patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen" | "folded">> }
   | { type: "mentions"; personaId: string; mentions: Mention[] }
   | { type: "palette"; open: boolean }
   | { type: "rewind.ask"; sessionId: string; itemId: string }
@@ -365,13 +371,13 @@ type Action =
   | { type: "focus.approval"; sessionId: string; toolUseId: string }
   | { type: "focus.item"; sessionId: string; itemId: string }
   | { type: "personaMenu.open" }
-  | { type: "rev"; which: "usageRev" | "memoryRev" | "triggersRev" | "changesRev"; personaId: string }
+  | { type: "rev"; which: "usageRev" | "memoryRev" | "trackerRev" | "triggersRev" | "changesRev"; personaId: string }
   | { type: "runs"; runs: RunSummary[] }
   | { type: "run.upsert"; run: RunSummary }
   | { type: "run.page"; id: string | null }
   | { type: "run.step"; id: string }
   | { type: "playbooks.rev"; personaId: string }
-  | { type: "goals.open"; open: boolean }
+  | { type: "goal.new"; open: boolean }
   | { type: "goals.playbooks"; playbooks: PlaybookSummary[] }
   | { type: "run.dialog"; dialog: { personaId: string; name: string } | null }
   | { type: "toast.add"; toast: Toast }
@@ -494,7 +500,7 @@ function reducer(state: State, a: Action): State {
       return { ...state, sessions, seen };
     }
     case "session.upsert": {
-      const onScreen = state.conversations[a.session.personaId] === a.session.id && state.selectedPersonaId === a.session.personaId;
+      const onScreen = state.conversations[a.session.personaId] === a.session.id && state.selectedPersonaId === a.session.personaId && !state.runPage && !state.newGoal;
       const seen = (onScreen || !state.seen[a.session.id]) && state.seen[a.session.id] !== a.session.updatedAt ? { ...state.seen, [a.session.id]: a.session.updatedAt } : state.seen;
       return { ...state, sessions: { ...state.sessions, [a.session.id]: a.session }, seen };
     }
@@ -526,7 +532,7 @@ function reducer(state: State, a: Action): State {
         transcripts,
         conversationError,
         // Opening a conversation leaves the goals and a run's page; loading one behind them doesn't.
-        ...(a.keepPage ? {} : { runPage: null, goalsOpen: false }),
+        ...(a.keepPage ? {} : { runPage: null, newGoal: false }),
       };
     }
     case "conversation.show": {
@@ -539,7 +545,7 @@ function reducer(state: State, a: Action): State {
         seen: { ...state.seen, [a.sessionId]: state.sessions[a.sessionId]!.updatedAt },
         conversationError,
         runPage: null,
-        goalsOpen: false,
+        newGoal: false,
       };
     }
     case "conversation.error": {
@@ -593,20 +599,19 @@ function reducer(state: State, a: Action): State {
     }
     case "select.persona":
       if (a.id === state.selectedPersonaId) return { ...state, settingsNew: false };
-      return { ...state, selectedPersonaId: a.id, settingsNew: false, runPage: state.runPage && state.runs[state.runPage]?.personaId === a.id ? state.runPage : null };
+      return { ...state, selectedPersonaId: a.id, settingsNew: false, newGoal: false, runPage: state.runPage && state.runs[state.runPage]?.personaId === a.id ? state.runPage : null };
     case "dock":
       return { ...state, ui: { ...state.ui, dock: a.dock } };
     case "runs":
       return { ...state, runs: { ...state.runs, ...Object.fromEntries(a.runs.map((r) => [r.id, newerRun(state.runs[r.id], r)])) } };
     case "run.upsert":
       return { ...state, runs: { ...state.runs, [a.run.id]: newerRun(state.runs[a.run.id], a.run) } };
-    case "goals.open":
-      return { ...state, goalsOpen: a.open, runPage: null };
+    case "goal.new":
+      return { ...state, newGoal: a.open, runPage: null };
     case "goals.playbooks":
-      // The first time they load, the goals open, unless you are already somewhere.
-      return { ...state, goalPlaybooks: a.playbooks, goalsOpen: state.goalsOpen || (a.playbooks.length > 0 && state.goalPlaybooks === null) };
+      return { ...state, goalPlaybooks: a.playbooks };
     case "run.page":
-      return { ...state, runPage: a.id };
+      return { ...state, runPage: a.id, ...(a.id ? { newGoal: false } : {}) };
     case "run.step":
       return { ...state, runStepRev: { ...state.runStepRev, [a.id]: (state.runStepRev[a.id] ?? 0) + 1 } };
     case "playbooks.rev":
@@ -739,7 +744,8 @@ export interface Actions {
   openConversation(personaId: string, sessionId: string): Promise<void>;
   /** A run's page in place of the conversation (null goes back). */
   openRun(id: string | null): void;
-  openGoals(open: boolean): void;
+  /** The line to start a goal of the selected persona with. */
+  openNewGoal(open: boolean): void;
   /** Start a goal from what was typed; the list shows it. */
   startGoal(p: PlaybookSummary, text: string): Promise<boolean>;
   /** Answer what a run waits for; false when it wasn't taken. */
@@ -759,7 +765,7 @@ export interface Actions {
   deleteConversation(personaId: string, sessionId: string): Promise<boolean>;
   archiveConversation(personaId: string, sessionId: string, archived: boolean): Promise<boolean>;
   toggleList(open?: boolean): void;
-  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen">>): void;
+  setUiPrefs(patch: Partial<Pick<UiPrefs, "textSize" | "highlight" | "editor" | "planOpen" | "folded">>): void;
   setMentions(personaId: string, mentions: Mention[]): void;
   /** The command palette (⌘K). */
   openPalette(open: boolean): void;
@@ -957,10 +963,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void refreshApprovals();
       // Servers before playbooks have no runs: nothing to show.
       void api.runs(true).then((runs) => dispatch({ type: "runs", runs }), () => {});
-      const goals = refreshGoals();
+      void refreshGoals();
       if (personas.status === "fulfilled") {
         dispatch({ type: "personas", personas: personas.value });
-        await goals; // they decide which screen opens
         dispatch({ type: "loaded" });
         loadFailed.current = false;
         const pid = stateRef.current.selectedPersonaId;
@@ -998,7 +1003,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       selectPersona: (id) => {
         dispatch({ type: "select.persona", id });
-        dispatch({ type: "goals.open", open: false });
+        dispatch({ type: "goal.new", open: false });
         if (!conversationOf(id)) void loadConversation(id);
       },
       toggleDock: (mode) => {
@@ -1100,7 +1105,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           dispatch({ type: "run.page", id: run.id });
           return;
         }
-        dispatch({ type: "goals.open", open: false });
+        dispatch({ type: "goal.new", open: false });
         // It may be waiting in another conversation; focus once that one is on screen.
         const focus = () => dispatch({ type: "focus.approval", sessionId: a.sessionId, toolUseId: a.toolUseId });
         if (a.personaId && s.conversations[a.personaId] !== a.sessionId) void openConversation(a.personaId, a.sessionId).then(focus);
@@ -1111,7 +1116,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (personaId !== s.selectedPersonaId) dispatch({ type: "select.persona", id: personaId });
         const sid = sessionId ?? s.conversations[personaId];
         if (!sid) return;
-        dispatch({ type: "goals.open", open: false });
+        dispatch({ type: "goal.new", open: false });
         const focus = () => dispatch({ type: "focus.item", sessionId: sid, itemId });
         if (s.conversations[personaId] !== sid) void openConversation(personaId, sid).then(focus);
         else focus();
@@ -1126,10 +1131,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         dispatch({ type: "run.page", id });
       },
-      openGoals: (open) => dispatch({ type: "goals.open", open }),
+      openNewGoal: (open) => dispatch({ type: "goal.new", open }),
       startGoal: async (p, text) => {
         try {
-          dispatch({ type: "run.upsert", run: await api.runPlaybook(p.personaId, p.name, { [p.goal!.from]: text }) });
+          const run = await api.runPlaybook(p.personaId, p.name, { [p.goal!.from]: text });
+          dispatch({ type: "run.upsert", run });
+          dispatch({ type: "run.page", id: run.id });
           return true;
         } catch (e) {
           reportError(e, "Could not start the goal");
@@ -1549,6 +1556,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case "memory.updated":
         dispatch({ type: "rev", which: "memoryRev", personaId: ev.personaId });
         break;
+      case "tracker.updated":
+        dispatch({ type: "rev", which: "trackerRev", personaId: ev.personaId });
+        break;
       case "triggers.updated":
         dispatch({ type: "rev", which: "triggersRev", personaId: ev.personaId });
         break;
@@ -1648,16 +1658,20 @@ export function useSelectedPersona(): PersonaSummary | null {
   return state.personas.find((p) => p.id === state.selectedPersonaId) ?? null;
 }
 
-/** Whether the Goals screen has something to offer: a goal playbook, a goal at work, or any run that waits for the user. */
-export const hasGoals = (s: State) => !!s.goalPlaybooks?.length || Object.values(s.runs).some((r) => RUN_LIVE.includes(r.status) && (r.goal || (r.need && r.kind === "playbook")));
+/** Runs that can't go on without the user, the longest wait first. A command's approval is in the approvals already. */
+export function waitingRuns(s: State): RunSummary[] {
+  return Object.values(s.runs)
+    .filter((r) => r.need && r.need.kind !== "approval" && r.kind === "playbook" && r.origin.kind !== "playbook" && RUN_LIVE.includes(r.status))
+    .sort((a, b) => a.need!.since.localeCompare(b.need!.since));
+}
 
 /** The run on screen, if any: what the header and shortcuts are about then. */
 export const shownRun = (state: State): RunSummary | null => (state.runPage ? (state.runs[state.runPage] ?? null) : null);
 
-/** The session whose changes are on screen: a run's own, the conversation's, or none on the list of goals. */
+/** The session whose changes are on screen: a run's own, the conversation's, or none where a goal is started. */
 export function shownSessionId(state: State): string | undefined {
   if (state.runPage) return shownRun(state)?.sessionId;
-  return state.goalsOpen || !state.selectedPersonaId ? undefined : state.conversations[state.selectedPersonaId];
+  return state.newGoal || !state.selectedPersonaId ? undefined : state.conversations[state.selectedPersonaId];
 }
 
 export function conversationSession(state: State, personaId: string | null): SessionSummary | null {

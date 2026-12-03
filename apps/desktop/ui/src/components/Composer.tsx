@@ -51,7 +51,7 @@ export const SHORTCUTS: Array<[string, string]> = [
   [`${MOD} N`, "New conversation"],
   [`${MOD} K`, "Commands, conversations, settings and personas"],
   [`⇧ ${MOD} K`, "Switch persona"],
-  [`${MOD} \\`, "Conversation list"],
+  [`${MOD} \\`, "Goals and conversations"],
   [`${MOD} ,`, "Swan settings"],
   ["F2", "Rename the conversation"],
   ["?", "These shortcuts (in an empty box)"],

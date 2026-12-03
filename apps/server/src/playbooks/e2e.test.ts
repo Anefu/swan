@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ChatItem, GoalWaits, RunDetail, RunSummary, SessionSummary } from "@ph/shared";
+import type { ChatItem, RunDetail, RunSummary, SessionSummary } from "@ph/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const server = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -301,7 +301,5 @@ describe("playbooks end to end", () => {
     expect(execFileSync("git", ["-C", repo, "show", "proj-7:out.txt"]).toString()).toBe("right\n");
     // What the user said is consolidated into the persona's memory once the goal is over.
     await until(async () => (await api<unknown[]>("GET", "/api/personas/goals/memory")).length > 0, "the memory");
-    const w = await api<GoalWaits>("GET", "/api/goals/waits?days=7");
-    expect(w.rows.map((r) => [r.what, r.times])).toEqual(expect.arrayContaining([["Approve the plan", 1], ["Questions", 1]]));
   }, 60_000);
 });

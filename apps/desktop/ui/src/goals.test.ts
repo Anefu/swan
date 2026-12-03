@@ -1,6 +1,6 @@
 import type { RunSummary } from "@ph/shared";
 import { describe, expect, it } from "vitest";
-import { goalLine, groupGoals, inlineOptions } from "./goals";
+import { goalLine, groupGoals, matchesGoal } from "./goals";
 import { versionGap } from "./util";
 
 const now = Date.parse("2026-12-02T12:00:00Z");
@@ -9,7 +9,7 @@ const run = (id: string, o: Partial<RunSummary> = {}): RunSummary =>
   ({ id, kind: "playbook", playbook: "ticket-to-mr", inputs: {}, personaId: "p", status: "running", origin: { kind: "hand", label: "you" }, startedAt: ago(60), updatedAt: ago(1), goal: { title: id, stages: [], slot: 0 }, ...o }) as RunSummary;
 const need = (min: number, o: Partial<NonNullable<RunSummary["need"]>> = {}) => ({ id: "n", kind: "ask" as const, what: "Go?", since: ago(min), ...o });
 
-describe("the Goals screen", () => {
+describe("goals in the pane on the left", () => {
   it("puts what waits for you first, the longest wait on top, with other playbooks' questions", () => {
     const g = groupGoals(
       [run("a", { need: need(3), status: "waiting" }), run("b", { need: need(42), status: "waiting" }), run("plain", { goal: undefined, need: need(10), status: "waiting" }), run("quiet", { goal: undefined }), run("c"), run("d", { waitingOn: { what: "Ines", since: ago(5) }, status: "sleeping" }), run("turn", { kind: "turn", goal: undefined })],
@@ -20,9 +20,18 @@ describe("the Goals screen", () => {
     expect(g.others.map((r) => r.id)).toEqual(["d"]);
   });
 
-  it("keeps a week of finished goals, failures apart", () => {
+  it("keeps goals you paused apart, unless they need you", () => {
+    const g = groupGoals(
+      [run("a", { status: "paused", updatedAt: ago(9) }), run("b", { status: "paused", updatedAt: ago(2), waitingOn: { what: "Ines", since: ago(5) } }), run("error", { status: "paused", need: need(3, { kind: "paused" }) }), run("plain", { goal: undefined, status: "paused" }), run("c")],
+      now,
+    );
+    expect(g.hold.map((r) => r.id)).toEqual(["b", "a"]);
+    expect([g.you, g.working, g.others].map((l) => l.map((r) => r.id))).toEqual([["error"], ["c"], []]);
+  });
+
+  it("keeps this week's failures apart from what is over", () => {
     const g = groupGoals([run("old", { status: "done", endedAt: ago(60 * 24 * 8) }), run("x", { status: "done", endedAt: ago(60) }), run("y", { status: "stopped", endedAt: ago(5) }), run("bad", { status: "failed", endedAt: ago(9), inputs: { ticket: "z" } })], now);
-    expect(g.finished.map((r) => r.id)).toEqual(["y", "x"]);
+    expect(g.finished.map((r) => r.id)).toEqual(["y", "x", "old"]);
     expect(g.failed.map((r) => r.id)).toEqual(["bad"]);
     const again = groupGoals([run("bad", { status: "failed", endedAt: ago(9) }), run("again", { startedAt: ago(5) })], now);
     expect([again.failed.length, again.working.map((r) => r.id)]).toEqual([0, ["again"]]);
@@ -36,13 +45,13 @@ describe("the Goals screen", () => {
     expect(goalLine(run("a", { need: need(1, { kind: "approval", tool: "bash", what: "helm diff" }) }), c)).toBe("Run helm diff?");
     expect(goalLine(run("a", { status: "sleeping", waitingOn: { what: "!5 waiting for Ines", since: ago(1) }, wakeAt: ago(-60) }), c)).toBe("!5 waiting for Ines");
     expect(goalLine(run("a", { status: "paused" }), c)).toBe("Paused by you");
+    expect(goalLine(run("a", { status: "failed", statusDetail: "push\n\n… [412 characters truncated] …\n\nrejected" }), c)).toBe("push\n…\nrejected");
   });
 
-  it("offers answers in the row only when they are short and there is nothing to read", () => {
-    expect(inlineOptions(run("a", { need: need(1, { options: ["10 a second", "50 a second"] }) }))).toEqual(["10 a second", "50 a second"]);
-    expect(inlineOptions(run("a", { need: need(1, { options: ["Approve", "Send back"], detail: "the plan" }) }))).toBeNull();
-    expect(inlineOptions(run("a", { need: need(1, { options: ["a very long answer indeed", "another long answer"] }) }))).toBeNull();
-    expect(inlineOptions(run("a", { need: need(1, { kind: "stuck" }) }))).toBeNull();
+  it("finds a goal by its name, its ticket and what it was started with", () => {
+    const r = run("Retry payouts", { key: "PROJ-7", inputs: { ticket: "https://jira.example.com/browse/PROJ-7" } });
+    expect(["", "payout", "proj-7", "jira.example"].map((q) => matchesGoal(r, q))).toEqual([true, true, true, true]);
+    expect(matchesGoal(r, "ledger")).toBe(false);
   });
 });
 

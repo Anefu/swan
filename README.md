@@ -74,7 +74,7 @@ to use one of the persona's skills.
 
 - **Persona**: an agent set up for a kind of work, with its own model, instructions, folders,
   skills, credentials, allowed websites and permissions. A persona can have many conversations, which share its
-  memory and folders; long ones continue in a fresh context with a summary, and nothing is lost.
+  memory, tracker and folders; long ones continue in a fresh context with a summary, and nothing is lost.
 - **Folders**: the only parts of your Mac an agent sees, at `/workspace/<name>`. Swan refuses
   folders that would expose your whole home folder, system folders or its own data.
 - **Permissions**: per tool, `allow`, `ask` or `deny`, and for commands patterns such as `cd *` or
@@ -117,8 +117,10 @@ to use one of the persona's skills.
   the +/− button at the top right opens them. Each comes from a command in the sandbox (`git diff`,
   `git show`, `diff -u`), under the persona's rules for commands. They show what the agent chose to
   show, so treat them as a reading aid, not proof.
-- **Conversations**: ⌘\ shows the persona's conversations beside the one on screen (Active, Today,
-  Previous 7 days, Older), with what runs, what needs you and what's unread; ⌘N starts a new one
+- **The pane on the left** (⌘\): the persona's **Goals** and **Conversations**, each with a + to start one. Click a
+  name to fold it; the search (⌘J) covers both. The number at the top right counts what waits for you in any persona
+  and takes you there.
+- **Conversations** are listed as Active, Today, Previous 7 days and Older, with what runs, what needs you and what's unread; ⌘N starts a new one
   (or opens the one you haven't written in yet). Each row's ⋯ or right-click menu renames (F2, or
   double-click the title), forks, archives or deletes it. A delete can be undone: deleted
   conversations stay in Swan's trash for 30 days. **Fork** makes a copy to take in another
@@ -135,6 +137,10 @@ to use one of the persona's skills.
 - **Writing while it works**: Enter sends a message the agent reads before its next step; Tab keeps
   it until the turn ends, then starts a turn with it. Until it's read it waits, dimmed, with Edit and
   Remove; Stop (beside Send) puts it back in the message box.
+- **Tracker**: the merge requests, tickets, docs and deploys the agent creates or follows, with their status (in
+  progress, waiting, done, dropped), and each goal's merge request. Open it from the Overview. The search also covers
+  what is done, and an item leads back to the conversation or goal it came from. You can add items and change their
+  status too. Nothing is removed by itself.
 - **Schedules and watchers**: work that starts without you. See below.
 - **Playbooks**: procedures Swan runs step by step, the same way every time. See below.
 
@@ -175,6 +181,13 @@ watchers:
     every: 5m
     get: https://gitlab.example.com/api/v4/merge_requests?scope=all&state=opened&reviewer_username=me
     prompt: "You were asked to review {{item.title}} ({{item.web_url}}). Say what you would raise."
+
+  - name: mr-comments          # every MR in the tracker that is in progress or waiting (a goal follows its own)
+    every: 2m
+    forEach: { tracker: { kind: mr } }
+    get: "{{gitlabApi tracker.url}}/notes?sort=desc&per_page=50"   # githubApi for GitHub PRs
+    skip: { system: true }
+    prompt: "New comment on {{tracker.title}} from {{item.author.username}}: {{item.body}}"
 
 unattended:                    # what a triggered run may do; anything else that would ask is refused
                                # (always allowed: watch, and conversations(send); permissions.deny still wins)
@@ -238,8 +251,8 @@ for (;;) {
   hold), `"always"` waits for you, `"when-present"` asks if you're at Swan and otherwise follows
   `meta.whenAway` (`deny` by default).
 - **What you see**: the Runs card and pane, and a page per run: what it waits for you with, a box for comments, its steps
-  (one row per check-in for long runs), its state, which you can edit, Pause, Resume and Stop. `ask()` puts a question in
-  **Waiting for you** on the Goals screen, on the Dock icon and in a notification; a run a schedule or watcher started may
+  (one row per check-in for long runs), its state, which you can edit, Pause, Resume and Stop. `ask()` puts a yellow shield on
+  its row in the pane on the left, on the Dock icon and in a notification; a run a schedule or watcher started may
   ask for approvals while it acts on your answer.
 - **Writing one**: ask the persona. Its `playbooks` tool has the reference and an example, and checks a draft; it lands in
   `.swan/playbooks` of a project for you to approve. Or **Add** one in Settings, which starts from a goal.
@@ -252,8 +265,10 @@ The language, the runtime and the decisions behind them: [docs/design/playbooks.
 ### Goals
 
 A goal goes from a ticket (or a sentence) to a merge request without you in the message box. It is a
-playbook with `meta.goal`; write one that fits how you work, and Swan opens on the **Goals** screen:
-what waits for you (longest first), what is being worked on, and what waits on others.
+playbook with `meta.goal`; write one that fits how you work, and start one with the + beside
+**Goals** in the pane on the left (⇧⌘N). The list has what needs you first, then what is at work or waits on others with its
+stage, what you put **On hold** (Pause on its page), and what is finished. Goals are removed 60 days after they ended;
+their merge requests stay in the tracker.
 
 ```ts
 export const meta = {
@@ -312,8 +327,8 @@ for (;;) {
   the agent's.
 - **Comments** on a goal's page reach the agent at work before its next step, or the next agent that works;
   `comments()` returns what none has read. A goal's agent may also ask you something itself.
-- **While you're away** a goal waits where a conversation's agent would be refused: what needs your approval stays in
-  **Waiting for you**, except what `unattended.allow` permits, which goes ahead. New websites and credentials that
+- **While you're away** a goal waits where a conversation's agent would be refused: what needs your approval waits for
+  you, marked with a yellow shield, except what `unattended.allow` permits, which goes ahead. New websites and credentials that
   ask are still refused, because they hold a request open. "Allow for this goal" lasts until the goal ends.
 - **Errors** don't end a goal. It waits, and **Try again** repeats only the call that failed. After a mistake in the
   playbook, save a corrected version first: the goal goes on with it if it takes the same path up to there. A model
@@ -328,6 +343,17 @@ for (;;) {
   after the last of it and when the goal ends, unless `memory.autoDream` is off. Nothing is done when you said nothing.
   Agents save what tools showed them, and their own conclusions, without asking ("the e2e tests need a seeded
   database"); the goal's page lists it. To be asked, put `memory_propose` and `memory_update` in the persona's Ask list.
+- **Sub-agents**: an agent in a goal can hand parts of its work to sub-agents that work at the same time, and goes on with
+  their reports. The goal's page shows what each is doing, with Stop. They share the goal's checkout, for research and for
+  edits to separate files; for larger parts the agent gives one a branch and checkout of its own (`<goal's branch>--<task>`,
+  with `repo` only) and merges it. They have the goal's rules and permissions, hear your comments, and count towards its
+  limits. Four work at once, or what the persona's **Sub-agents** settings say (0: none). Models split work when it pays; to
+  insist, say so in the step's prompt ("give each service to its own sub-agent"). To keep them out of a step, give it
+  `tools` without `agent`. When your playbook knows the parts itself, `Promise.all` over `agent()` steps works too, in the
+  shared checkout.
+- **Models**: a step runs on the persona's model, or on its own: `agent({ model: "copilot/gpt-5", … })`, the provider's name in
+  Swan and the model's id. Its sub-agents use the same one unless the agent picks another for them. Steps that share a context
+  (`as`) should share a model too: a context can't go on in another one, so that agent starts fresh.
 - **`repo`** (a folder, from the persona's working directory) gives each goal a git worktree and branch of
   its own, in `<repo>/.swan/goals`, so goals don't touch each other's files or yours. It starts from the
   remote's default branch (or `base`), is named after the ticket (or `branch`), and goes when the goal ends unless it
@@ -335,9 +361,8 @@ for (;;) {
 - **Restarts**: questions keep waiting, an agent goes on where it was, and a check runs again. Any other
   command that was running waits for you to say Resume.
 - **Changes**: the goal's page shows what its branch changed so far; a comment on a line goes to the agent.
-- The tracker, `suggest()` and `decisions()` are gone since 0.7.1. A goal holds its ticket and its merge request, and `ask()`
-  asks. A playbook that still uses them waits and says what to write instead; what was in the tracker stays in
-  `~/.swan/tracker/`.
+- `suggest()` and `decisions()` are gone since 0.7.1: `ask()` asks. A playbook that still uses them waits and says what to
+  write instead.
 
 ## Models
 
@@ -434,7 +459,7 @@ Everything is in `~/.swan`:
 | `secrets.yaml`, `secrets.env` | Keys and credential values (readable only by you) |
 | `personas/<id>.yaml` | Personas (also editable in Settings) |
 | `personas/<id>/playbooks/` | A persona's playbooks |
-| `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash, how long runs waited for you |
+| `playbooks/` | Runs (`runs/<id>/`: their state, record and steps), approved versions by hash |
 | `skills/` | Skills |
 | `sessions/` | Conversations, and the hidden ones of runs (removed with their run 60 days after it ended) |
 | `memory/` | Each persona's memory |

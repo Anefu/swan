@@ -225,3 +225,6 @@ export function newerRun(have: RunSummary | undefined, incoming: RunSummary): Ru
   if (!have) return incoming;
   return Date.parse(have.updatedAt) > Date.parse(incoming.updatedAt) ? have : incoming;
 }
+
+/** Output shortened for an agent says how much is missing; a person only needs to see where. */
+export const readable = (s: string): string => s.replace(/\s*… \[\d+ characters truncated\] …\s*/g, (m) => (m.startsWith("\n") ? "\n…\n" : " … "));

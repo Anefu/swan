@@ -1,4 +1,5 @@
-import { inRail, shownSessionId, usePendingApprovals, useStore } from "../store";
+import { useMemo } from "react";
+import { inRail, shownSessionId, usePendingApprovals, useStore, waitingRuns } from "../store";
 import { cls } from "../util";
 import { api } from "../api";
 import { Counts } from "./ChangesPane";
@@ -13,6 +14,10 @@ import { isMac } from "./ui";
 export function Rail() {
   const { state, actions } = useStore();
   const approvals = usePendingApprovals();
+  // Anything of any persona that waits for you: decisions first, then goals with a question.
+  const runs = useMemo(() => waitingRuns(state).filter((r) => r.id !== state.runPage), [state.runs, state.runPage]); // eslint-disable-line react-hooks/exhaustive-deps
+  const waiting = approvals.length + runs.length;
+  const waitingText = runs.length ? `${waiting} waiting for you` : `${waiting} ${waiting === 1 ? "decision" : "decisions"} waiting`;
   const dock = state.ui.dock;
   const settingsDirty = Object.values(state.drafts).some((d) => JSON.stringify(d.base) !== JSON.stringify(d.draft) || d.newId);
   const overviewOn = inRail(dock);
@@ -25,16 +30,16 @@ export function Rail() {
   const changes = diffs?.[0]; // the newest
   return (
     <nav className="header-tools" aria-label="Panels">
-      {approvals.length > 0 && (
+      {waiting > 0 && (
         <button
           type="button"
           className="rail-btn attention"
-          aria-label={`${approvals.length} ${approvals.length === 1 ? "decision" : "decisions"} waiting. Review`}
-          title={`${approvals.length} ${approvals.length === 1 ? "decision" : "decisions"} waiting · Review`}
-          onClick={() => actions.jumpToApproval()}
+          aria-label={`${waitingText}. Review`}
+          title={`${waitingText} · Review`}
+          onClick={() => (approvals.length ? actions.jumpToApproval() : actions.openRun(runs[0]!.id))}
         >
           <IconShield size={18} />
-          <span className="rail-count">{approvals.length}</span>
+          <span className="rail-count">{waiting}</span>
         </button>
       )}
       {(changes || changesOn) && (

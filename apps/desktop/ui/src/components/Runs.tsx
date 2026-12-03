@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunIteration, type RunStep, type RunSummary } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
-import { cls, errorMessage, fmtDuration, relTime, useNow } from "../util";
+import { cls, errorMessage, fmtDuration, readable, relTime, useNow } from "../util";
 
 import { Card, CardHead, focusPaneHead, PaneHead } from "./Cards";
 import { renderItems } from "./Conversation";
@@ -216,6 +216,9 @@ function StepRow({ step, items, sessionId, persona }: { step: RunStep; items: Ch
   const [open, setOpen] = useState(false);
   const item = step.itemId ? items.find((it) => it.id === step.itemId) : undefined;
   const nested = item ? items.filter((it) => it.id === item.id || (it.kind === "tool_call" && it.parentId === item.id)) : [];
+  // And what the sub-agents it started did.
+  const helpers = new Set(nested.flatMap((it) => (it.id !== item?.id && it.kind === "tool_call" && it.name === "agent" ? [it.id] : [])));
+  if (helpers.size) nested.push(...items.filter((it) => it.kind === "tool_call" && !!it.parentId && helpers.has(it.parentId)));
   const meta =
     step.status === "waiting"
       ? step.kind === "sleep"
@@ -231,7 +234,7 @@ function StepRow({ step, items, sessionId, persona }: { step: RunStep; items: Ch
     <li className="run-step">
       <button type="button" className="run-step-line" aria-expanded={canOpen ? open : undefined} disabled={!canOpen} onClick={() => setOpen(!open)}>
         <span className="muted run-step-kind">{STEP_VERB[step.kind]}</span>
-        <span className={cls("grow", step.kind === "run" && "mono small")}>{step.label}</span>
+        <span className={cls("grow", step.kind === "run" && "mono small")}>{readable(step.label)}</span>
         <span className={cls("small", step.status === "waiting" && step.kind !== "sleep" ? "tone-attention" : step.status === "error" ? "tone-error" : "muted")}>{step.status === "error" && !meta ? "Failed" : meta}</span>
       </button>
       {open && (
@@ -239,7 +242,7 @@ function StepRow({ step, items, sessionId, persona }: { step: RunStep; items: Ch
           {nested.length > 0 ? (
             <div className="items">{renderItems(nested, sessionId, persona, null)}</div>
           ) : (
-            <pre className="code-plain">{step.detail}</pre>
+            <pre className="code-plain">{readable(step.detail!)}</pre>
           )}
         </div>
       )}

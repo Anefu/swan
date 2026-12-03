@@ -441,6 +441,7 @@ export function renderItems(all: ChatItem[], sid: string, persona: Parameters<ty
               sessionId={sid}
               persona={persona}
               subItems={childrenOf.get(t.id) ?? []}
+              nested={(childrenOf.get(t.id) ?? []).flatMap((c) => (c.name === "agent" ? (childrenOf.get(c.id) ?? []) : []))}
               oldestPendingId={oldestPendingId}
             />
           ) : (

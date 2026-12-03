@@ -20,8 +20,10 @@ import { PREAMBLE, SubAgent, forkMessages, refusedTool, type Outcome } from "./s
 import { CONNECTION_TOOLS, SessionCredentials } from "./session-credentials.js";
 import { envFile, fallbackWorkdir } from "../sandbox/layout.js";
 import { MEMORY_READ_TOOLS, memoryTools } from "./memory-tools.js";
+import { TRACKER_TOOLS, trackerTools } from "./tracker-tools.js";
 import { SCHEDULE_TOOLS, triggerTools } from "./trigger-tools.js";
 import { ASK_USER, askUserTool, questionResult, type AskInput } from "./ask-user.js";
+import type { TrackerStore } from "../tracker.js";
 import { parsePatch, summary as diffSummary, type DiffStore } from "../diffs.js";
 import { toHost, type SnapshotStore } from "../snapshots.js";
 import { resolveMentions, withMentions } from "../mentions.js";
@@ -34,7 +36,7 @@ import { agentHome, inWorkspace } from "../sandbox/layout.js";
 import { PermissionPolicy, type Evaluation } from "./permissions.js";
 import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
 import { isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
-import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ProviderRegistry, type SystemPrompt, type ToolUse, type TurnResult } from "./providers.js";
+import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ProviderRegistry, type SystemPrompt, type ToolUse, type TurnResult, troubleOf } from "./providers.js";
 import { z } from "zod";
 import { showDuration } from "../playbooks/spec.js";
 import { LiveOutputBuffer } from "./live-output.js";
@@ -49,7 +51,7 @@ const AGENT_TOOLS = new Set(["agent", "agent_message", "agent_status", "agent_st
 // A playbook's step can't use these: it has no conversation and nobody to delegate for.
 const NOT_IN_A_STEP = new Set([...AGENT_TOOLS, "ask_parent", CONVERSATIONS, PLAN]);
 // ...and has no use for these unless its playbook names them in `tools`.
-const NOT_FOR_A_STEP = new Set(["watch", ...SCHEDULE_TOOLS, PLAYBOOK_LIST, RUN_PLAYBOOK, SHOW_DIFF, CLEAR_DIFFS]);
+const NOT_FOR_A_STEP = new Set(["watch", ...SCHEDULE_TOOLS, ...TRACKER_TOOLS, PLAYBOOK_LIST, RUN_PLAYBOOK, SHOW_DIFF, CLEAR_DIFFS]);
 const HELD_SESSIONS = 3;
 /** Sends one chain of conversations may make, so two that keep replying to each other stop. */
 export const MAX_SEND_HOPS = 3;
@@ -69,6 +71,24 @@ type WhenAway = () => ApprovalBody | null;
 
 /** How long an `agent` call waits for the report before handing the agent off to the background. */
 const HANDOFF_MS = 15_000;
+
+interface HelperInput {
+  description: string;
+  prompt: string;
+  own_checkout?: boolean;
+  agent?: string;
+  model?: string;
+  effort?: Effort;
+}
+
+/** How long a goal's sub-agent waits when the model provider has trouble, before it gives up. */
+const HELPER_WAITS_MS = [60_000, 300_000, 900_000];
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<boolean>((res) => {
+    if (signal.aborted) return res(false);
+    const t = setTimeout(() => res(true), ms);
+    signal.addEventListener("abort", () => (clearTimeout(t), res(false)), { once: true });
+  });
 
 interface AgentEntry {
   sub: SubAgent;
@@ -91,6 +111,7 @@ export interface SessionDeps {
   skills: SkillRegistry;
   providers: ProviderRegistry;
   memory: MemoryStore;
+  tracker: TrackerStore;
   diffs: DiffStore;
   snapshots?: SnapshotStore; // file history for Keep / Undo and rewind
   siblingAtWork?: (sessionId: string, personaId: string) => boolean; // set by SessionManager
@@ -172,6 +193,7 @@ const SWAN_COMMANDS: SlashCommand[] = [
 const CONVERSATION_LINES = [
   "- When you need the user to choose before you can go on, use ask_user: it shows a card with options and waits for the answer.",
   "- Use schedule for reminders (\"remind me at 17:00\") and recurring checks, and watch to follow an API for new items.",
+  "- Use track for the merge requests, tickets, docs and deploys you create or are asked to follow, and keep their status current (tracker_list shows what is open).",
   "- After changing files, use show_diff so the user can review what changed. Show as many diffs as there are things to review.",
   "- For a task of three or more steps, use plan: list the steps first, then keep their status current as you work (one in progress at a time). Skip it for quick questions.",
   "- The user may send a new message while you work; it arrives with your tool results. Take it into account before your next step.",
@@ -273,6 +295,7 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is st
 /** Tools allowed when no rule of the persona's names them, with the rule shown on the call; each call is still checked. */
 function allowedByDefault(name: string): string | null {
   if (MEMORY_READ_TOOLS.has(name)) return "memory read";
+  if (TRACKER_TOOLS.has(name)) return "tracker";
   if (SCHEDULE_TOOLS.has(name)) return "schedule";
   if (name === ASK_USER) return "question";
   if (name === CLEAR_DIFFS) return "changes pane";
@@ -342,6 +365,7 @@ export class Session {
   private sharingNoticed = false;
   private lastActivity: { preview: string; reason?: string } | null = null; // the latest tool call, to explain a network request
   private agents = new Map<string, AgentEntry>();
+  private ownCheckouts = new Map<string, string>(); // a sub-agent's `agent` call -> the checkout it works in
   private loopRunning = false;
   private dreaming = false;
   private idleDream: ReturnType<typeof setTimeout> | null = null;
@@ -1970,6 +1994,7 @@ export class Session {
       ...builtinTools(),
       ...(skills ? [skillTool()] : []),
       ...memoryTools({ memory: this.deps.memory, personaId: this.personaId, items: () => this.items, itemsOf: (id) => this.deps.itemsOf?.(this.personaId, id) ?? null }),
+      ...trackerTools({ tracker: this.deps.tracker, personaId: this.personaId }),
       ...triggerTools({ personas: this.deps.personas, personaId: this.personaId }),
       ...this.conversationTools(),
       askUserTool(),
@@ -2018,12 +2043,12 @@ export class Session {
     }
   }
 
-  private toolCtx(signal: AbortSignal, toolUseId: string): ToolContext {
+  private toolCtx(signal: AbortSignal, toolUseId: string, parentId?: string): ToolContext {
     const cfg = this.deps.personas.get(this.personaId)?.config;
     return {
       runtime: this.deps.runtime,
       container: this.container!,
-      workdir: this.workdir,
+      workdir: (parentId && this.ownCheckouts.get(parentId)) || this.workdir,
       signal,
       outputLimit: this.deps.settings.toolOutputLimit,
       bashTimeoutMs: this.deps.settings.bashTimeoutMs,
@@ -2110,6 +2135,33 @@ export class Session {
     ];
   }
 
+  /** Which model a sub-agent runs on: the persona's choice for its name, or what its parent asked for. A string says why not. */
+  private async subagentModel(
+    i: { agent?: string; model?: string; effort?: Effort },
+    parent: { provider: string; id: string },
+  ): Promise<string | { name: string; fixed: boolean; model: { provider: string; id: string }; effort?: Effort }> {
+    const cfg = this.deps.personas.get(this.personaId)?.config;
+    const agents = cfg?.subagents?.agents ?? [];
+    const name = i.agent ?? "auto";
+    const named = name === "auto" ? undefined : agents.find((a) => a.name === name);
+    if (name !== "auto" && !named) return `No sub-agent named "${name}". This persona has ${agents.map((a) => a.name).join(", ") || "none"}; use "auto" to choose a model yourself.`;
+    const fixed = named && named.model !== "auto" ? named.model : undefined;
+    if (fixed && (i.model || i.effort)) return `"${name}" always runs on ${fixed}. Leave model and effort out, or use an auto sub-agent.`;
+    const spec = fixed ?? i.model;
+    let model = { provider: parent.provider, id: parent.id };
+    if (spec) {
+      const slash = spec.indexOf("/");
+      if (slash <= 0 || slash === spec.length - 1) return `model must be "provider/model", e.g. "${parent.provider}/${parent.id}".`;
+      model = { provider: spec.slice(0, slash), id: spec.slice(slash + 1) };
+    }
+    if (!this.deps.settings.providers[model.provider]) return `Provider "${model.provider}" is not defined in config.yaml.`;
+    if (!this.deps.providers.status().find((p) => p.name === model.provider)?.ready) return `Provider "${model.provider}" has no key, so it cannot run a sub-agent.`;
+    let effort = fixed ? cfg?.model?.effort : (i.effort ?? cfg?.model?.effort);
+    const option = (await this.deps.catalog.list().catch(() => [])).find((m) => m.provider === model.provider && m.id === model.id);
+    if (option && effort && !option.efforts.includes(effort)) effort = undefined; // the model takes no such setting
+    return { name, fixed: !!fixed, model, ...(effort ? { effort } : {}) };
+  }
+
   private async startAgent(
     i: { description: string; prompt: string; agent?: string; model?: string; effort?: Effort; context?: "brief" | "fork"; max_turns?: number; background?: boolean },
     ctx: ToolContext,
@@ -2119,23 +2171,9 @@ export class Session {
     const e = this.epoch!;
     const fail = (text: string): ToolOutput => ({ text, isError: true });
 
-    const name = i.agent ?? "auto";
-    const named = name === "auto" ? undefined : limits.agents.find((a) => a.name === name);
-    if (name !== "auto" && !named) return fail(`No sub-agent named "${name}". This persona has ${limits.agents.map((a) => a.name).join(", ") || "none"}; use "auto" to choose a model yourself.`);
-    const fixed = named && named.model !== "auto" ? named.model : undefined;
-    if (fixed && (i.model || i.effort)) return fail(`"${name}" always runs on ${fixed}. Leave model and effort out, or use an auto sub-agent.`);
-    const spec = fixed ?? i.model;
-    let model = { provider: e.model.provider, id: e.model.id };
-    if (spec) {
-      const slash = spec.indexOf("/");
-      if (slash <= 0 || slash === spec.length - 1) return fail(`model must be "provider/model", e.g. "${e.model.provider}/${e.model.id}".`);
-      model = { provider: spec.slice(0, slash), id: spec.slice(slash + 1) };
-    }
-    if (!this.deps.settings.providers[model.provider]) return fail(`Provider "${model.provider}" is not defined in config.yaml.`);
-    if (!this.deps.providers.status().find((p) => p.name === model.provider)?.ready) return fail(`Provider "${model.provider}" has no key, so it cannot run a sub-agent.`);
-    let effort = fixed ? cfg?.model?.effort : (i.effort ?? cfg?.model?.effort);
-    const option = (await this.deps.catalog.list().catch(() => [])).find((m) => m.provider === model.provider && m.id === model.id);
-    if (option && effort && !option.efforts.includes(effort)) effort = undefined; // the model takes no such setting
+    const pick = await this.subagentModel(i, e.model);
+    if (typeof pick === "string") return fail(pick);
+    const { name, fixed, model, effort } = pick;
     const maxTurns = Math.min(i.max_turns ?? DEFAULT_SUBAGENT_TURNS, limits.maxTurns);
     if (i.background) {
       const running = [...this.agents.values()].filter((a) => a.sub.active && a.sub.run.background).length;
@@ -2581,7 +2619,7 @@ export class Session {
       this.scriptCalls.set(tu.id, { signal: commandDone.signal, policy, unattended, parentId, tools, waits });
     }
     const watched = await this.beforeChange(tool.name, v.value);
-    const ctx = this.toolCtx(signal, tu.id);
+    const ctx = this.toolCtx(signal, tu.id, parentId);
     let live: LiveOutputBuffer | undefined;
     if (tool.name === "bash") {
       live = new LiveOutputBuffer((text, dropped) => this.deps.broadcast({ type: "item.output", sessionId: this.id, itemId: tu.id, text, dropped }), { values: this.liveRedactions() });
@@ -2801,7 +2839,14 @@ export class Session {
     if (!dir) return true;
     await this.ensureStarted();
     const q = `'${dir.replace(/'/g, `'"'"'`)}'`;
-    const r = await this.deps.runtime.execShell(this.container!, `[ -d ${q} ] || exit 0; cd ${q} && common=$(cd "$(git rev-parse --git-common-dir)" && pwd) && cd / && git --git-dir="$common" worktree remove ${force ? "--force " : ""}${q}`, { cwd: "/", timeoutMs: 120_000, maxOutput: 100_000 });
+    const r = await this.deps.runtime.execShell(this.container!, [
+        `[ -d ${q} ] || exit 0`,
+        `cd ${q} || exit 1`,
+        // Sub-agents' checkouts are beside it: the same holds for them, and what was merged needs no branch.
+        `for d in ${q}--*; do [ ! -d "$d" ] || git worktree remove ${force ? "--force " : ""}"$d" || exit 1; done`,
+        `top=$(git symbolic-ref --short HEAD 2>/dev/null) && git for-each-ref --format='%(refname:short)' "refs/heads/$top--*" | while read -r b; do git branch --quiet -d "$b" 2>/dev/null || :; done`,
+        `common=$(cd "$(git rev-parse --git-common-dir)" && pwd) && cd / && git --git-dir="$common" worktree remove ${force ? "--force " : ""}${q}`,
+      ].join("\n"), { cwd: "/", timeoutMs: 120_000, maxOutput: 100_000 });
     if (r.code !== 0) {
       log.info("playbooks", `kept ${dir}: ${r.stderr.trim().split("\n").at(-1) ?? ""}`);
       return false;
@@ -2942,6 +2987,8 @@ export class Session {
     unattended: boolean;
     signal: AbortSignal;
     overBudget: () => string | null;
+    /** Model turns the run has left; its sub-agents' count too. */
+    turnsLeft?: number;
     /**
      * Go on in the context an earlier step or try left, with a message; a fresh one when it can't be used.
      * `next`: the message is a new task for a named agent, which `brief` says in full.
@@ -2977,10 +3024,27 @@ export class Session {
         return f.name === ASK_USER ? { ...def, run: async (i) => (asking++, { text: await o.goal!.askUser(i as AskInput).finally(() => asking--) }) } : def;
       });
     if (o.tools && !all) defs = defs.filter((d) => o.tools!.includes(d.name) || d.name === ASK_USER);
+    let subTurns = 0;
+    let limit: string | null = null;
+    const over = (more = 0) => o.overBudget() ?? (o.turnsLeft !== undefined && turns + subTurns + more >= o.turnsLeft ? "the run's agent turns are used" : null);
+    let turns = 0;
+    const origin: Origin = { unattended: o.unattended, delivered: false, goal: !!o.goal };
+    const helpers = new Set<SubAgent>();
+    if (o.goal && (!o.tools || all || o.tools.includes("agent")) && (this.deps.personas.get(this.personaId)?.config?.subagents?.maxBackground ?? 4) > 0)
+      defs.push(
+        await this.stepHelpers({
+          model,
+          system: () => system,
+          defs: defs.filter((d) => d.name !== ASK_USER),
+          origin,
+          helpers,
+          over: () => (limit ??= over()),
+          turn: () => void subTurns++,
+        }),
+      );
     if (o.goal) defs.push(o.goal.stages);
     defs.push(o.resultTool);
     const it = this.stepItem("agent", { description: o.label, prompt: o.brief }, o.label);
-    const origin: Origin = { unattended: o.unattended, delivered: false, goal: !!o.goal };
     const maxTokens = this.deps.personas.get(this.personaId)?.config?.model?.maxTokens ?? DEFAULT_MAX_TOKENS;
     const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
     const messages: MessageParam[] = [];
@@ -2999,8 +3063,9 @@ export class Session {
       system = kept.system ?? e.frozen.system;
       messages.push(...structuredClone(kept.messages));
       const last = messages.at(-1)!;
-      if (last.role === "user") last.content = [...(typeof last.content === "string" ? [{ type: "text" as const, text: last.content }] : last.content), { type: "text", text: o.resume!.message }];
-      else messages.push({ role: "user", content: o.resume!.message });
+      const say = [o.resume!.message, this.lostReports(it, messages)].filter(Boolean).join("\n\n");
+      if (last.role === "user") last.content = [...(typeof last.content === "string" ? [{ type: "text" as const, text: last.content }] : last.content), { type: "text", text: say }];
+      else messages.push({ role: "user", content: say });
     } else if (o.resume && !kept) {
       // Nothing was kept: a named agent's first task, or a try cut off before its first turn.
       const { next, message } = o.resume;
@@ -3010,8 +3075,6 @@ export class Session {
     const fitting = await this.keepFitting({ label: o.label, model, messages, system: () => system, fresh });
     let spent = 0;
     const unread: string[] = [];
-    let limit: string | null = null;
-    let turns = 0;
     const id = randomId("ag_", 3);
     /** Work until it answers, ends or fails. */
     const attempt = async (): Promise<Outcome> => {
@@ -3019,7 +3082,7 @@ export class Session {
         { id, name: "playbook", model, auto: false, context: "brief", background: false, maxTurns: Math.max(1, o.maxTurns - turns), brief: o.label },
         {
           runTurn: async (r) => {
-            limit = o.overBudget();
+            limit = over(sub.run.turns);
             if (limit) throw new ProviderError(limit);
             void o.keep?.({ provider: model.provider, model: model.id, system, messages });
             const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
@@ -3067,7 +3130,10 @@ export class Session {
       };
       const timer = o.timeMs ? setInterval(look, Math.min(1000, Math.max(5, o.timeMs / 10))) : undefined;
       sub.steeredBy = "the user";
-      o.reachable?.((text) => sub.message(text) === "queued");
+      o.reachable?.((text) => {
+        for (const h of helpers) h.message(text);
+        return sub.message(text) === "queued";
+      });
       if (o.sessionKey) this.heldSessions = this.heldSessions.filter((k) => k !== `${this.id}:${o.sessionKey}`); // in use again
       if (o.unattended) this.unattendedSteps++;
       sub.start();
@@ -3103,19 +3169,222 @@ export class Session {
       if (it.agent) it.agent = { ...it.agent, state: "done" };
       finish("done", out.kind === "report" ? out.text : "Answered");
       await o.keep?.({ provider: model.provider, model: model.id, system, messages });
-      return { ok: true, turns, itemId: it.id, unread };
+      return { ok: true, turns: turns + subTurns, itemId: it.id, unread };
     }
     if (!limit && !o.signal.aborted && out.kind === "report" && turns >= o.maxTurns) limit = `the step's ${o.maxTurns} turns are used`;
     // Its context as it is now, for whoever goes on with it.
     if (!o.signal.aborted && messages.length) await o.keep?.({ provider: model.provider, model: model.id, system, messages });
     const fail = (error: string, why: "temporary" | "limit" | "stopped" | "failed") => {
       finish(why === "stopped" ? "interrupted" : "error", error);
-      return { ok: false as const, error, why, turns, itemId: it.id, unread };
+      return { ok: false as const, error, why, turns: turns + subTurns, itemId: it.id, unread };
     };
     if (limit) return fail(limit, "limit");
     if (o.signal.aborted || out.kind === "stopped") return fail("The step was stopped.", "stopped");
     if (out.kind === "error") return fail(out.text.replace(/^Sub-agent failed: /, ""), out.trouble === "temporary" ? "temporary" : "failed");
     return fail("The agent ended twice without a valid answer.", "failed");
+  }
+
+  /** Agents of a goal's agent, for work that splits: each call is one, several at once run side by side, and it waits for their reports. */
+  private async stepHelpers(o: { model: { provider: string; id: string }; system: () => SystemPrompt; defs: ToolDef[]; origin: Origin; helpers: Set<SubAgent>; over: () => string | null; turn: () => void }): Promise<ToolDef> {
+    const sub = this.deps.personas.get(this.personaId)?.config?.subagents;
+    const named = (sub?.agents ?? []).map((a) => `${a.name} (${a.model === "auto" ? "you choose model and effort" : a.model})`);
+    const own = !!this.summary.checkout;
+    return zodTool({
+      name: "agent",
+      description: [
+        "Start a sub-agent for one self-contained part of your task and get back its report. It has your tools, sandbox and rules. Call it several times in one response to have independent parts done at the same time: reading several areas, checking separate ideas, changing unrelated parts of the code. Do small or closely connected work yourself.",
+        "It sees only your prompt: say what the goal is, which files and facts matter, what it must not touch, and what to report.",
+        own
+          ? "Sub-agents share your checkout, so give each its own files, and commit and run the tests yourself once they are done. For larger parts that need their own commits, builds or tests, set own_checkout: it works on a branch of its own, started from your last commit (commit first what it needs), and you merge it."
+          : "Sub-agents share your working directory, so give each its own files.",
+        named.length ? `This persona's sub-agents: ${named.join("; ")}.` : "",
+        `At most ${sub?.maxBackground ?? 4} work at once; the others wait their turn.`,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      schema: z.object({
+        description: z.string().min(1).max(80).describe("3-6 word label shown to the user"),
+        prompt: z.string().min(1).describe("The task: goal, relevant paths and facts, and what to report back"),
+        ...(own ? { own_checkout: z.boolean().optional().describe("Work on a branch and checkout of its own, for you to merge") } : {}),
+        agent: z.string().optional().describe('A sub-agent of this persona, or "auto" (default)'),
+        model: z.string().optional().describe('"provider/model"; default: your own model'),
+        effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+      }),
+      preview: (i) => i.description,
+      primaryArg: (i) => i.description,
+      run: (i, ctx) => this.runHelper(i as HelperInput, ctx, o),
+    });
+  }
+
+  private async runHelper(i: HelperInput, ctx: ToolContext, o: Parameters<Session["stepHelpers"]>[0]): Promise<ToolOutput> {
+    const { subagents, model: personaModel } = this.deps.personas.get(this.personaId)?.config ?? {};
+    const pick = await this.subagentModel(i, o.model);
+    if (typeof pick === "string") return { text: pick, isError: true };
+    const { name, fixed, model, effort } = pick;
+    const free = await this.helperSlot(subagents?.maxBackground ?? 4, ctx.signal);
+    if (!free) return { text: "Stopped before it began.", isError: true };
+    let own: { dir: string; branch: string } | undefined;
+    let sub: SubAgent | undefined;
+    const stop = () => sub?.stop();
+    try {
+      if (i.own_checkout) own = await this.helperCheckout(i.description, ctx);
+      const brief = [
+        PREAMBLE(false, false),
+        own
+          ? `You have a checkout of your own at ${own.dir}, on branch ${own.branch}. It is your working directory, instead of the one named above. Dependencies and files git doesn't track may have to be set up in it first. Work only there, stay on that branch, and commit your work: only commits are taken over.`
+          : "Others may be at work in the same folder at this moment: change only the files your task is about, and leave commits, branches and stashes to the agent that started you.",
+        `# Your task\n${i.prompt}`,
+      ].join("\n\n");
+      const messages: MessageParam[] = [{ role: "user", content: brief }];
+      const system = o.system();
+      const fitting = await this.keepFitting({ label: i.description, model, messages, system: () => system, fresh: async (stands) => void messages.splice(0, messages.length, { role: "user", content: `${brief}\n\n# Where this stands\n${stands}` }) });
+      const maxTokens = personaModel?.maxTokens ?? DEFAULT_MAX_TOKENS;
+      const noop = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
+      const id = randomId("ag_", 3);
+      let waits = 0; // times it waited for the provider
+      let signal = ctx.signal;
+      sub = new SubAgent(
+        { id, name, model: { ...model, ...(effort ? { effort } : {}) }, auto: !fixed, context: "brief", background: false, helper: true, maxTurns: subagents?.maxTurns ?? 200, brief: i.prompt },
+        {
+          runTurn: async (r) => {
+            signal = r.signal;
+            const limit = o.over();
+            if (limit) throw new ProviderError(limit);
+            const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
+            o.turn();
+            waits = 0;
+            this.recordUsage(res, "subagent", r.model.provider, r.model.id);
+            fitting.measured(res);
+            this.persistSoon();
+            return res;
+          },
+          fit: fitting.fit,
+          refused: async (e) => {
+            if (await fitting.refused(e)) return true;
+            // A provider's trouble passes: its work isn't thrown away for it.
+            if (troubleOf(e) !== "temporary" || waits >= HELPER_WAITS_MS.length) return false;
+            return pause(HELPER_WAITS_MS[waits++]!, signal);
+          },
+          runTools: (uses, signal, tools) => this.runTools(uses, signal, ctx.toolUseId, tools, o.origin),
+          release: (key) => this.deps.providers.releaseSession(key),
+          outputLimit: this.deps.settings.toolOutputLimit,
+        },
+        system,
+        o.defs,
+        messages,
+        `${this.id}:sub:${id}`,
+        false,
+      );
+      const s = sub;
+      s.steeredBy = "the user";
+      const entry: AgentEntry = { sub: s, toolUseId: ctx.toolUseId, description: i.description, origin: o.origin };
+      this.agents.set(id, entry);
+      o.helpers.add(s);
+      s.onChange = () => this.patchAgentItem(entry, { agent: { ...s.run } });
+      ctx.signal.addEventListener("abort", stop, { once: true });
+      if (ctx.signal.aborted) stop();
+      s.start();
+      const out = await s.next();
+      o.helpers.delete(s);
+      this.agents.delete(id);
+      const said = out.kind === "stopped" ? "It was stopped before it finished; what it did so far is still there." : s.describe(out, i.description);
+      const text = [said, own ? await this.helperDone(own) : ""].filter(Boolean).join("\n\n");
+      const agent = { ...s.run };
+      return out.kind === "report" ? { text, itemPatch: { agent } } : { text, isError: true, itemPatch: { agent, status: out.kind === "stopped" ? "interrupted" : "error" } };
+    } catch (e) {
+      return { text: errMsg(e), isError: true };
+    } finally {
+      ctx.signal.removeEventListener("abort", stop);
+      this.ownCheckouts.delete(ctx.toolUseId);
+      free();
+    }
+  }
+
+  private helpersAtWork = 0;
+  private helperQueue: (() => void)[] = [];
+
+  /** Its turn to work, once fewer than `max` do; null when stopped while waiting. */
+  private async helperSlot(max: number, signal: AbortSignal): Promise<(() => void) | null> {
+    while (this.helpersAtWork >= max && !signal.aborted)
+      await new Promise<void>((res) => {
+        this.helperQueue.push(res);
+        signal.addEventListener("abort", () => res(), { once: true });
+      });
+    if (signal.aborted) return null;
+    this.helpersAtWork++;
+    return () => {
+      this.helpersAtWork--;
+      for (const go of this.helperQueue.splice(0)) go();
+    };
+  }
+
+  /**
+   * A worktree beside the goal's, on a branch from where the goal's is now. One that an agent with the same task left
+   * (Swan stopped, or it failed) is gone on with.
+   */
+  private async helperCheckout(description: string, ctx: ToolContext): Promise<{ dir: string; branch: string }> {
+    const goal = this.summary.checkout;
+    if (!goal) throw new Error("This goal has no checkout of its own (meta.goal.repo), so a sub-agent can't have one either.");
+    const slug = description.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40).replace(/-$/, "") || "part";
+    const taken = new Set(this.ownCheckouts.values());
+    let name = slug;
+    for (let n = 2; taken.has(`${goal}--${name}`); n++) name = `${slug}-${n}`;
+    const dir = `${goal}--${name}`;
+    this.ownCheckouts.set(ctx.toolUseId, dir);
+    const r = await this.deps.runtime.execShell(
+      this.container!,
+      [
+        "set -e",
+        `dir='${dir.replace(/'/g, `'"'"'`)}'; top=$(git symbolic-ref --short HEAD); b="$top--${name}"`,
+        "git worktree prune",
+        `if [ -d "$dir" ]; then :`,
+        `elif git show-ref --verify --quiet "refs/heads/$b"; then git worktree add --quiet "$dir" "$b" >&2`,
+        `else git worktree add --quiet --no-track -b "$b" "$dir" HEAD >&2; fi`,
+        // What the goal's branch has by now, when that is all that is missing.
+        `git -C "$dir" merge --ff-only --quiet "$top" >/dev/null 2>&1 || :`,
+        `git -C "$dir" symbolic-ref --short HEAD`,
+      ].join("\n"),
+      { cwd: goal, timeoutMs: 180_000, signal: ctx.signal, maxOutput: 100_000 },
+    );
+    const branch = r.stdout.trim().split("\n").at(-1);
+    if (r.code !== 0 || !branch) throw new Error(`Couldn't make a checkout for it: ${r.stderr.trim().split("\n").at(-1) || `git exited with ${r.code}`}`);
+    return { dir, branch };
+  }
+
+  /** Its checkout goes unless it left something uncommitted; its branch stays for the agent to merge. */
+  private async helperDone(own: { dir: string; branch: string }): Promise<string> {
+    const q = (x: string) => `'${x.replace(/'/g, `'"'"'`)}'`;
+    const r = await this.deps.runtime.execShell(
+      this.container!,
+      [
+        `n=$(git rev-list --count HEAD..${q(own.branch)}) || exit 1`,
+        `if [ -n "$(git -C ${q(own.dir)} status --porcelain)" ]; then echo "$n dirty"; exit; fi`,
+        `git worktree remove ${q(own.dir)} >&2 || { echo "$n dirty"; exit; }`,
+        `[ "$n" != 0 ] || git branch --quiet -d ${q(own.branch)} >&2 || :`,
+        `echo "$n clean"`,
+      ].join("\n"),
+      { cwd: this.summary.checkout!, timeoutMs: 120_000, maxOutput: 100_000 },
+    );
+    const [n, state] = r.stdout.trim().split(" ");
+    if (r.code !== 0) return `[Its checkout is ${own.dir}, on branch ${own.branch}.]`;
+    const commits = `${n} ${n === "1" ? "commit" : "commits"}`;
+    if (state === "dirty") return `[It left changes that aren't committed in ${own.dir}, on branch ${own.branch}${n === "0" ? "" : `, besides ${commits}`}. Take over what you need, then remove it with git worktree remove --force.]`;
+    return n === "0" ? "[It committed nothing on its branch, so there is nothing to merge.]" : `[Its work is on branch ${own.branch}: ${commits}. Merge it into yours (git merge ${own.branch}), settle conflicts, run the tests, then delete it (git branch -d).]`;
+  }
+
+  /** An agent cut off while its sub-agents worked never read their reports: those that were done needn't be done again. */
+  private lostReports(now: ChatItem, messages: MessageParam[]): string {
+    const steps = this.items.filter((x) => x.kind === "tool_call" && !x.parentId && x.name === "agent" && x.id !== now.id && x.inputPreview === (now.kind === "tool_call" ? now.inputPreview : ""));
+    const before = steps.at(-1);
+    if (!before) return "";
+    const read = new Set(messages.flatMap((m) => (Array.isArray(m.content) ? m.content.flatMap((b) => (b.type === "tool_result" ? [b.tool_use_id] : [])) : [])));
+    const lost = this.items.filter((x): x is Extract<ChatItem, { kind: "tool_call" }> => x.kind === "tool_call" && x.name === "agent" && x.parentId === before.id && !read.has(x.id));
+    if (!lost.length) return "";
+    return [
+      "# Sub-agents you had started",
+      "You haven't seen what became of them. Don't start again what is done.",
+      ...lost.map((x) => `## ${x.inputPreview}\n${x.status === "done" ? `Done. Its report:\n${truncateMiddle(x.output ?? "", 12_000)}` : `It didn't finish. Start it again with the same description${(x.input as { own_checkout?: boolean }).own_checkout ? " and own_checkout: it goes on in the checkout it had" : "; what it changed is still there"}.`}`),
+    ].join("\n\n");
   }
 
   private unattendedSteps = 0; // of a run nobody started by hand, at work now
@@ -3309,6 +3578,14 @@ export class SessionManager {
     deps.connections.on("needsSignIn", (conn) => {
       for (const s of this.sessions.values()) s.creds.onNeedsSignIn(conn);
     });
+  }
+
+  /** Which conversation of the persona has each of these items. */
+  conversationsOf(personaId: string, itemIds: string[]): Map<string, string> {
+    const want = new Set(itemIds);
+    const out = new Map<string, string>();
+    if (want.size) for (const s of this.sessions.values()) if (s.personaId === personaId && !s.summary.runId) for (const it of s.items) if (want.has(it.id) && !out.has(it.id)) out.set(it.id, s.id);
+    return out;
   }
 
   async loadAll() {

@@ -3235,6 +3235,140 @@ a.btn {
 .conv-group {
   padding: 14px 10px 4px;
 }
+/* Goals and Conversations: each name stays in view while its rows scroll. */
+.side-section + .side-section {
+  margin-top: 18px;
+}
+.side-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+  padding: 0 6px 0 10px;
+  background: var(--canvas);
+}
+.side-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.side-head h2 button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.side-head .goal-chev {
+  color: var(--ink-2);
+  opacity: 0;
+}
+.side-head:hover .goal-chev,
+.side-head h2 button:focus-visible .goal-chev,
+.side-head h2 button[aria-expanded="false"] .goal-chev {
+  opacity: 1;
+}
+.side-section .side-head + div > .conv-group:first-child,
+.side-section .side-head + div > section:first-child > .conv-group {
+  padding-top: 4px;
+}
+.conv-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+.conv-fold:hover {
+  color: var(--ink);
+}
+.goal-stage {
+  flex: none;
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tracker-search {
+  margin-bottom: 4px;
+}
+.tracked {
+  padding-top: 14px;
+}
+.tracked h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 400;
+}
+.tracked h3 button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+}
+.tracked h3 button:enabled {
+  cursor: pointer;
+}
+.tracked ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tracked li {
+  padding: 8px 0;
+}
+.tracked-head,
+.tracked-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.tracked-head a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.tracked-head a:hover {
+  text-decoration: underline;
+}
+.tracked-sub {
+  position: relative;
+  min-height: 24px;
+}
+.tracked-acts {
+  position: absolute;
+  right: 0;
+  top: -1px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 12px;
+  background: var(--canvas);
+  opacity: 0;
+}
+.tracked li:hover .tracked-acts,
+.tracked-acts:focus-within {
+  opacity: 1;
+}
+.tracked-acts select {
+  border: none;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
 .conv-row-wrap {
   position: relative;
 }
@@ -3251,9 +3385,6 @@ a.btn {
   font: inherit;
   text-align: left;
   cursor: pointer;
-}
-.conv-new {
-  color: var(--ink);
 }
 .conv-row:hover,
 .conv-row-wrap:hover .conv-row {
@@ -3285,8 +3416,10 @@ a.btn {
   margin: 0 1.5px;
   border-radius: 50%;
 }
-.conv-dot.attention {
-  background: var(--attention);
+.conv-needs {
+  flex: none;
+  display: inline-flex;
+  color: var(--attention);
 }
 .conv-dot.unread {
   background: var(--accent);
@@ -4496,35 +4629,7 @@ html[data-highlight="off"] .md .tok {
   margin-top: 8px;
 }
 
-/* ---------- Goals: the list, and a goal's page (docs/design/goals.md) ---------- */
-.goals-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 4px;
-  border: none;
-  background: none;
-  color: var(--ink-2);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  border-radius: var(--r-sm);
-}
-.goals-btn:hover,
-.goals-btn.is-on {
-  color: var(--ink);
-}
-.goals-count {
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--attention);
-  color: var(--accent-ink);
-  font-size: 12px;
-  line-height: 18px;
-  text-align: center;
-}
+/* ---------- Goals: starting one, and a goal's page (docs/design/goals.md) ---------- */
 /* Rows fit the space left beside the conversation list and the rail. */
 .goals-scroll {
   container: goals / inline-size;
@@ -4543,6 +4648,17 @@ html[data-highlight="off"] .md .tok {
   flex-direction: column;
   gap: 24px;
   font-size: 14px;
+}
+/* Where a new conversation's first lines would be: not in the corner, not in the way. */
+.goal-new {
+  max-width: 716px;
+  padding-top: min(22vh, 180px);
+  gap: 14px;
+}
+.goal-new h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
 }
 .goal-start {
   display: flex;
@@ -4594,128 +4710,28 @@ html[data-highlight="off"] .md .tok {
   opacity: 0;
   cursor: pointer;
 }
-.goal-sec {
-  display: flex;
-  justify-content: space-between;
-  font-size: 13px;
-  color: var(--ink-2);
-}
 .goals h2 {
   margin: 0;
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-2);
 }
-.goal-list,
 .goal-checks ul,
 .goal-history ol {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.goal-row {
-  display: flex;
-  align-items: center;
-  gap: 22px;
-  padding: 11px 0;
-}
-.goal-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.goal-name {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-.goal-open {
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-.goal-open,
 .goal-key,
-.goal-type,
 .goal-link-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.goal-open:hover {
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-}
 .goal-key {
   flex: none;
   max-width: 150px;
   font-size: 12px;
-}
-.goal-type {
-  flex: none;
-  max-width: 180px;
-  font-size: 12.5px;
-}
-.goal-line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13.5px;
-}
-.goal-acts {
-  flex: none;
-  display: flex;
-  gap: 6px;
-}
-.goal-track {
-  flex: none;
-  width: 96px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.goal-track-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  line-height: 1.2;
-  color: var(--ink-2);
-}
-.goal-segs {
-  display: flex;
-  gap: 3px;
-}
-.goal-seg {
-  flex: 1;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--line);
-}
-.goal-seg.is-done {
-  background: var(--ink-2);
-}
-.goal-seg.is-current {
-  background: var(--accent);
-}
-.goal-track.is-ask .is-current {
-  background: var(--attention);
-}
-.goal-time {
-  flex: none;
-  width: 44px;
-  font-size: 13px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 .goal-foot {
   display: flex;
@@ -4741,46 +4757,6 @@ html[data-highlight="off"] .md .tok {
 .goal-chev.is-open {
   transform: rotate(90deg);
 }
-.goal-waited {
-  position: relative;
-}
-.goal-waits {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  z-index: 20;
-  width: min(460px, calc(100vw - 56px));
-  padding: 10px 16px;
-  background: var(--raised);
-  border-radius: var(--r-lg);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.4);
-}
-.goal-waits table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13.5px;
-  font-variant-numeric: tabular-nums;
-}
-.goal-waits th {
-  font-weight: 500;
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-.goal-waits th,
-.goal-waits td {
-  padding: 6px 0 6px 14px;
-  text-align: right;
-  white-space: nowrap;
-}
-.goal-waits th:first-child,
-.goal-waits td:first-child {
-  max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding-left: 0;
-  text-align: left;
-}
-
 .goal-page {
   max-width: 816px;
   flex: 1 0 auto;
@@ -4895,13 +4871,6 @@ html[data-highlight="off"] .md .tok {
   max-height: 200px;
   resize: none;
 }
-.goal-review {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
 .changes-send {
   padding: 8px 16px;
   border-top: 1px solid var(--line);
@@ -4936,6 +4905,11 @@ html[data-highlight="off"] .md .tok {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+/* Under what the goal is doing, in line with its text. */
+.goal-helpers {
+  margin-top: -12px;
+  padding-left: 21px;
 }
 .goal-checks {
   padding-top: 12px;
@@ -5013,16 +4987,4 @@ html[data-highlight="off"] .md .tok {
   padding-top: 8px;
   padding-bottom: 20px;
   background: var(--canvas);
-}
-@container goals (max-width: 680px) {
-  .goal-name {
-    flex-wrap: wrap;
-  }
-  .goal-row {
-    flex-wrap: wrap;
-    gap: 8px 16px;
-  }
-  .goal-main {
-    flex-basis: 100%;
-  }
 }

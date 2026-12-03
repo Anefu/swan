@@ -109,7 +109,6 @@ describe("asking the user", () => {
     await done;
     expect(run.summary.result).toEqual({ option: "Send back", comment: "Keep the old field" });
     expect(run.summary.need).toBeUndefined();
-    expect(h.waits).toMatchObject([{ kind: "ask", what: "Approve the plan", runId: "run_1" }]);
   });
 
   it("asks again after a restart, since the same moment, and not what was answered", async () => {
@@ -121,7 +120,6 @@ describe("asking the user", () => {
     await h.until(() => one.summary.need?.what === "Two", "the second question");
     const since = one.summary.need!.since;
     one.detach();
-    expect(h.waits).toHaveLength(1);
     const two = await h.make();
     const done = two.start();
     await h.until(() => two.summary.need?.what === "Two", "the question again");
@@ -166,7 +164,6 @@ describe("asking the user", () => {
     expect(run.summary.need).toMatchObject({ id: "tu_1", kind: "approval", what: "helm diff x", tool: "bash" });
     run.approvalsChanged([]);
     expect(run.summary.need).toBeUndefined();
-    expect(h.waits).toMatchObject([{ kind: "approval", what: "helm diff", command: true }]);
     go();
     await done;
   });
