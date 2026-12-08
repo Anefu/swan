@@ -1,7 +1,7 @@
 import type { Effort } from "@ph/shared";
 import { DEFAULT_MODELS, canonicalModelId } from "./pricing.js";
 
-export type EvalWorkload = "swan-review" | "swan-memory" | "session-replay";
+export type EvalWorkload = "swan-review" | "swan-memory" | "session-replay" | "task-implement";
 export type EvalMode = "conversation" | "subagents" | "playbook";
 export type MatrixName = "smoke" | "models" | "rollover" | "memory" | "playbooks" | "effort" | "all";
 
@@ -186,19 +186,21 @@ export function buildMatrix(name: MatrixName, opts: MatrixOptions = {}): EvalCel
   ];
 }
 
-/** Build a matrix tailored for replaying a past conversation's user turns across Swan configs. */
-export function buildReplayMatrix(name: MatrixName, opts: MatrixOptions = {}): EvalCellConfig[] {
+/** Build a matrix tailored for replaying a past session or implementing a `--task` spec across Swan configs. */
+export function buildReplayMatrix(name: MatrixName, opts: MatrixOptions & { workload?: "session-replay" | "task-implement" } = {}): EvalCellConfig[] {
   const flagships = (opts.flagships?.length ? opts.flagships : [...DEFAULT_MODELS.flagships]).map(canonicalModelId);
   const workers = (opts.workers?.length ? opts.workers : [...DEFAULT_MODELS.workers]).map(canonicalModelId);
   const primaryFlagship = flagships[0]!;
   const primaryWorker = workers[0]!;
+  const workload = opts.workload ?? "session-replay";
+  const prefix = workload === "task-implement" ? "task" : "replay";
   const base = {
     ...BASE_CELL,
-    workload: "session-replay" as const,
+    workload,
     mode: "conversation" as const,
     ...(opts.effort ? { effort: opts.effort } : {}),
     ...(opts.maxTurns ? { maxTurns: opts.maxTurns } : {}),
-    ...(opts.creditLimit ? { creditLimit: opts.creditLimit } : {}),
+    ...(opts.creditLimit !== undefined ? { creditLimit: opts.creditLimit } : {}),
   };
 
   const cell = (id: string, matrix: MatrixName, description: string, patch: Partial<EvalCellConfig>): EvalCellConfig => ({
@@ -212,24 +214,47 @@ export function buildReplayMatrix(name: MatrixName, opts: MatrixOptions = {}): E
 
   if (name === "smoke") {
     return [
-      cell("replay-default", "smoke", `Replay with default settings (${primaryFlagship}, full@75%)`, {}),
-      cell("replay-minimal-med", "smoke", `Replay with minimal@75% + effort=medium (${primaryFlagship})`, { rolloverStrategy: "minimal", effort: "medium" }),
+      cell(`${prefix}-conv`, "smoke", `Single conversation on ${primaryFlagship}`, { mode: "conversation", maxTurns: opts.maxTurns ?? 25 }),
+      cell(`${prefix}-pb-mixed`, "smoke", `3-stage playbook (${primaryFlagship} plan/review + ${primaryWorker} implement, scoped)`, {
+        mode: "playbook",
+        flagshipModel: primaryFlagship,
+        workerModel: primaryWorker,
+        playbookScopedTools: true,
+        maxTurns: opts.maxTurns ?? 25,
+      }),
     ];
   }
 
   if (name === "models") {
+    const out: EvalCellConfig[] = [];
     const allModels = [...new Set([...flagships, ...workers])];
-    return allModels.map((m) => cell(`replay-${m}`, "models", `Replay on ${m}`, { flagshipModel: m }));
+    for (const m of allModels) {
+      out.push(cell(`${prefix}-conv-${m}`, "models", `Conversation on ${m}`, { mode: "conversation", flagshipModel: m }));
+    }
+    for (const f of flagships) {
+      for (const w of workers) {
+        if (f === w) continue;
+        out.push(
+          cell(`${prefix}-pb-${f}-w-${w}`, "models", `Playbook: ${f} plan/review + ${w} implement`, {
+            mode: "playbook",
+            flagshipModel: f,
+            workerModel: w,
+            playbookScopedTools: true,
+          }),
+        );
+      }
+    }
+    return out;
   }
 
   if (name === "rollover") {
     return [
-      cell("replay-full-75", "rollover", "rolloverStrategy=full @ 75% (64k cap)", { rolloverStrategy: "full", rolloverAt: 0.75, contextLimitTokens: 64_000, autoDream: true }),
-      cell("replay-minimal-75", "rollover", "rolloverStrategy=minimal @ 75% (64k cap)", { rolloverStrategy: "minimal", rolloverAt: 0.75, contextLimitTokens: 64_000, autoDream: true }),
-      cell("replay-retrieval-75", "rollover", "rolloverStrategy=retrieval @ 75% (64k cap)", { rolloverStrategy: "retrieval", rolloverAt: 0.75, contextLimitTokens: 64_000, autoDream: true }),
-      cell("replay-full-55", "rollover", "rolloverStrategy=full @ 55% (64k cap)", { rolloverStrategy: "full", rolloverAt: 0.55, contextLimitTokens: 64_000, autoDream: true }),
-      cell("replay-full-90", "rollover", "rolloverStrategy=full @ 90% (64k cap)", { rolloverStrategy: "full", rolloverAt: 0.9, contextLimitTokens: 64_000, autoDream: true }),
-      cell("replay-aux-worker", "rollover", `rolloverStrategy=full @ 75% with auxModel=${primaryWorker}`, {
+      cell(`${prefix}-full-75`, "rollover", "rolloverStrategy=full @ 75% (64k cap)", { rolloverStrategy: "full", rolloverAt: 0.75, contextLimitTokens: 64_000, autoDream: true }),
+      cell(`${prefix}-minimal-75`, "rollover", "rolloverStrategy=minimal @ 75% (64k cap)", { rolloverStrategy: "minimal", rolloverAt: 0.75, contextLimitTokens: 64_000, autoDream: true }),
+      cell(`${prefix}-retrieval-75`, "rollover", "rolloverStrategy=retrieval @ 75% (64k cap)", { rolloverStrategy: "retrieval", rolloverAt: 0.75, contextLimitTokens: 64_000, autoDream: true }),
+      cell(`${prefix}-full-55`, "rollover", "rolloverStrategy=full @ 55% (64k cap)", { rolloverStrategy: "full", rolloverAt: 0.55, contextLimitTokens: 64_000, autoDream: true }),
+      cell(`${prefix}-full-90`, "rollover", "rolloverStrategy=full @ 90% (64k cap)", { rolloverStrategy: "full", rolloverAt: 0.9, contextLimitTokens: 64_000, autoDream: true }),
+      cell(`${prefix}-aux-worker`, "rollover", `rolloverStrategy=full @ 75% with auxModel=${primaryWorker}`, {
         rolloverStrategy: "full",
         rolloverAt: 0.75,
         contextLimitTokens: 64_000,
@@ -241,28 +266,36 @@ export function buildReplayMatrix(name: MatrixName, opts: MatrixOptions = {}): E
 
   if (name === "memory") {
     return [
-      cell("replay-mem-off", "memory", "autoBrief=false, autoDream=false", { autoBrief: false, briefTokens: 0, autoDream: false }),
-      cell("replay-mem-500", "memory", "briefTokens=500, autoDream=true", { autoBrief: true, briefTokens: 500, autoDream: true }),
-      cell("replay-mem-1500", "memory", "briefTokens=1500, autoDream=true", { autoBrief: true, briefTokens: 1500, autoDream: true }),
-      cell("replay-mem-4000", "memory", "briefTokens=4000, autoDream=true", { autoBrief: true, briefTokens: 4000, autoDream: true }),
-      cell("replay-mem-aux-worker", "memory", `briefTokens=1500, auxModel=${primaryWorker}`, { autoBrief: true, briefTokens: 1500, autoDream: true, auxModel: primaryWorker }),
+      cell(`${prefix}-mem-off`, "memory", "autoBrief=false, autoDream=false", { autoBrief: false, briefTokens: 0, autoDream: false }),
+      cell(`${prefix}-mem-500`, "memory", "briefTokens=500, autoDream=true", { autoBrief: true, briefTokens: 500, autoDream: true }),
+      cell(`${prefix}-mem-1500`, "memory", "briefTokens=1500, autoDream=true", { autoBrief: true, briefTokens: 1500, autoDream: true }),
+      cell(`${prefix}-mem-4000`, "memory", "briefTokens=4000, autoDream=true", { autoBrief: true, briefTokens: 4000, autoDream: true }),
+      cell(`${prefix}-mem-aux-worker`, "memory", `briefTokens=1500, auxModel=${primaryWorker}`, { autoBrief: true, briefTokens: 1500, autoDream: true, auxModel: primaryWorker }),
     ];
   }
 
   if (name === "effort") {
     return [
-      cell("replay-effort-low", "effort", `${primaryFlagship} effort=low`, { effort: "low" }),
-      cell("replay-effort-medium", "effort", `${primaryFlagship} effort=medium`, { effort: "medium" }),
-      cell("replay-effort-high", "effort", `${primaryFlagship} effort=high`, { effort: "high" }),
+      cell(`${prefix}-effort-low`, "effort", `${primaryFlagship} effort=low`, { effort: "low" }),
+      cell(`${prefix}-effort-medium`, "effort", `${primaryFlagship} effort=medium`, { effort: "medium" }),
+      cell(`${prefix}-effort-high`, "effort", `${primaryFlagship} effort=high`, { effort: "high" }),
     ];
   }
 
   if (name === "playbooks") {
-    // Replayed conversations compare single-agent vs sub-agent context & tool output limit knobs.
     return [
-      cell("replay-default-30k", "playbooks", "Conversation default (toolOutputLimit=30k)", { toolOutputLimit: 30_000 }),
-      cell("replay-output-12k", "playbooks", "Tighter tool output cap (toolOutputLimit=12k)", { toolOutputLimit: 12_000 }),
-      cell("replay-output-60k", "playbooks", "Wider tool output cap (toolOutputLimit=60k)", { toolOutputLimit: 60_000 }),
+      cell(`${prefix}-baseline-conv`, "playbooks", `Single conversation on ${primaryFlagship}`, { mode: "conversation" }),
+      cell(`${prefix}-subagents-brief`, "playbooks", `Parallel sub-agents (brief) with ${primaryWorker}`, { mode: "subagents", workerModel: primaryWorker, subagentContext: "brief" }),
+      cell(`${prefix}-subagents-fork`, "playbooks", `Parallel sub-agents (fork) on ${primaryFlagship}`, { mode: "subagents", workerModel: primaryFlagship, subagentContext: "fork" }),
+      cell(`${prefix}-pb-fresh`, "playbooks", `Playbook: fresh steps on ${primaryFlagship}`, { mode: "playbook", workerModel: primaryFlagship, playbookSharedContext: false, playbookScopedTools: false }),
+      cell(`${prefix}-pb-shared-as`, "playbooks", `Playbook: shared context (as: builder) on ${primaryFlagship}`, { mode: "playbook", workerModel: primaryFlagship, playbookSharedContext: true, playbookScopedTools: false }),
+      cell(`${prefix}-pb-scoped`, "playbooks", `Playbook: fresh steps + scoped tools on ${primaryFlagship}`, { mode: "playbook", workerModel: primaryFlagship, playbookSharedContext: false, playbookScopedTools: true }),
+      cell(`${prefix}-pb-mixed`, "playbooks", `Playbook: ${primaryFlagship} plan/review + ${primaryWorker} implement (scoped)`, {
+        mode: "playbook",
+        workerModel: primaryWorker,
+        playbookSharedContext: false,
+        playbookScopedTools: true,
+      }),
     ];
   }
 
@@ -270,8 +303,69 @@ export function buildReplayMatrix(name: MatrixName, opts: MatrixOptions = {}): E
     ...buildReplayMatrix("models", opts),
     ...buildReplayMatrix("rollover", opts),
     ...buildReplayMatrix("memory", opts),
-    ...buildReplayMatrix("effort", opts).filter((c) => c.id !== "replay-effort-high"),
+    ...buildReplayMatrix("playbooks", opts).filter((c) => c.id !== `${prefix}-baseline-conv`),
+    ...buildReplayMatrix("effort", opts).filter((c) => c.id !== `${prefix}-effort-high`),
   ];
+}
+
+/** Format a task/session prompt for `subagents` mode so the main agent delegates parallel work. */
+export function taskSubagentPrompt(taskText: string, cell: EvalCellConfig): string {
+  const workerSpec = cell.workerModel ? `copilot/${cell.workerModel}` : "your own model";
+  return [
+    taskText,
+    "",
+    `Delegation strategy for this benchmark: break independent research or implementation parts into parallel \`agent\` sub-agent calls with \`context: "${cell.subagentContext}"\` and \`model: "${workerSpec}"\`, then integrate and verify their work yourself.`,
+  ].join("\n");
+}
+
+/** Generate a real 3-stage Swan TypeScript playbook (Plan -> Implement -> Review) for `--task` / `--session` playbooks. */
+export function taskPlaybookSource(cell: EvalCellConfig, taskText: string, checks: string[] = []): string {
+  const workerModel = cell.workerModel ?? cell.flagshipModel;
+  const scopedTools = cell.playbookScopedTools ? `, tools: ["read_file", "write_file", "edit_file", "list_dir", "grep", "bash"]` : "";
+  const asClause = cell.playbookSharedContext ? `, as: "builder"` : "";
+  const creditLimit = cell.creditLimit !== undefined ? `credits: ${cell.creditLimit}, ` : "";
+  const stepMaxTurns = Math.max(8, Math.floor(cell.maxTurns / 2));
+  const totalTurnsLimit = Math.max(cell.maxTurns, stepMaxTurns * 3);
+  const checkDecl = checks.length
+    ? `const check = {\n${checks.map((cmd, idx) => `  ${JSON.stringify(`Check ${idx + 1}`)}: () => run\`bash -lc \${${JSON.stringify(cmd)}}\``).join(",\n")}\n};\n`
+    : "";
+  const checkClause = checks.length ? ", check" : "";
+
+  const reviewStep = cell.playbookVerifyStage
+    ? `const review = await agent({
+  prompt: "Review the current git diff against the task requirements. Fix any bugs, missing edge cases, or unintended edits, then summarize what was implemented.",
+  sees: { task: ${JSON.stringify(taskText)}, plan: plan.plan, summary: impl.summary },
+  output: { summary: "string" },
+  model: "copilot/${cell.flagshipModel}"${scopedTools}${checkClause},
+  maxTurns: ${Math.max(6, Math.floor(stepMaxTurns / 2))}
+});
+return review.summary;`
+    : `return impl.summary;`;
+
+  return `export const meta = {
+  name: "cost-eval-task",
+  inputs: { target: "string" },
+  limits: { ${creditLimit}turns: ${totalTurnsLimit} }
+};
+
+${checkDecl}const plan = await agent({
+  prompt: "Inspect the repository and produce a concise, concrete implementation plan for the task. List the exact files to change.",
+  sees: { task: ${JSON.stringify(taskText)} },
+  output: { plan: "string", files: "string[]" }${asClause},
+  model: "copilot/${cell.flagshipModel}"${scopedTools},
+  maxTurns: ${Math.max(6, Math.floor(stepMaxTurns / 2))}
+});
+
+const impl = await agent({
+  prompt: "Implement the plan cleanly in the working directory. Run relevant tests/checks and keep changes minimal and well-tested.",
+  sees: { task: ${JSON.stringify(taskText)}, plan: plan.plan, files: plan.files },
+  output: { summary: "string" }${asClause},
+  model: "copilot/${workerModel}"${scopedTools}${checkClause},
+  maxTurns: ${stepMaxTurns}
+});
+
+${reviewStep}
+`;
 }
 
 export const SWAN_REVIEW_JSON_SPEC = [

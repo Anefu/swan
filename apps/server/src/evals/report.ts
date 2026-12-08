@@ -37,7 +37,7 @@ export function renderMarkdownReport(o: {
   lines.push(`- **Total Copilot AI credits spent**: ${fmtNum(totalCredits)}`);
   lines.push("");
 
-  const isTaskOrReplay = !!o.baseline || o.results.some((r) => r.cell.workload === "session-replay");
+  const isTaskOrReplay = !!o.baseline || o.results.some((r) => r.cell.workload === "session-replay" || r.cell.workload === "task-implement");
   if (isTaskOrReplay) {
     const b = o.baseline;
     const anyChecks = o.results.some((r) => r.checks && r.checks.length > 0);

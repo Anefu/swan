@@ -306,6 +306,13 @@ export async function runWorktreeChecks(worktreeDir: string, commands: string[],
   return out;
 }
 
+/** Compute the effective mid-cell credit cap from both --cell-credits and remaining --budget-credits. */
+export function effectiveCellCreditLimit(cellCreditLimit: number | undefined, budgetCredits: number | undefined, spentCredits: number): number | undefined {
+  const remaining = budgetCredits !== undefined ? Math.max(0.01, Number((budgetCredits - spentCredits).toFixed(4))) : undefined;
+  if (cellCreditLimit !== undefined && remaining !== undefined) return Math.min(cellCreditLimit, remaining);
+  return remaining ?? cellCreditLimit;
+}
+
 async function resolveTaskText(spec: string): Promise<string> {
   if (spec.startsWith("@") && spec.length > 1) return (await fs.readFile(path.resolve(spec.slice(1)), "utf8")).trim();
   return spec.trim();
@@ -318,7 +325,8 @@ function printDryRun(cells: EvalCellConfig[], ref: string) {
   for (const c of cells) {
     const roll = `${c.rolloverStrategy}@${Math.round(c.rolloverAt * 100)}% (${Math.round(c.contextLimitTokens / 1000)}k)`;
     const mem = c.autoBrief ? `brief=${c.briefTokens}, dream=${c.autoDream}, dist=${c.distractorMemories}` : `off, dream=${c.autoDream}`;
-    const pb = c.mode === "playbook" ? `${c.playbookSharedContext ? "as:reviewer" : "fresh"}, ${c.playbookScopedTools ? "scoped-tools" : "all-tools"}` : c.mode === "subagents" ? `ctx=${c.subagentContext}` : "—";
+    const asName = c.workload === "swan-review" ? "as:reviewer" : "as:builder";
+    const pb = c.mode === "playbook" ? `${c.playbookSharedContext ? asName : "fresh"}, ${c.playbookScopedTools ? "scoped-tools" : "all-tools"}` : c.mode === "subagents" ? `ctx=${c.subagentContext}` : "—";
     console.log(`| ${c.id} | ${c.mode} | ${c.workload} | ${c.flagshipModel} | ${c.workerModel ?? "—"} | ${c.auxModel ?? "—"} | ${roll} | ${mem} | ${pb} |`);
   }
   console.log("");
@@ -393,13 +401,16 @@ async function main() {
   }
 
   const isReplayOrTask = !!(opts.replaySession || opts.taskSpec);
-  let cells = (isReplayOrTask ? buildReplayMatrix : buildMatrix)(opts.matrix, {
+  const matrixOpts = {
     flagships,
     workers,
     effort: opts.effort,
     maxTurns: opts.maxTurns,
     creditLimit: opts.cellCreditLimit,
-  });
+  };
+  let cells = isReplayOrTask
+    ? buildReplayMatrix(opts.matrix, { ...matrixOpts, workload: opts.taskSpec ? "task-implement" : "session-replay" })
+    : buildMatrix(opts.matrix, matrixOpts);
   if (opts.only?.length) cells = cells.filter((c) => opts.only!.includes(c.id));
   if (!cells.length) throw new Error("no eval cells matched");
 
@@ -425,15 +436,20 @@ async function main() {
   let totalCredits = 0;
 
   const runOneCell = async (cell: EvalCellConfig, trial: number, dir: string) => {
-    console.log(`\n▶ [${results.length + 1}/${cells.length * opts.trials}] ${cell.id}${opts.trials > 1 ? ` (trial ${trial})` : ""}: ${cell.description}`);
+    const effectiveLimit = effectiveCellCreditLimit(cell.creditLimit, opts.budgetCredits, totalCredits);
+    const boundedCell: EvalCellConfig = effectiveLimit !== undefined ? { ...cell, creditLimit: effectiveLimit } : cell;
+    console.log(
+      `\n▶ [${results.length + 1}/${cells.length * opts.trials}] ${cell.id}${opts.trials > 1 ? ` (trial ${trial})` : ""}: ${cell.description}${effectiveLimit !== undefined ? ` [cap ${effectiveLimit.toFixed(1)} cr]` : ""}`,
+    );
     const res = (await runWorker({
-      cell,
+      cell: boundedCell,
       trial,
       worktreeDir: dir,
       workspaceMode: writeMode ? "rw" : "ro",
       runtime: opts.runtime,
       judgeModel: opts.judgeModel,
       ...(replayTurns ? { replayTurns } : {}),
+      ...(opts.checks.length ? { checks: opts.checks } : {}),
     })) as CellRunResult;
 
     if (writeMode) {
@@ -450,7 +466,7 @@ async function main() {
       `${res.cost.totals.credits.toFixed(2)} credits`,
       `${res.cost.totals.requests} reqs`,
     ];
-    if (cell.workload === "session-replay") parts.push(`${res.replayTurnsCompleted ?? 0}/${replayTurns?.length ?? 0} turns`);
+    if (cell.workload === "session-replay" || cell.workload === "task-implement") parts.push(`${res.replayTurnsCompleted ?? 0}/${replayTurns?.length ?? 0} turns`);
     else if (res.grade) parts.push(`${res.grade.verifiedFindings}/${res.grade.uniqueFindings} verified`);
     if (res.checks?.length) parts.push(`${res.checks.filter((c) => c.passed).length}/${res.checks.length} checks`);
     if (res.diff) parts.push(res.diff.summary);
@@ -465,22 +481,22 @@ async function main() {
 
   if (opts.workspaceDir) {
     const resolved = path.resolve(opts.workspaceDir);
-    for (const cell of cells) {
+    outerWs: for (const cell of cells) {
       for (let trial = 1; trial <= opts.trials; trial++) {
         if (opts.budgetCredits !== undefined && totalCredits >= opts.budgetCredits) {
           console.log(`Stopping: cumulative credits (${totalCredits.toFixed(2)}) reached --budget-credits (${opts.budgetCredits}).`);
-          break;
+          break outerWs;
         }
         await runOneCell(cell, trial, resolved);
       }
     }
   } else if (writeMode) {
     // Write mode: every cell/trial gets its own fresh disposable worktree so edits never leak between cells.
-    for (const cell of cells) {
+    outerRw: for (const cell of cells) {
       for (let trial = 1; trial <= opts.trials; trial++) {
         if (opts.budgetCredits !== undefined && totalCredits >= opts.budgetCredits) {
           console.log(`Stopping: cumulative credits (${totalCredits.toFixed(2)}) reached --budget-credits (${opts.budgetCredits}).`);
-          break;
+          break outerRw;
         }
         await withPinnedWorktree(repoDir, opts.ref, async (wtDir) => runOneCell(cell, trial, wtDir));
       }
@@ -488,11 +504,11 @@ async function main() {
   } else {
     // Read-only mode: one shared pinned worktree is safe and faster.
     await withPinnedWorktree(repoDir, opts.ref, async (wtDir) => {
-      for (const cell of cells) {
+      outerRo: for (const cell of cells) {
         for (let trial = 1; trial <= opts.trials; trial++) {
           if (opts.budgetCredits !== undefined && totalCredits >= opts.budgetCredits) {
             console.log(`Stopping: cumulative credits (${totalCredits.toFixed(2)}) reached --budget-credits (${opts.budgetCredits}).`);
-            break;
+            break outerRo;
           }
           await runOneCell(cell, trial, wtDir);
         }

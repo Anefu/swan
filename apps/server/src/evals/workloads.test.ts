@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parsePlaybook } from "../playbooks/source.js";
+import { effectiveCellCreditLimit } from "./cli.js";
 import { renderMarkdownReport } from "./report.js";
-import { buildMatrix, reviewPlaybookSource, reviewPromptForCell } from "./workloads.js";
+import { buildMatrix, buildReplayMatrix, reviewPlaybookSource, reviewPromptForCell, taskPlaybookSource, taskSubagentPrompt } from "./workloads.js";
 import { summarizeTraces } from "./metrics.js";
 import type { CellRunResult } from "./worker.js";
 
@@ -86,5 +87,37 @@ describe("cost-eval matrices, playbooks, and reporting", () => {
     expect(md).toContain("`smoke-conv`");
     expect(md).toContain("Batch disk writes");
     expect(md).toContain("apps/server/src/usage.ts:75-82");
+  });
+
+  it("derives mid-cell credit caps from remaining --budget-credits and --cell-credits", () => {
+    expect(effectiveCellCreditLimit(undefined, 50, 0)).toBe(50);
+    expect(effectiveCellCreditLimit(undefined, 50, 32.5)).toBe(17.5);
+    expect(effectiveCellCreditLimit(15, 50, 0)).toBe(15);
+    expect(effectiveCellCreditLimit(15, 50, 42)).toBe(8);
+    expect(effectiveCellCreditLimit(15, undefined, 20)).toBe(15);
+    expect(effectiveCellCreditLimit(undefined, undefined, 20)).toBeUndefined();
+  });
+
+  it("builds real conversation, subagents, and 3-stage playbook cells for --task / --session playbooks", async () => {
+    const cells = buildReplayMatrix("playbooks", { workload: "task-implement", creditLimit: 20, maxTurns: 24 });
+    expect(cells.map((c) => c.mode)).toEqual(["conversation", "subagents", "subagents", "playbook", "playbook", "playbook", "playbook"]);
+
+    const pbFresh = cells.find((c) => c.id === "task-pb-fresh")!;
+    const pbShared = cells.find((c) => c.id === "task-pb-shared-as")!;
+    const pbMixed = cells.find((c) => c.id === "task-pb-mixed")!;
+    const subBrief = cells.find((c) => c.id === "task-subagents-brief")!;
+
+    expect(taskSubagentPrompt("Implement feature X", subBrief)).toContain('context: "brief"');
+
+    for (const c of [pbFresh, pbShared, pbMixed]) {
+      const src = taskPlaybookSource(c, "Implement feature X", ["pnpm typecheck", "pnpm test"]);
+      expect(src).toContain("credits: 20");
+      expect(src).toContain("const check =");
+      if (c.playbookSharedContext) expect(src).toContain('as: "builder"');
+      if (c.playbookScopedTools) expect(src).toContain('tools: ["read_file", "write_file", "edit_file", "list_dir", "grep", "bash"]');
+      const parsed = await parsePlaybook(src);
+      expect(parsed.meta.name).toBe("cost-eval-task");
+      expect(parsed.meta.limits.credits).toBe(20);
+    }
   });
 });

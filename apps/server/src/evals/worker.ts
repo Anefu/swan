@@ -12,7 +12,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
-import { ProviderRegistry, type TurnTrace } from "../agent/providers.js";
+import { ProviderError, ProviderRegistry, type TurnTrace } from "../agent/providers.js";
 import { SessionManager, type Presence } from "../agent/session.js";
 import { AttachmentStore } from "../attachments.js";
 import { ModelCatalog } from "../catalog.js";
@@ -40,7 +40,7 @@ import { gradeReviewDeterministically, judgeReviewWithModel, type DeterministicG
 import { summarizeTraces, type CostSummary } from "./metrics.js";
 import { resolveCopilotModel } from "./pricing.js";
 import type { ReplayTurn } from "./replay.js";
-import { reviewPlaybookSource, reviewPromptForCell, swanMemoryConventions, swanMemoryFollowupPrompt, type EvalCellConfig } from "./workloads.js";
+import { reviewPlaybookSource, reviewPromptForCell, swanMemoryConventions, swanMemoryFollowupPrompt, taskPlaybookSource, taskSubagentPrompt, type EvalCellConfig } from "./workloads.js";
 
 export interface WorkerInput {
   cell: EvalCellConfig;
@@ -51,6 +51,7 @@ export interface WorkerInput {
   judgeModel?: string;
   listModelsOnly?: boolean;
   replayTurns?: ReplayTurn[];
+  checks?: string[];
 }
 
 export interface CheckOutcome {
@@ -192,8 +193,8 @@ async function main() {
     description: cell.description,
     model: { provider: "copilot", id: resolvedModels.flagship, ...(cell.effort ? { effort: cell.effort } : {}) },
     instructions:
-      cell.workload === "session-replay"
-        ? "You are working autonomously in a headless replay evaluation. Proceed using your best engineering judgement without waiting on human answers."
+      cell.workload === "session-replay" || cell.workload === "task-implement"
+        ? "You are working autonomously in a headless implementation benchmark. Proceed using your best engineering judgement without waiting on human answers."
         : "You are a thorough senior engineer auditing the Swan codebase. Always verify file paths, line numbers, and symbols before citing them.",
     folders: [{ path: worktreeDir, mount: "/workspace/swan", mode: input.workspaceMode ?? "ro" }],
     skills: [],
@@ -233,11 +234,37 @@ async function main() {
 
   const traces: TurnTrace[] = [];
   let creditsSoFar = 0;
+  let requestsSoFar = 0;
   let budgetHit = false;
+  let turnLimitHit = false;
+  let activeSessionId: string | null = null;
+  let runsRef: RunManager | null = null;
+  let sessionsRef: SessionManager | null = null;
+
+  // Hard turn ceiling across the whole cell so a single conversation can never run 100+ turns past maxTurns.
+  const hardRequestCap = cell.mode === "playbook" ? Math.max(cell.maxTurns * 3, 24) : cell.maxTurns;
+
+  // Pre-turn guard: refuse to dispatch any further model call once creditLimit or hardRequestCap is reached.
+  const origRunTurn = providers.runTurn.bind(providers);
+  providers.runTurn = async (provider, req, cb) => {
+    if (budgetHit) throw new ProviderError(`cell credit limit (${cell.creditLimit}) reached`, "quota");
+    if (turnLimitHit) throw new ProviderError(`cell turn limit (${hardRequestCap}) reached`, "quota");
+    return origRunTurn(provider, req, cb);
+  };
+
   const stopTracing = providers.onTrace((ev) => {
     traces.push(ev);
+    requestsSoFar += 1;
     if (ev.credits) creditsSoFar += ev.credits;
-    if (cell.creditLimit !== undefined && creditsSoFar >= cell.creditLimit) budgetHit = true;
+    if (cell.creditLimit !== undefined && creditsSoFar >= cell.creditLimit) {
+      budgetHit = true;
+      runsRef?.stopAll();
+      if (activeSessionId) sessionsRef?.get(activeSessionId)?.interrupt();
+    } else if (requestsSoFar >= hardRequestCap) {
+      turnLimitHit = true;
+      runsRef?.stopAll();
+      if (activeSessionId) sessionsRef?.get(activeSessionId)?.interrupt();
+    }
   });
 
   const sessions = new SessionManager({
@@ -260,12 +287,14 @@ async function main() {
     broadcast: () => {},
     onApprovalsChanged: () => {},
   });
+  sessionsRef = sessions;
 
   const playbooks = new PlaybookLibrary(personas);
   const runs = new RunManager(
     playbooks,
     new SessionRunHosts(sessions, () => {}),
   );
+  runsRef = runs;
   usage.on("recorded", (e) => runs.recordUsage(e.sessionId, e.costUsd, e.ts, e.credits));
 
   let status: CellRunResult["status"] = "ok";
@@ -296,26 +325,58 @@ async function main() {
       ...(resolvedModels.worker ? { workerModel: resolvedModels.worker } : {}),
     };
 
-    if (cell.workload === "session-replay") {
+    const isTaskOrReplay = cell.workload === "session-replay" || cell.workload === "task-implement";
+    if (isTaskOrReplay && cell.mode === "playbook") {
       const turns = input.replayTurns ?? [];
-      if (!turns.length) throw new Error("session-replay cell received no replayTurns");
+      if (!turns.length) throw new Error(`${cell.workload} playbook cell received no prompt/turns`);
+      const combinedTask = turns.length === 1 ? turns[0]!.text : turns.map((t, i) => `User turn ${i + 1}:\n${t.text}`).join("\n\n");
+      const source = taskPlaybookSource(effectiveCell, combinedTask, input.checks ?? []);
+      await playbooks.save(personaId, "cost-eval-task", source);
+      const started = await runs.start(personaId, "cost-eval-task", { target: "task" }, { kind: "hand", label: cell.id });
+      const finished = await Promise.race([
+        runs.waitFor(started.id),
+        sleep(cell.timeoutMs).then(() => {
+          runs.stopAll();
+          throw new Error(`playbook timed out after ${Math.round(cell.timeoutMs / 1000)}s`);
+        }),
+      ]);
+      if (finished.status !== "done") {
+        status = budgetHit ? "budget_exceeded" : "error";
+        error = budgetHit
+          ? `cell credit limit (${cell.creditLimit}) reached (${creditsSoFar.toFixed(2)} cr)`
+          : turnLimitHit
+            ? `cell turn limit (${hardRequestCap}) reached`
+            : (finished.statusDetail ?? `playbook ended with status ${finished.status}`);
+      } else {
+        replayTurnsCompleted = turns.length;
+      }
+      outputText = typeof finished.result === "string" ? finished.result : JSON.stringify(finished.result ?? "");
+    } else if (isTaskOrReplay) {
+      const turns = input.replayTurns ?? [];
+      if (!turns.length) throw new Error(`${cell.workload} cell received no replayTurns`);
       const s = sessions.create(personaId, cell.id);
+      activeSessionId = s.id;
       replayTurnsCompleted = 0;
       const outputs: string[] = [];
       const perTurnTimeout = Math.max(60_000, Math.floor(cell.timeoutMs / Math.max(1, turns.length)));
-      for (const turn of turns) {
-        if (budgetHit) break;
-        await s.sendMessage(turn.text);
-        const turnOut = await waitForSessionIdle(sessions, s.id, perTurnTimeout, () => budgetHit);
+      for (let idx = 0; idx < turns.length; idx++) {
+        if (budgetHit || turnLimitHit) break;
+        const prompt = idx === 0 && cell.mode === "subagents" ? taskSubagentPrompt(turns[idx]!.text, effectiveCell) : turns[idx]!.text;
+        await s.sendMessage(prompt);
+        const turnOut = await waitForSessionIdle(sessions, s.id, perTurnTimeout, () => budgetHit || turnLimitHit);
         outputs.push(turnOut);
-        if (!budgetHit) replayTurnsCompleted += 1;
+        if (!budgetHit && !turnLimitHit) replayTurnsCompleted += 1;
       }
-      if (cell.autoDream && !budgetHit) await s.dream();
+      if (cell.autoDream && !budgetHit && !turnLimitHit) await s.dream();
       await s.stop();
+      activeSessionId = null;
       outputText = outputs.at(-1) ?? "";
       if (budgetHit) {
         status = "budget_exceeded";
-        error = `cell credit limit (${cell.creditLimit}) reached after ${replayTurnsCompleted}/${turns.length} turns`;
+        error = `cell credit limit (${cell.creditLimit}) reached (${creditsSoFar.toFixed(2)} cr) after ${replayTurnsCompleted}/${turns.length} turns`;
+      } else if (turnLimitHit) {
+        status = "budget_exceeded";
+        error = `cell turn limit (${hardRequestCap}) reached after ${replayTurnsCompleted}/${turns.length} turns`;
       }
     } else if (cell.mode === "playbook") {
       const source = reviewPlaybookSource(effectiveCell);
@@ -324,53 +385,70 @@ async function main() {
       const finished = await Promise.race([
         runs.waitFor(started.id),
         sleep(cell.timeoutMs).then(() => {
+          runs.stopAll();
           throw new Error(`playbook timed out after ${Math.round(cell.timeoutMs / 1000)}s`);
         }),
       ]);
       if (finished.status !== "done") {
         status = budgetHit ? "budget_exceeded" : "error";
-        error = finished.statusDetail ?? `playbook ended with status ${finished.status}`;
+        error = budgetHit
+          ? `cell credit limit (${cell.creditLimit}) reached (${creditsSoFar.toFixed(2)} cr)`
+          : turnLimitHit
+            ? `cell turn limit (${hardRequestCap}) reached`
+            : (finished.statusDetail ?? `playbook ended with status ${finished.status}`);
       }
       outputText = typeof finished.result === "string" ? finished.result : JSON.stringify(finished.result ?? "");
     } else if (cell.workload === "swan-memory") {
       // Session 1: brief discovery + user correction, then /dream if enabled.
       const s1 = sessions.create(personaId, `${cell.id}-seed`);
+      activeSessionId = s1.id;
       await s1.sendMessage("Remember: when auditing Swan UI, always check keyboard focus rings and never introduce new CSS colour variables outside apps/desktop/ui/src/styles.css. Acknowledge briefly.");
-      await waitForSessionIdle(sessions, s1.id, Math.min(cell.timeoutMs, 120_000), () => budgetHit);
-      if (cell.autoDream && !budgetHit) await s1.dream();
+      await waitForSessionIdle(sessions, s1.id, Math.min(cell.timeoutMs, 120_000), () => budgetHit || turnLimitHit);
+      if (cell.autoDream && !budgetHit && !turnLimitHit) await s1.dream();
       await s1.stop();
+      activeSessionId = null;
 
       // Session 2: fresh conversation relying on memory brief.
-      if (!budgetHit) {
+      if (!budgetHit && !turnLimitHit) {
         const s2 = sessions.create(personaId, `${cell.id}-eval`);
+        activeSessionId = s2.id;
         await s2.sendMessage(swanMemoryFollowupPrompt());
-        outputText = await waitForSessionIdle(sessions, s2.id, cell.timeoutMs, () => budgetHit);
+        outputText = await waitForSessionIdle(sessions, s2.id, cell.timeoutMs, () => budgetHit || turnLimitHit);
         await s2.stop();
+        activeSessionId = null;
       }
       if (budgetHit) {
         status = "budget_exceeded";
-        error = `cell credit limit (${cell.creditLimit}) reached`;
+        error = `cell credit limit (${cell.creditLimit}) reached (${creditsSoFar.toFixed(2)} cr)`;
+      } else if (turnLimitHit) {
+        status = "budget_exceeded";
+        error = `cell turn limit (${hardRequestCap}) reached`;
       }
     } else {
       const s = sessions.create(personaId, cell.id);
+      activeSessionId = s.id;
       await s.sendMessage(reviewPromptForCell(effectiveCell));
-      outputText = await waitForSessionIdle(sessions, s.id, cell.timeoutMs, () => budgetHit);
+      outputText = await waitForSessionIdle(sessions, s.id, cell.timeoutMs, () => budgetHit || turnLimitHit);
       await s.stop();
+      activeSessionId = null;
       if (budgetHit) {
         status = "budget_exceeded";
-        error = `cell credit limit (${cell.creditLimit}) reached`;
+        error = `cell credit limit (${cell.creditLimit}) reached (${creditsSoFar.toFixed(2)} cr)`;
+      } else if (turnLimitHit) {
+        status = "budget_exceeded";
+        error = `cell turn limit (${hardRequestCap}) reached`;
       }
     }
   } catch (e) {
     const msg = errMsg(e);
-    status = budgetHit ? "budget_exceeded" : /timed out/i.test(msg) ? "timeout" : "error";
-    error = msg;
+    status = budgetHit || turnLimitHit ? "budget_exceeded" : /timed out/i.test(msg) ? "timeout" : "error";
+    error = budgetHit ? `cell credit limit (${cell.creditLimit}) reached (${creditsSoFar.toFixed(2)} cr)` : turnLimitHit ? `cell turn limit (${hardRequestCap}) reached` : msg;
   } finally {
     stopTracing();
   }
 
   const cost = summarizeTraces(traces);
-  const grade = cell.workload !== "session-replay" && outputText.trim() ? await gradeReviewDeterministically(worktreeDir, outputText) : undefined;
+  const grade = cell.workload !== "session-replay" && cell.workload !== "task-implement" && outputText.trim() ? await gradeReviewDeterministically(worktreeDir, outputText) : undefined;
 
   let judgeSummary: CellRunResult["judgeSummary"];
   if (input.judgeModel && grade && grade.verifiedFindings > 0) {
