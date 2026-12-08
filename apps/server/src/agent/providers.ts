@@ -3,8 +3,8 @@ import OpenAI from "openai";
 import type { Effort, ProviderModel, ProviderStatus, QuotaReading, Usage } from "@ph/shared";
 import type { SecretStore } from "../secrets.js";
 import type { ProviderConfig, Settings } from "../settings.js";
-import { errMsg } from "../util.js";
-import { promptBudget } from "./context-size.js";
+import { errMsg, nowIso, sha256Hex } from "../util.js";
+import { messageChars, promptBudget } from "./context-size.js";
 import { CopilotProvider } from "./copilot.js";
 import type { ToolDef } from "./tools.js";
 
@@ -30,6 +30,59 @@ export function systemBlocks(s: SystemPrompt, cache = true): Anthropic.Beta.Beta
   return parts.map((text) => ({ type: "text", text, ...(cache ? { cache_control: { type: "ephemeral" as const } } : {}) }));
 }
 
+export type TurnPurpose = "foreground" | "subagent" | "checkpoint" | "dream";
+
+export interface TurnTraceTag {
+  purpose: TurnPurpose;
+  label?: string;
+  stage?: string;
+  epoch?: number;
+}
+
+export interface CopilotTurnMeta {
+  rebuilt: boolean;
+  replayedChars: number;
+  extraInteractions: string[];
+}
+
+export interface TurnTrace {
+  ts: string;
+  provider: string;
+  providerType: string;
+  model: string;
+  effort?: Effort;
+  sessionId?: string;
+  purpose: TurnPurpose;
+  label?: string;
+  stage?: string;
+  epoch?: number;
+  cache: boolean;
+  durationMs: number;
+  componentChars: {
+    systemPart1: number;
+    systemPart2: number;
+    tools: number;
+    messages: number;
+  };
+  toolCount: number;
+  toolNames: string[];
+  messageCount: number;
+  prefixHashes: {
+    systemPart1: string;
+    systemPart2: string;
+    tools: string;
+  };
+  usage: Usage;
+  credits?: number;
+  stopReason: string;
+  toolCallCount: number;
+  context?: { tokens: number; limit: number };
+  contextLost?: string;
+  copilot?: CopilotTurnMeta;
+}
+
+export type TurnTraceListener = (ev: TurnTrace) => void;
+
 export interface TurnRequest {
   model: string;
   system: SystemPrompt;
@@ -41,6 +94,8 @@ export interface TurnRequest {
   sessionId?: string; // stateful providers (copilot) keep one runtime session per harness session
   /** False for a one-off request (checkpoint, /dream): nothing reads it back, so writing it to the prompt cache only costs more. */
   cache?: boolean;
+  /** Optional metadata for cost/eval tracing; ignored by model providers. */
+  trace?: TurnTraceTag;
 }
 
 export interface TurnCallbacks {
@@ -69,6 +124,8 @@ export interface TurnResult {
   context?: { tokens: number; limit: number };
   /** The provider removed or summarised history on its own; why the next step starts a new context. */
   contextLost?: string;
+  /** Copilot runtime session continuity details, when applicable. */
+  copilot?: CopilotTurnMeta;
 }
 
 /** What kind of trouble it is: temporary (try again later), the sign-in, a used-up quota, or the request itself. */
@@ -332,9 +389,52 @@ class OpenAIProvider implements Provider {
   }
 }
 
+export function buildTurnTrace(provider: string, providerType: string, req: TurnRequest, result: TurnResult, durationMs: number): TurnTrace {
+  const parts = typeof req.system === "string" ? [req.system] : req.system;
+  const part1 = parts[0] ?? "";
+  const part2 = parts.slice(1).join("\n\n");
+  const toolsJson = JSON.stringify(req.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })));
+  return {
+    ts: nowIso(),
+    provider,
+    providerType,
+    model: req.model,
+    ...(req.effort ? { effort: req.effort } : {}),
+    ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+    purpose: req.trace?.purpose ?? "foreground",
+    ...(req.trace?.label ? { label: req.trace.label } : {}),
+    ...(req.trace?.stage ? { stage: req.trace.stage } : {}),
+    ...(req.trace?.epoch !== undefined ? { epoch: req.trace.epoch } : {}),
+    cache: req.cache !== false,
+    durationMs,
+    componentChars: {
+      systemPart1: part1.length,
+      systemPart2: part2.length,
+      tools: toolsJson.length,
+      messages: messageChars(req.messages),
+    },
+    toolCount: req.tools.length,
+    toolNames: req.tools.map((t) => t.name),
+    messageCount: req.messages.length,
+    prefixHashes: {
+      systemPart1: sha256Hex(part1).slice(0, 16),
+      systemPart2: sha256Hex(part2).slice(0, 16),
+      tools: sha256Hex(toolsJson).slice(0, 16),
+    },
+    usage: result.usage,
+    ...(result.credits !== undefined ? { credits: result.credits } : {}),
+    stopReason: result.stopReason,
+    toolCallCount: result.toolUses.length,
+    ...(result.context ? { context: result.context } : {}),
+    ...(result.contextLost ? { contextLost: result.contextLost } : {}),
+    ...(result.copilot ? { copilot: result.copilot } : {}),
+  };
+}
+
 export class ProviderRegistry {
   // Stateful providers live as long as the harness; the others are created per request.
   private copilot = new Map<string, CopilotProvider>();
+  private traceListeners = new Set<TurnTraceListener>();
 
   constructor(
     private settings: Settings,
@@ -399,8 +499,24 @@ export class ProviderRegistry {
     await Promise.all([...this.copilot.values()].map((p) => p.shutdown()));
   }
 
-  runTurn(provider: string, req: TurnRequest, cb: TurnCallbacks) {
-    return this.make(provider).runTurn(req, cb);
+  /** Subscribe to per-turn cost/shape traces (used by evals and tests; zero overhead when unused). */
+  onTrace(fn: TurnTraceListener): () => void {
+    this.traceListeners.add(fn);
+    return () => this.traceListeners.delete(fn);
+  }
+
+  async runTurn(provider: string, req: TurnRequest, cb: TurnCallbacks): Promise<TurnResult> {
+    if (!this.traceListeners.size) return this.make(provider).runTurn(req, cb);
+    const t0 = Date.now();
+    const res = await this.make(provider).runTurn(req, cb);
+    const providerType = this.settings.providers[provider]?.type ?? "unknown";
+    const ev = buildTurnTrace(provider, providerType, req, res, Date.now() - t0);
+    for (const fn of this.traceListeners) {
+      try {
+        fn(ev);
+      } catch {}
+    }
+    return res;
   }
 
   status(): ProviderStatus[] {

@@ -482,6 +482,8 @@ export class CopilotProvider {
     const isUserText =
       continues && suffix.length === 1 && last?.role === "user" && st!.pending.size === 0 && lastBlocks.every((b) => b.type === "text" || b.type === "image");
 
+    let rebuilt = false;
+    let replayedChars = 0;
     let kick: (s: SdkSessionState) => Promise<unknown>;
     if (answersPending) {
       kick = async (s) => {
@@ -533,7 +535,11 @@ export class CopilotProvider {
       const history = lastIsUserText ? msgs.slice(0, -1) : said.length ? [...msgs.slice(0, -1), { role: "user" as const, content: results }] : msgs;
       const fresh = lastIsUserText ? lastBlocks : said;
       const preamble = history.length ? `${replay(history, randomId("", 8))}\n\n` : "";
-      if (history.length) notices.push("Copilot session was rebuilt; earlier turns were replayed to the model as text.");
+      if (history.length) {
+        rebuilt = true;
+        replayedChars = preamble.length;
+        notices.push("Copilot session was rebuilt; earlier turns were replayed to the model as text.");
+      }
       if (entry.notice) notices.push(entry.notice);
       const session = await this.createSession(entry, req);
       const next = this.track(entry, session, configKey);
@@ -568,6 +574,7 @@ export class CopilotProvider {
       ...(r.context ? { context: r.context } : {}),
       ...(r.contextLost ? { contextLost: r.contextLost } : {}),
       ...(notices.length ? { notice: notices.join(" ") } : {}),
+      copilot: { rebuilt, replayedChars, extraInteractions: r.extraInteractions },
     };
   }
 
@@ -619,6 +626,7 @@ export class CopilotProvider {
       notices: string[];
       context?: { tokens: number; limit: number };
       contextLost?: string;
+      extraInteractions: string[];
     };
     return new Promise<Collected>((resolve, reject) => {
       // Text per assistant message, in arrival order; separate messages are joined with a blank line.
@@ -630,6 +638,7 @@ export class CopilotProvider {
       const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
       let credits: number | undefined;
       const notices: string[] = [];
+      const extraInteractions: string[] = [];
       let context: Collected["context"];
       let contextLost: string | undefined;
       let settle: NodeJS.Timeout | undefined;
@@ -690,7 +699,7 @@ export class CopilotProvider {
           .join("\n\n");
         if (text) content.push({ type: "text", text });
         for (const t of toolUses) content.push({ type: "tool_use", id: t.id, name: t.name, input: (t.input ?? {}) as Record<string, unknown> });
-        resolve({ content, stopReason, toolUses, usage, credits, notices, ...(context ? { context } : {}), ...(contextLost ? { contextLost } : {}) });
+        resolve({ content, stopReason, toolUses, usage, credits, notices, extraInteractions, ...(context ? { context } : {}), ...(contextLost ? { contextLost } : {}) });
       };
       function fail(e: unknown) {
         if (done) return;
@@ -799,8 +808,10 @@ export class CopilotProvider {
               usage.cacheReadTokens += ev.data.cacheReadTokens ?? 0;
               usage.cacheWriteTokens += ev.data.cacheWriteTokens ?? 0;
               if (ev.data.copilotUsage?.totalNanoAiu !== undefined) credits = (credits ?? 0) + ev.data.copilotUsage.totalNanoAiu / 1e9;
-              if (ev.data.interactionType && ev.data.interactionType !== "conversation-agent")
+              if (ev.data.interactionType && ev.data.interactionType !== "conversation-agent") {
+                extraInteractions.push(ev.data.interactionType);
                 log.warn("copilot", `runtime made a ${ev.data.interactionType} call on its own (${ev.data.model})`);
+              }
               break;
             case "session.warning":
               if (/polic/i.test(ev.data.warningType) && (ev.data.originatingMessageId || /block/i.test(ev.data.warningType)))

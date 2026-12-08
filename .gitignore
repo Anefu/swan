@@ -8,3 +8,4 @@ secrets.env
 apps/desktop/build/
 apps/desktop/release/
 apps/desktop/.cache/
+.cost-eval-reports/

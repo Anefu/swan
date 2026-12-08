@@ -122,6 +122,8 @@ export interface SessionDeps {
   usage: UsageLedger;
   attachments: AttachmentStore;
   catalog: ModelCatalog;
+  /** Optional model override for auxiliary calls (checkpoint, /dream), used by evals/experiments. */
+  auxModel?: { provider: string; id: string; effort?: Effort };
   broadcast: (ev: ServerEvent) => void;
   onApprovalsChanged: () => void;
 }
@@ -1060,7 +1062,7 @@ export class Session {
 
   /** One model call outside the conversation (checkpoint, /dream), not cached: nothing reads it back. Usage is recorded under its purpose. */
   private async auxCall(system: string, prompt: string, purpose: UsagePurpose): Promise<{ text: string; result: TurnResult }> {
-    const m = this.currentModel();
+    const m = this.deps.auxModel ?? this.currentModel();
     const auxId = `${this.id}:${purpose}:${randomId("", 4)}`; // of its own: two contexts may be condensed at once
     const ac = new AbortController();
     const abortAux = () => ac.abort();
@@ -1069,7 +1071,18 @@ export class Session {
     try {
       const result = await this.deps.providers.runTurn(
         m.provider,
-        { model: m.id, system, tools: [], messages: [{ role: "user", content: prompt }], maxTokens: 16_000, effort: "medium", signal: ac.signal, sessionId: auxId, cache: false },
+        {
+          model: m.id,
+          system,
+          tools: [],
+          messages: [{ role: "user", content: prompt }],
+          maxTokens: 16_000,
+          effort: this.deps.auxModel?.effort ?? "medium",
+          signal: ac.signal,
+          sessionId: auxId,
+          cache: false,
+          trace: { purpose, epoch: this.epoch?.n },
+        },
         { onBlockStart: () => {}, onDelta: (_i, kind, t) => kind === "text" && (text += t), onBlockStop: () => {} },
       );
       if (!text) text = result.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
@@ -1727,6 +1740,7 @@ export class Session {
             effort: this.currentModel().effort,
             signal: ac.signal,
             sessionId: this.id,
+            trace: { purpose: "foreground", epoch: e.n },
           },
           {
             onBlockStart: (index, kind) => pendingKind.set(index, kind),
@@ -2225,7 +2239,21 @@ export class Session {
       { id, name, model: { ...model, ...(effort ? { effort } : {}) }, auto: !fixed, context: i.context ?? "brief", background: !!i.background, maxTurns, brief: i.prompt },
       {
         runTurn: async (r) => {
-          const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
+          const res = await this.deps.providers.runTurn(
+            r.model.provider,
+            {
+              model: r.model.id,
+              system: r.system,
+              tools: r.tools,
+              messages: r.messages,
+              maxTokens,
+              effort: r.model.effort,
+              signal: r.signal,
+              sessionId: r.sessionId,
+              trace: { purpose: "subagent", label: i.description, stage: i.context ?? "brief", epoch: e.n },
+            },
+            noop,
+          );
           this.recordUsage(res, "subagent", r.model.provider, r.model.id);
           fitting.measured(res);
           this.persistSoon();
@@ -3101,7 +3129,21 @@ export class Session {
             limit = over(sub.run.turns);
             if (limit) throw new ProviderError(limit);
             void o.keep?.({ provider: model.provider, model: model.id, system, messages });
-            const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
+            const res = await this.deps.providers.runTurn(
+              r.model.provider,
+              {
+                model: r.model.id,
+                system: r.system,
+                tools: r.tools,
+                messages: r.messages,
+                maxTokens,
+                effort: r.model.effort,
+                signal: r.signal,
+                sessionId: r.sessionId,
+                trace: { purpose: "subagent", label: o.label, stage: o.sessionKey ?? "fresh", epoch: e.n },
+              },
+              noop,
+            );
             this.recordUsage(res, "subagent", r.model.provider, r.model.id);
             fitting.measured(res);
             this.persistSoon();
@@ -3266,7 +3308,21 @@ export class Session {
             signal = r.signal;
             const limit = o.over();
             if (limit) throw new ProviderError(limit);
-            const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
+            const res = await this.deps.providers.runTurn(
+              r.model.provider,
+              {
+                model: r.model.id,
+                system: r.system,
+                tools: r.tools,
+                messages: r.messages,
+                maxTokens,
+                effort: r.model.effort,
+                signal: r.signal,
+                sessionId: r.sessionId,
+                trace: { purpose: "subagent", label: i.description, stage: own ? "helper:checkout" : "helper:shared", epoch: this.epoch?.n },
+              },
+              noop,
+            );
             o.turn();
             waits = 0;
             this.recordUsage(res, "subagent", r.model.provider, r.model.id);

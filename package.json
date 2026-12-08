@@ -12,6 +12,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "aws-stub": "pnpm --filter @ph/aws-stub start",
+    "cost-eval": "apps/server/node_modules/.bin/tsx apps/server/src/evals/cli.ts",
     "swan": "apps/server/node_modules/.bin/tsx apps/server/src/index.ts"
   },
   "packageManager": "pnpm@10.17.1",
