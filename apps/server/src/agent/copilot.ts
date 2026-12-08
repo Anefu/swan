@@ -39,7 +39,9 @@ const SETTLE_MS = 400; // quiet period after the last tool request before handin
 const WATCHDOG_MS = 1000; // how often an in-flight turn checks that the runtime is still connected
 const MODELS_TTL_MS = 5 * 60_000; // model catalogue (policy state changes on github.com)
 const CLEANUP_TIMEOUT_MS = 5000; // abort/delete RPCs on a wedged runtime must not block a turn
-const SESSION_IDLE_TIMEOUT_S = 4 * 3600; // runtime-side backstop for sessions we failed to delete
+// Runtime-side backstop for sessions we failed to delete. It also drops sessions a conversation still holds,
+// so it is long enough for a weekend away (a dropped session is rebuilt, with its history replayed as text).
+const SESSION_IDLE_TIMEOUT_S = 7 * 86_400;
 const REPLAY_RESULT_CHARS = { least: 4000, most: 30_000, all: 250_000 }; // of each tool result in a replay: as much as fits
 
 interface ClientEntry {
@@ -116,6 +118,7 @@ const hashOf = (v: unknown) => sha256Hex(JSON.stringify(v));
 
 // The SDK keeps these private; read them defensively so a dead runtime is never reused.
 const sessionGone = (s: CopilotSession) => (s as unknown as { disconnected?: boolean }).disconnected === true;
+const sessionMissing = (e: unknown) => /session not found/i.test(errMsg(e));
 function clientAlive(c: CopilotClient): boolean {
   const raw = c as unknown as { connection?: unknown; connectionClosed?: boolean };
   return !!raw.connection && raw.connectionClosed !== true;
@@ -512,7 +515,13 @@ export class CopilotProvider {
         }
       };
     } else if (isUserText) {
-      kick = (s) => s.session.send(this.userMessage(lastBlocks, ""));
+      kick = (s) =>
+        s.session.send(this.userMessage(lastBlocks, "")).catch((e) => {
+          // The runtime drops a session left idle (SESSION_IDLE_TIMEOUT_S): the message never reached it.
+          if (!sessionMissing(e)) throw e;
+          log.info("copilot", `${id}: the runtime no longer has this session; rebuilding it`);
+          throw new StaleAnswer();
+        });
     } else {
       // Rebuild: fresh SDK session, earlier turns replayed as text.
       if (st) {

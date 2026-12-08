@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 type Handler = (ev: unknown) => void;
 const sessions: FakeSession[] = [];
 let log: string[] = [];
+let answerOnly = false; // each model step ends the turn with text instead of asking for a tool
 
 class FakeSession {
   handlers = new Set<Handler>();
@@ -34,13 +35,20 @@ class FakeSession {
   emit(type: string, data: unknown = {}) {
     for (const h of [...this.handlers]) h({ type, data });
   }
+  expired = false;
   async send(m: { prompt: string; mode?: string }) {
+    if (this.expired) throw new Error(`Request session.send failed with message: Session not found for sessionId: ${this.sessionId}`);
     log.push(`send ${this.id}${m.mode ? ` ${m.mode}` : ""}`);
     this.sent.push(m);
     if (m.mode !== "immediate") this.next();
   }
   /** Each model step asks for one tool. */
   next() {
+    if (answerOnly)
+      return void setTimeout(() => {
+        this.emit("assistant.message", { messageId: `m_${this.id}_${++this.turns}`, content: "done" });
+        this.emit("session.idle");
+      }, 1);
     setTimeout(() => {
       const id = `call_${this.id}_${++this.turns}`;
       this.pending = [{ toolCallId: id, requestId: `r_${id}`, toolName: "look", arguments: {} }];
@@ -73,6 +81,7 @@ const cb = { onBlockStart: () => {}, onDelta: () => {}, onBlockStop: () => {} };
 
 async function start() {
   log = [];
+  answerOnly = false;
   sessions.length = 0;
   const p = new CopilotProvider("copilot", { type: "copilot" } as never, () => "github_pat_x");
   const messages: Msg[] = [{ role: "user", content: "go" }];
@@ -109,6 +118,21 @@ describe("a Copilot turn", () => {
     const [, after] = prompt.split(/<\/harness-replay-[^>]*>\n\n/);
     expect(prompt).toContain("THE END");
     expect(after).toMatch(/with this new message:\nUse UTC$/);
+    await p.shutdown();
+  });
+
+  it("starts the session again when the runtime dropped it while idle", async () => {
+    const { p, messages, turn } = await start();
+    answerOnly = true;
+    await turn();
+    sessions[0]!.expired = true; // left idle past the runtime's timeout
+    messages.push({ role: "user", content: "and now?" });
+    const r = await turn();
+    expect(r.content).toEqual([{ type: "text", text: "done" }]);
+    expect(sessions).toHaveLength(2);
+    const prompt = sessions[1]!.sent[0]!.prompt;
+    expect(prompt).toContain("go");
+    expect(prompt).toMatch(/New message from the user:\nand now\?$/);
     await p.shutdown();
   });
 });
