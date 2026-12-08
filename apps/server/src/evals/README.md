@@ -63,6 +63,18 @@ pnpm cost-eval --session ~/.swan/sessions/<id>.json --matrix rollover --dry-run
 # 3. Live replay against a pinned Swan worktree (or --workspace /path/to/repo, mounted read-only)
 pnpm cost-eval --session ~/.swan/sessions/<id>.json --matrix models --budget-credits 40
 pnpm cost-eval --session ~/.swan/sessions/<id>.json --matrix rollover --anonymize --max-user-turns 6 --budget-credits 40
+
+# 4. Estimate implementation cost of a complex task on ANY local git repo (fresh disposable worktree per cell + checks)
+pnpm cost-eval --session ~/.swan/sessions/<id>.json \
+  --repo /path/to/your-repo --ref <base-commit> --write \
+  --check "pnpm typecheck" --check "pnpm test" \
+  --matrix models --budget-credits 80
+
+# Or from a PRD / task spec file:
+pnpm cost-eval --task @/path/to/prd.md \
+  --repo /path/to/your-repo --ref main --write \
+  --check "./gradlew test" \
+  --matrix models --budget-credits 80
 ```
 
 Reports are written incrementally after every cell to `.cost-eval-reports/<run-id>/summary.md` and `results.json`.

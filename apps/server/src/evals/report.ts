@@ -37,30 +37,99 @@ export function renderMarkdownReport(o: {
   lines.push(`- **Total Copilot AI credits spent**: ${fmtNum(totalCredits)}`);
   lines.push("");
 
-  if (o.baseline) {
+  const isTaskOrReplay = !!o.baseline || o.results.some((r) => r.cell.workload === "session-replay");
+  if (isTaskOrReplay) {
     const b = o.baseline;
-    lines.push("## Session Replay Comparison vs Original");
+    const anyChecks = o.results.some((r) => r.checks && r.checks.length > 0);
+    const anyDiff = o.results.some((r) => !!r.diff);
+    lines.push(b ? "## Session Replay Comparison vs Original" : "## Task Implementation Cost Comparison");
     lines.push("");
-    lines.push("| Cell | Model / Config | Status | Turns | Credits | Δ Credits | Est. USD | In / Out / CacheRd | Cache % | Aux % | Rebuilds | Time |");
-    lines.push("|---|---|---|---:|---:|---:|---:|---|---:|---:|---:|---:|");
-    const baseTok = `${fmtK(b.usage.inputTokens)} / ${fmtK(b.usage.outputTokens)} / ${fmtK(b.usage.cacheReadTokens)}`;
-    const baseUsd = b.estUsd !== null ? `\$${fmtNum(b.estUsd, 3)}` : "—";
-    lines.push(
-      `| **original (recorded)** | \`${b.model}\` | recorded | ${b.userTurns}/${b.userTurns} | ${b.credits !== null ? fmtNum(b.credits) : "—"} | baseline | ${baseUsd} | ${baseTok} | ${fmtPct(b.cacheHitRate)} | — | ${b.copilotRebuilds} | — |`,
-    );
-    const byCost = [...o.results].sort((a, z) => (a.cost.totals.credits || a.cost.totals.estUsd || Infinity) - (z.cost.totals.credits || z.cost.totals.estUsd || Infinity));
+    const cols = [
+      "Cell",
+      "Model / Config",
+      "Status",
+      ...(b ? ["Turns"] : []),
+      "Credits",
+      ...(b ? ["Δ Credits"] : []),
+      "Est. USD",
+      "In / Out / CacheRd",
+      "Cache %",
+      "Aux %",
+      "Rebuilds",
+      ...(anyChecks ? ["Checks"] : []),
+      ...(anyDiff ? ["Diff"] : []),
+      "Time",
+    ];
+    lines.push(`| ${cols.join(" | ")} |`);
+    lines.push(`| ${cols.map((c) => (/^(Credits|Δ Credits|Est\. USD|Cache %|Aux %|Rebuilds|Time|Turns)$/.test(c) ? "---:" : "---")).join(" | ")} |`);
+
+    if (b) {
+      const baseTok = `${fmtK(b.usage.inputTokens)} / ${fmtK(b.usage.outputTokens)} / ${fmtK(b.usage.cacheReadTokens)}`;
+      const baseUsd = b.estUsd !== null ? `\$${fmtNum(b.estUsd, 3)}` : "—";
+      const baseRow = [
+        "**original (recorded)**",
+        `\`${b.model}\``,
+        "recorded",
+        `${b.userTurns}/${b.userTurns}`,
+        b.credits !== null ? fmtNum(b.credits) : "—",
+        "baseline",
+        baseUsd,
+        baseTok,
+        fmtPct(b.cacheHitRate),
+        "—",
+        String(b.copilotRebuilds),
+        ...(anyChecks ? ["—"] : []),
+        ...(anyDiff ? ["—"] : []),
+        "—",
+      ];
+      lines.push(`| ${baseRow.join(" | ")} |`);
+    }
+
+    const byCost = [...o.results].sort((a, z) => {
+      // Rank passing checks first, then cheapest credits.
+      const passA = a.checks?.length ? (a.checks.every((c) => c.passed) ? 1 : 0) : 1;
+      const passZ = z.checks?.length ? (z.checks.every((c) => c.passed) ? 1 : 0) : 1;
+      if (passA !== passZ) return passZ - passA;
+      return (a.cost.totals.credits || a.cost.totals.estUsd || Infinity) - (z.cost.totals.credits || z.cost.totals.estUsd || Infinity);
+    });
     for (const r of byCost) {
       const c = r.cost;
       const tok = `${fmtK(c.totals.inputTokens)} / ${fmtK(c.totals.outputTokens)} / ${fmtK(c.totals.cacheReadTokens)}`;
       const usd = c.totals.estUsd !== null ? `\$${fmtNum(c.totals.estUsd, 3)}` : "—";
-      const delta = b.credits !== null ? fmtDelta(c.totals.credits, b.credits) : c.totals.estUsd !== null ? fmtDelta(c.totals.estUsd, b.estUsd) : "—";
-      const turns = `${r.replayTurnsCompleted ?? 0}/${b.userTurns}`;
+      const delta = b ? (b.credits !== null ? fmtDelta(c.totals.credits, b.credits) : c.totals.estUsd !== null ? fmtDelta(c.totals.estUsd, b.estUsd) : "—") : "—";
+      const turns = b ? `${r.replayTurnsCompleted ?? 0}/${b.userTurns}` : "";
       const rebuilds = `${c.copilot.rebuilds}${c.copilot.contextLostCount ? ` (${c.copilot.contextLostCount} lost)` : ""}`;
-      lines.push(
-        `| \`${r.cell.id}\`${r.trial > 1 ? ` #${r.trial}` : ""} | ${r.resolvedModels.flagship} · ${r.cell.description} | ${r.status} | ${turns} | ${fmtNum(c.totals.credits)} | ${delta} | ${usd} | ${tok} | ${fmtPct(c.cacheHitRate)} | ${fmtPct(c.overheadCreditRatio ?? c.overheadTokenRatio)} | ${rebuilds} | ${fmtSec(r.durationMs)} |`,
-      );
+      const chk = r.checks?.length ? `${r.checks.filter((x) => x.passed).length}/${r.checks.length} ${r.checks.every((x) => x.passed) ? "pass" : "fail"}` : "—";
+      const row = [
+        `\`${r.cell.id}\`${r.trial > 1 ? ` #${r.trial}` : ""}`,
+        `${r.resolvedModels.flagship} · ${r.cell.description}`,
+        r.status,
+        ...(b ? [turns] : []),
+        fmtNum(c.totals.credits),
+        ...(b ? [delta] : []),
+        usd,
+        tok,
+        fmtPct(c.cacheHitRate),
+        fmtPct(c.overheadCreditRatio ?? c.overheadTokenRatio),
+        rebuilds,
+        ...(anyChecks ? [chk] : []),
+        ...(anyDiff ? [r.diff?.summary ?? "—"] : []),
+        fmtSec(r.durationMs),
+      ];
+      lines.push(`| ${row.join(" | ")} |`);
     }
     lines.push("");
+
+    const failedChecks = o.results.flatMap((r) => (r.checks ?? []).filter((c) => !c.passed).map((c) => ({ id: r.cell.id, check: c })));
+    if (failedChecks.length) {
+      lines.push("## Failed Checks");
+      lines.push("");
+      for (const f of failedChecks) {
+        lines.push(`- \`${f.id}\` — \`${f.check.command}\` (exit ${f.check.exitCode}, ${fmtSec(f.check.durationMs)})`);
+        if (f.check.outputTail) lines.push("  ```", f.check.outputTail.slice(-400), "  ```");
+      }
+      lines.push("");
+    }
   } else {
     lines.push("## Cost vs Quality Comparison");
     lines.push("");

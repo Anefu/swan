@@ -53,6 +53,22 @@ export interface WorkerInput {
   replayTurns?: ReplayTurn[];
 }
 
+export interface CheckOutcome {
+  command: string;
+  passed: boolean;
+  exitCode: number;
+  durationMs: number;
+  outputTail: string;
+}
+
+export interface DiffOutcome {
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  untrackedFiles: number;
+  summary: string;
+}
+
 export interface CellRunResult {
   cell: EvalCellConfig;
   trial: number;
@@ -62,6 +78,8 @@ export interface CellRunResult {
   durationMs: number;
   outputText: string;
   replayTurnsCompleted?: number;
+  checks?: CheckOutcome[];
+  diff?: DiffOutcome;
   traces: TurnTrace[];
   cost: CostSummary;
   grade?: DeterministicGrade;

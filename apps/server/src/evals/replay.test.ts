@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { collectWorktreeDiff, runWorktreeChecks, withPinnedWorktree } from "./cli.js";
 import {
   analyzeSession,
   anonymizeText,
@@ -144,5 +146,73 @@ describe("past session profiler and live replay", () => {
   it("redacts tokens, emails, query params, and user paths in anonymizeText", () => {
     const out = anonymizeText("Check https://api.example.com?token=abc123&ok=1 for bob@corp.io at /Users/bob/repo with phs_GITHUB_TOKEN_xyz");
     expect(out).toBe("Check https://api.example.com?token=[REDACTED]&ok=1 for [REDACTED_EMAIL] at /Users/[REDACTED]/repo with [REDACTED_TOKEN]");
+  });
+
+  it("isolates per-cell disposable worktrees on any local git repo and collects diff + check outcomes", async () => {
+    const repo = await fs.mkdtemp(path.join(os.tmpdir(), "swan-eval-repo-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "eval@example.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Eval"], { cwd: repo });
+      await fs.writeFile(path.join(repo, "app.txt"), "hello\n");
+      execFileSync("git", ["add", "app.txt"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+      let firstWtPath = "";
+      await withPinnedWorktree(repo, "HEAD", async (wt) => {
+        firstWtPath = wt;
+        await fs.writeFile(path.join(wt, "app.txt"), "hello\nworld\n");
+        await fs.writeFile(path.join(wt, "extra.txt"), "new file\n");
+
+        const diff = collectWorktreeDiff(wt);
+        expect(diff.filesChanged).toBe(1);
+        expect(diff.insertions).toBe(1);
+        expect(diff.untrackedFiles).toBe(1);
+        expect(diff.summary).toContain("+1/-0 (1f)");
+        expect(diff.summary).toContain("+1 new");
+
+        const checks = await runWorktreeChecks(wt, ["grep -q world app.txt", "grep -q missing app.txt"]);
+        expect(checks).toHaveLength(2);
+        expect(checks[0]!.passed).toBe(true);
+        expect(checks[1]!.passed).toBe(false);
+        expect(checks[1]!.exitCode).not.toBe(0);
+
+        const cell = buildReplayMatrix("smoke")[0]!;
+        const md = renderMarkdownReport({
+          runId: "task-test",
+          matrix: "smoke",
+          gitRef: "repo@HEAD",
+          gitSha: "1234567890",
+          results: [
+            {
+              cell,
+              trial: 1,
+              status: "ok",
+              resolvedModels: { flagship: "claude-opus-5-5" },
+              durationMs: 12_000,
+              outputText: "done",
+              checks,
+              diff,
+              traces: [],
+              cost: summarizeTraces([]),
+            },
+          ],
+        });
+        expect(md).toContain("## Task Implementation Cost Comparison");
+        expect(md).toContain("1/2 fail");
+        expect(md).toContain("+1/-0 (1f), +1 new");
+        expect(md).toContain("## Failed Checks");
+      });
+
+      // Second worktree must be completely clean (no edits leaked from cell 1) and original repo untouched.
+      await withPinnedWorktree(repo, "HEAD", async (wt2) => {
+        expect(wt2).not.toBe(firstWtPath);
+        expect(await fs.readFile(path.join(wt2, "app.txt"), "utf8")).toBe("hello\n");
+        expect(collectWorktreeDiff(wt2).summary).toBe("no changes");
+      });
+      expect(await fs.readFile(path.join(repo, "app.txt"), "utf8")).toBe("hello\n");
+    } finally {
+      await fs.rm(repo, { recursive: true, force: true });
+    }
   });
 });
