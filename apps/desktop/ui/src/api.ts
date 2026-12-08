@@ -17,6 +17,7 @@ import type {
   MemoryChange,
   MemoryRecord,
   MemoryType,
+  ModelChoice,
   ModelOption,
   PendingApproval,
   PersonaConfigView,
@@ -190,6 +191,7 @@ export const api = {
   diff: (sessionId: string, id: string) => request<DiffView>("GET", `/api/sessions/${enc(sessionId)}/diffs/${enc(id)}`),
   renameSession: (id: string, title: string) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}`, { title }),
   archiveSession: (id: string, archived: boolean) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}`, { archived }),
+  setModel: (id: string, model: ModelChoice) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}`, { model }),
   restoreSession: (id: string) => request<SessionSummary>("POST", `/api/sessions/${enc(id)}/restore`),
   editQueued: (id: string, qid: string, text: string) => request<SessionSummary>("PATCH", `/api/sessions/${enc(id)}/queue/${enc(qid)}`, { text }),
   removeQueued: (id: string, qid: string) => request<SessionSummary>("DELETE", `/api/sessions/${enc(id)}/queue/${enc(qid)}`),
@@ -281,8 +283,6 @@ export const api = {
   config: (personaId: string) => request<PersonaConfigView>("GET", `/api/personas/${enc(personaId)}/config`),
   saveConfig: (personaId: string, view: PersonaConfigView) =>
     request<SaveResult>("PUT", `/api/personas/${enc(personaId)}/config`, view),
-  setModel: (personaId: string, body: { provider: string; id: string; effort?: Effort }) =>
-    request<PersonaSummary>("PUT", `/api/personas/${enc(personaId)}/model`, body),
   approvals: () => request<PendingApproval[]>("GET", "/api/approvals"),
   resetAllowances: (sessionId: string) => request<SessionSummary>("DELETE", `/api/sessions/${enc(sessionId)}/allowances`),
   removeAllowance: (sessionId: string, rule: string) =>

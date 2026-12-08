@@ -3,6 +3,11 @@
 
 export type ProviderType = "anthropic" | "openai" | "copilot";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export interface ModelChoice {
+  provider: string;
+  id: string;
+  effort?: Effort;
+}
 export type FolderMode = "ro" | "rw";
 export type PermissionMode = "allow" | "ask" | "deny";
 
@@ -179,7 +184,8 @@ export interface SessionSummary {
   statusDetail?: string; // e.g. the error text, or "starting MCP server github"
   createdAt: string;
   updatedAt: string;
-  model: { provider: string; id: string };
+  model: { provider: string; id: string }; // the current context's
+  ownModel?: ModelChoice; // what the next turn runs on: fixed when the conversation starts, changed below the message box; none: the persona's
   usage: Usage;
   epoch: number; // current context epoch (starts at 1)
   allowances: string[]; // "Allow for this conversation" rules; cleared on stop, interrupt or restart
@@ -452,7 +458,7 @@ export interface ProviderModel {
 // POST   /api/sessions/:id/agents/:agentId/stop -> { ok: true } (one sub-agent; "all" stops every one)
 // DELETE /api/sessions/:id                    -> { ok: true }  (into the trash for 30 days)
 // POST   /api/sessions/:id/restore            -> SessionSummary (undo a delete)
-// PATCH  /api/sessions/:id {title?, archived?} -> SessionSummary
+// PATCH  /api/sessions/:id {title?, archived?, model?: ModelChoice} -> SessionSummary (model: this conversation's, from its next turn)
 // GET    /api/egress?sessionId=&limit=200     -> EgressEvent[] (newest last)
 
 export interface FileEntry {
@@ -534,7 +540,6 @@ export interface PersonaAttachment extends AttachmentMeta {
 // GET    /api/personas/:id/commands            -> SlashCommand[]
 // GET    /api/personas/:id/config              -> PersonaConfigView
 // PUT    /api/personas/:id/config  PersonaConfigView -> SaveResult (writes the YAML, keeps comments)
-// PUT    /api/personas/:id/model   {provider, id, effort?} -> PersonaSummary (composer selectors; next turn)
 // GET    /api/approvals                        -> PendingApproval[]
 // DELETE /api/sessions/:id/allowances          -> SessionSummary (reset all)
 // DELETE /api/sessions/:id/allowances/:rule    -> SessionSummary (rule URL-encoded)
@@ -582,6 +587,7 @@ export interface ModelOption {
 export interface PersonaConfigView {
   name: string;
   description: string;
+  model?: ModelChoice; // for new conversations and goals; absent from servers before 0.7.3
   instructions: string;
   folders: { path: string; mount?: string; mode: FolderMode }[];
   networkAllow: string[]; // hostnames, *.domain, or host:port (always tunnelled)

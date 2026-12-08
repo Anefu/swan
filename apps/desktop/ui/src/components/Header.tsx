@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
-import { personaModelLine, personaStatus } from "../status";
+import { modelLine, personaStatus } from "../status";
 import { cls } from "../util";
 import { IconCheck, IconChevronDown, IconPersonaAdd, IconSearch, IconSidebar, IconUpload } from "./icons";
 import { HeaderTitle } from "./ConversationList";
@@ -213,7 +213,7 @@ function PersonaMenu() {
                   <span className="persona-check">{selected && <IconCheck size={16} />}</span>
                   <span className="persona-opt-main">
                     <span className={cls("persona-opt-name", selected && "strong")}>{p.name}</span>
-                    <span className="persona-opt-model">{personaModelLine(state, p)}</span>
+                    <span className="persona-opt-model">{modelLine(state, p.model)}</span>
                   </span>
                   {st && <span className={cls("status-text", `tone-${st.tone}`)}>{st.text}</span>}
                 </li>

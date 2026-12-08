@@ -4,11 +4,12 @@ import { api, personaExportUrl, serverMachine } from "../api";
 import { conversationSession, NEW_PERSONA, useSelectedPersona, useStore, type SettingsDraft } from "../store";
 import { allowanceRows, keepAllowances } from "../allowances";
 import { CUSTOM_PRESET, fromRows, MODE_LABEL, MODES, presetOf, removeRule, setRuleMode, addRule, suggestRules, toRows, type RuleLists, type Suggestion } from "../rules";
-import { CONNECTION_STATE, RULE_API_LABEL, RULE_APIS, RULE_PRESETS } from "../status";
+import { CONNECTION_STATE, modelLine, RULE_API_LABEL, RULE_APIS, RULE_PRESETS } from "../status";
 import { clone, cls, errorMessage, isMissingEndpoint, sameJson } from "../util";
 import { toYaml } from "../yaml";
 import { focusPaneHead, PaneHead } from "./Cards";
 import { IconChevronRight, IconMore, IconPlus, IconTrash, IconX } from "./icons";
+import { ModelPicker } from "./ModelPicker";
 import { TriggersEditor } from "./TriggersEditor";
 import { OutsideChange, PlaybooksSection, usePlaybookSummary } from "./Playbooks";
 import { Empty, Fold, Spinner } from "./ui";
@@ -16,6 +17,7 @@ import { Empty, Fold, Spinner } from "./ui";
 /** Section titles, for the head of a section opened from the list. One noun per concept, as on the cards. */
 const SECTION_TITLE: Record<string, string> = {
   name: "Name and instructions",
+  model: "Model",
   folders: "Folders",
   hosts: "Network",
   connections: "Credentials",
@@ -31,6 +33,7 @@ const SECTION_TITLE: Record<string, string> = {
 /** The parts of the persona each section edits, to mark the cards with unsaved edits. */
 const SECTION_FIELDS: Record<string, Array<keyof PersonaConfigView>> = {
   name: ["name", "description", "instructions"],
+  model: ["model"],
   folders: ["folders"],
   hosts: ["networkAllow", "networkInternal", "networkOtherCredentials"],
   connections: ["connections"],
@@ -438,7 +441,6 @@ function PersonaSettings({
   const [shadowed, setShadowed] = useState<ShadowedRule[]>([]);
   const [mcpText, setMcpText] = useState<string | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
-  const [newModel, setNewModel] = useState<{ provider: string; id: string }>({ provider: "", id: "" });
   /** Bumped when the draft is replaced (discard, save), so open folder editors close. */
   const [foldersSeq, setFoldersSeq] = useState(0);
 
@@ -457,7 +459,7 @@ function PersonaSettings({
   };
 
   // The persona file also changes outside this form: "Always allow" on a request adds a host, and an
-  // editor or the Copilot model menu can change it. Follow it, and never let a stale form overwrite it.
+  // editor can change it. Follow it, and never let a stale form overwrite it.
   const entryRef = useRef(entry);
   entryRef.current = entry;
   const refresh = async () => {
@@ -536,12 +538,8 @@ function PersonaSettings({
     );
   }, [state.settingsSection, persona?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Default model for a new persona: the first model whose provider is ready.
-  useEffect(() => {
-    if (!isNew || newModel.id) return;
-    const m = state.models?.find((x) => x.ready) ?? state.models?.[0];
-    if (m) setNewModel({ provider: m.provider, id: m.id });
-  }, [isNew, state.models, newModel.id]);
+  // A new persona starts with the first model whose provider is ready.
+  const first = isNew ? (state.models?.find((x) => x.ready) ?? state.models?.[0]) : undefined;
 
   if (!entry) {
     return (
@@ -567,6 +565,7 @@ function PersonaSettings({
   }
 
   const d = entry.draft;
+  const model = d.model ?? (first && { provider: first.provider, id: first.id });
   const newId = entry.newId ?? "";
   const dirty = isNew || !sameJson(entry.base, entry.draft);
   const errors = validate(d, isNew, newId, state.personas.some((p) => p.id === newId), mcpError);
@@ -673,11 +672,10 @@ function PersonaSettings({
     const d = cleaned(entry.draft);
     try {
       if (isNew) {
-        if (!newModel.provider || !newModel.id) throw new Error("Choose a model for the persona.");
         const yaml = toYaml({
           name: d.name.trim(),
           description: d.description,
-          model: { provider: newModel.provider, id: newModel.id },
+          ...(model ? { model } : {}), // none listed yet: Swan's default
           instructions: d.instructions,
           folders: d.folders.map((f) => ({ path: f.path.trim(), ...(f.mount ? { mount: f.mount } : {}), mode: f.mode })),
           skills: d.skills,
@@ -763,6 +761,7 @@ function PersonaSettings({
                 invalid={!!(errors.name || errors.id)}
                 dirty={changed.includes("name")}
               />
+              {model && <SettingsCard id="model" title="Model" summary={modelLine(state, model)} dirty={changed.includes("model")} />}
             </SettingsGroup>
             <SettingsGroup label="Access">
               <SettingsCard id="folders" title="Folders" summary={foldersSummary(d.folders)} invalid={d.folders.some((_, i) => errors[`folder${i}`])} dirty={changed.includes("folders")} />
@@ -867,48 +866,18 @@ function PersonaSettings({
               />
             )}
           </Field>
-          {isNew && (
-            <Field label="Model" hint="Change it later under the composer.">
-              {(id) =>
-                state.models && state.models.length > 0 ? (
-                  <select
-                    id={id}
-                    className="input"
-                    value={`${newModel.provider}\u0001${newModel.id}`}
-                    onChange={(e) => {
-                      const [provider, mid] = e.target.value.split("\u0001");
-                      setNewModel({ provider, id: mid });
-                    }}
-                  >
-                    {state.models.map((m) => (
-                      <option key={`${m.provider}/${m.id}`} value={`${m.provider}\u0001${m.id}`}>
-                        {m.label} · {m.provider}
-                        {m.ready ? "" : " · needs key"}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="row gap">
-                    <input
-                      id={id}
-                      className="input"
-                      placeholder="provider"
-                      aria-label="Provider"
-                      value={newModel.provider}
-                      onChange={(e) => setNewModel({ ...newModel, provider: e.target.value })}
-                    />
-                    <input
-                      className="input mono"
-                      placeholder="model id"
-                      aria-label="Model id"
-                      value={newModel.id}
-                      onChange={(e) => setNewModel({ ...newModel, id: e.target.value })}
-                    />
-                  </div>
-                )
-              }
-            </Field>
+        </Section>
+
+        <Section id="model">
+          {model && (
+            <div className="row gap wrap">
+              <ModelPicker value={model} title="For new conversations and goals" onChange={(m) => update((x) => void (x.model = m))} />
+            </div>
           )}
+          <p className="hint">
+            New conversations and goals run on it. A conversation keeps the model it started with; change that one below its
+            message box.
+          </p>
         </Section>
 
         <Section id="folders">

@@ -5,7 +5,7 @@ import path from "node:path";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import type { AttachmentMeta, ApprovalBody, ChangesScope, ChatItem, LiveOutput, Mention, SessionSummary, UndoResult, ClientMessage, CredentialUpsert, Effort, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
+import type { AttachmentMeta, ApprovalBody, ChangesScope, ChatItem, LiveOutput, Mention, SessionSummary, UndoResult, ClientMessage, CredentialUpsert, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
 import type { AttachmentStore } from "./attachments.js";
 import type { ConnectionManager } from "./connections/manager.js";
 import { dismissMigrationNote, readMigrationNote } from "./connections/migrate.js";
@@ -14,7 +14,7 @@ import type { MemoryStore } from "./memory.js";
 import type { UsageLedger } from "./usage.js";
 import type { ProviderRegistry } from "./agent/providers.js";
 import type { SessionManager } from "./agent/session.js";
-import { PERSONA_ID, type PersonaStore } from "./personas.js";
+import { ModelChoiceSchema, PERSONA_ID, type PersonaStore } from "./personas.js";
 import type { EgressProxy } from "./proxy/egress.js";
 import { inWorkspace } from "./sandbox/layout.js";
 import type { SandboxRuntime } from "./sandbox/runtime.js";
@@ -592,7 +592,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     const s = session(req.params.id);
     return { session: s.summary, items: s.items, rev: itemsRev(s.items) };
   });
-  app.patch("/api/sessions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { title?: unknown; archived?: unknown } }>) => {
+  app.patch("/api/sessions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { title?: unknown; archived?: unknown; model?: unknown } }>) => {
     const s = session(req.params.id);
     const body = req.body ?? {};
     if (body.archived !== undefined && typeof body.archived !== "boolean") throw new HttpError(400, "archived must be true or false");
@@ -601,9 +601,16 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       title = typeof body.title === "string" ? body.title.replace(/\s+/g, " ").trim() : "";
       if (!title || title.length > 120) throw new HttpError(400, "title must be 1 to 120 characters");
     }
-    if (title === undefined && body.archived === undefined) throw new HttpError(400, "nothing to change: send title or archived");
+    const model = body.model === undefined ? undefined : ModelChoiceSchema.safeParse(body.model);
+    if (model && !model.success) throw new HttpError(400, "model must be {provider, id, effort?}");
+    if (model?.success) {
+      if (!d.settings.providers[model.data.provider]) throw new HttpError(400, `unknown provider "${model.data.provider}"`);
+      if (s.summary.runId) throw new HttpError(400, "a goal's steps run on the persona's model or their own");
+    }
+    if (title === undefined && body.archived === undefined && !model) throw new HttpError(400, "nothing to change: send title, archived or model");
     if (title !== undefined) s.rename(title);
     if (typeof body.archived === "boolean") s.setArchived(body.archived);
+    if (model?.success) s.setModel(model.data);
     return s.summary;
   });
   app.post("/api/sessions/:id/restore", async (req: P) => {
@@ -787,11 +794,6 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   app.put("/api/personas/:id/config", async (req: FastifyRequest<{ Params: { id: string }; Body: PersonaConfigView }>) => {
     persona(req.params.id);
     return d.personas.saveConfig(req.params.id, req.body);
-  });
-  app.put("/api/personas/:id/model", async (req: FastifyRequest<{ Params: { id: string }; Body: { provider: string; id: string; effort?: Effort } }>) => {
-    persona(req.params.id);
-    if (!req.body?.provider || !req.body?.id) throw new HttpError(400, "provider and id are required");
-    return d.personas.setModel(req.params.id, req.body);
   });
   app.get("/api/models", async () => d.catalog.list());
   app.get("/api/approvals", async () => d.sessions.pendingApprovals());

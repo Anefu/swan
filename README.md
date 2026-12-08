@@ -373,6 +373,10 @@ Models are set up in Swan settings → Model providers, or under `providers` in
 - **OpenAI and compatible servers**: OpenAI with an API key, or any OpenAI-compatible server, such as
   a model running on your Mac.
 
+The model and effort below the message box are for that conversation only, from its next turn. With another model it
+goes on in a fresh context that starts with a summary of what came before. What new conversations and goals run on is in the
+persona's settings, under **Model**; changing that leaves conversations that have started as they are.
+
 ### GitHub Copilot
 
 Swan can use your Copilot subscription through GitHub's official
@@ -381,8 +385,8 @@ Swan can use your Copilot subscription through GitHub's official
 1. On your personal GitHub account, create a fine-grained personal access token with the
    **Copilot Requests** permission. Classic `ghp_` tokens don't work.
 2. Add it in Swan settings → Model providers → GitHub Copilot.
-3. Pick a Copilot model in the model menu below the message box. Which ones you see depends on your
-   plan.
+3. Pick a Copilot model in the persona's settings → Model, or below the message box for one conversation. Which ones
+   you see depends on your plan.
 
 Good to know: the first time a Copilot provider is used, Swan downloads the Copilot SDK and its
 runtime (~60 MB, from the npm registry or `mirrors.npm`, checked against the versions Swan was built

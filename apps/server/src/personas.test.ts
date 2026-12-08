@@ -40,6 +40,29 @@ describe("persona network settings", () => {
   });
 });
 
+describe("persona model", () => {
+  it("changes from Settings, keeping maxTokens, and is left alone otherwise", async () => {
+    await fs.mkdir(paths.personas, { recursive: true });
+    const s = { ...settings, providers: { fake: { type: "openai" } } } as unknown as Settings;
+    const st = new PersonaStore(s, new ConnectionManager(new SecretStore(), s), new SkillRegistry(s));
+    const file = () => fs.readFile(`${paths.personas}/model-test.yaml`, "utf8");
+    await st.save("model-test", "name: M\n", { create: true });
+    const view = st.configView("model-test");
+    expect(view.model).toEqual({ provider: "none", id: "none" });
+    await st.saveConfig("model-test", { ...view, description: "d" });
+    expect(await file()).not.toContain("model:");
+
+    await st.save("model-test", "name: M\nmodel: { provider: fake, id: a, maxTokens: 9000 }\n");
+    const r = await st.saveConfig("model-test", { ...st.configView("model-test"), model: { provider: "fake", id: "b", effort: "low" } });
+    expect(r.appliedNow).toEqual(["model (new conversations and goals)"]);
+    expect(st.get("model-test")!.config!.model).toEqual({ provider: "fake", id: "b", effort: "low", maxTokens: 9000 });
+    const { model: _, ...older } = st.configView("model-test"); // an app from before this setting
+    await st.saveConfig("model-test", older);
+    expect(st.get("model-test")!.config!.model?.id).toBe("b");
+    await expect(st.saveConfig("model-test", { ...older, model: { provider: "gone", id: "x" } })).rejects.toThrow('unknown provider "gone"');
+  });
+});
+
 describe("persona permissions", () => {
   it("adds allow rules from an approval card once, keeping the others", async () => {
     await fs.mkdir(paths.personas, { recursive: true });

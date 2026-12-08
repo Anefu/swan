@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Checkpoint, MemoryChange, MemoryRecord, MemoryType, PersonaSummary, ProviderAllowance, QuotaReading, UsageReport, UsageTotals } from "@ph/shared";
 import { api } from "../api";
-import { DEFAULT_MEMORY_PANE, useSelectedPersona, useStore, type MemoryPaneState } from "../store";
+import { conversationSession, DEFAULT_MEMORY_PANE, useSelectedPersona, useStore, type MemoryPaneState } from "../store";
 import { clockTime, cls, errorMessage, fmtNumber, fmtTokens, fmtUsd, fullTime, isMissingEndpoint, relTime, useNow } from "../util";
 import { PaneHead } from "./Cards";
 import { IconChevronRight, IconExternal, IconLock, IconPin, IconPlus, IconRefresh, IconSearch } from "./icons";
@@ -623,7 +623,7 @@ function UsageView({ persona, ps, set }: { persona: PersonaSummary; ps: MemoryPa
   const now = useNow(15_000);
   const rev = state.usageRev[persona.id] ?? 0;
   const usage = useLoad<UsageReport>(() => api.usage(persona.id, ps.period), [persona.id, ps.period, rev]);
-  const provider = persona.model.provider;
+  const provider = (conversationSession(state, persona.id)?.ownModel ?? persona.model).provider;
   const allowance = useLoad<ProviderAllowance>(() => api.allowance(provider), [provider]);
   const [refreshedAt, setRefreshedAt] = useState(() => Date.now());
 

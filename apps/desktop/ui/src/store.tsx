@@ -16,6 +16,7 @@ import type {
   EgressEvent,
   MigrationNote,
   RuleOrderNote,
+  ModelChoice,
   ModelOption,
   PendingApproval,
   PersonaConfigView,
@@ -795,7 +796,8 @@ export interface Actions {
   approve(sessionId: string, toolUseId: string, body: ApprovalBody): Promise<boolean>;
   removeAllowance(sessionId: string, rule: string): Promise<void>;
   resetAllowances(sessionId: string): Promise<void>;
-  setModel(personaId: string, body: { provider: string; id: string; effort?: Effort }): Promise<void>;
+  /** The model of one conversation, from its next turn. */
+  setModel(sessionId: string, model: ModelChoice): Promise<void>;
 
   /** These throw so forms can show the error inline. */
   saveConfig(personaId: string, view: PersonaConfigView): Promise<SaveResult>;
@@ -1385,9 +1387,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           reportError(e, "Could not reset allowances");
         }
       },
-      setModel: async (personaId, body) => {
+      setModel: async (sessionId, model) => {
         try {
-          dispatch({ type: "persona.upsert", persona: await api.setModel(personaId, body) });
+          const session = await api.setModel(sessionId, model);
+          dispatch({ type: "session.upsert", session });
+          dispatch({ type: "seen", sessionId, at: session.updatedAt });
         } catch (e) {
           reportError(e, "Model not changed");
         }

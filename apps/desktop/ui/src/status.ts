@@ -1,4 +1,4 @@
-import type { ConnectionState, PendingApproval, PersonaSummary, RuleApi, SessionSummary } from "@ph/shared";
+import type { ConnectionState, ModelChoice, PendingApproval, PersonaSummary, RuleApi, SessionSummary } from "@ph/shared";
 import { conversationSession, modelLabel, waitingRuns, type State } from "./store";
 import { EFFORT_LABEL } from "./util";
 
@@ -95,12 +95,12 @@ export function allowanceLabel(rule: string): string {
   return `${rest.slice(0, sp)}: ${pattern}`;
 }
 
-export function personaModelLine(state: State, p: PersonaSummary): string {
-  const m = state.models?.find((x) => x.provider === p.model.provider && x.id === p.model.id);
-  const label = modelLabel(state, p.model);
+export function modelLine(state: State, c: ModelChoice): string {
+  const m = state.models?.find((x) => x.provider === c.provider && x.id === c.id);
+  const label = modelLabel(state, c);
   const parts = [label];
   if (m?.preview) parts.push("Preview");
-  if (p.model.effort) parts.push(EFFORT_LABEL[p.model.effort].toLowerCase());
+  if (c.effort) parts.push(EFFORT_LABEL[c.effort].toLowerCase());
   return parts.join(" · ");
 }
 

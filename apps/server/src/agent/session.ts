@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { DiffSummary, ApprovalBody, ChatItem, LiveOutput, Mention, RewindInfo, RewindMode, RewindResult, Checkpoint, Effort, FolderMount, MemoryRecord, PendingApproval, ServerEvent, SessionStatus, SessionSummary, SlashCommand, ToolCallStatus, ToolSummary } from "@ph/shared";
+import type { DiffSummary, ApprovalBody, ChatItem, LiveOutput, Mention, RewindInfo, RewindMode, RewindResult, Checkpoint, Effort, FolderMount, MemoryRecord, ModelChoice, PendingApproval, ServerEvent, SessionStatus, SessionSummary, SlashCommand, ToolCallStatus, ToolSummary } from "@ph/shared";
 import type { AttachmentMeta, QueuedMessage } from "@ph/shared";
 import type { AttachmentStore } from "../attachments.js";
 import type { MemoryStore } from "../memory.js";
@@ -465,6 +465,13 @@ export class Session {
    */
   private static settle(deps: SessionDeps, data: Persisted, signInEnded: string): Session {
     data.summary = { ...data.summary, status: "stopped", statusDetail: undefined, allowances: data.summary.runId ? data.summary.allowances : [], queued: 0, pending: undefined, epoch: data.epochs.at(-1)?.n ?? 0 };
+    // Conversations from before 0.7.3 followed the persona's model: they go on with the one they last used.
+    const last = data.epochs.at(-1)?.model;
+    if (last && !data.summary.ownModel && !data.summary.runId) {
+      const was = deps.personas.get(data.summary.personaId)?.config?.model;
+      const same = was?.provider === last.provider && was.id === last.id;
+      data.summary.ownModel = { provider: last.provider, id: last.id, ...(same && was.effort ? { effort: was.effort } : {}) };
+    }
     for (const it of data.items) {
       if (it.kind === "tool_call" && (it.status === "running" || it.status === "pending_approval")) it.status = "interrupted";
       if (it.kind === "tool_call" && it.agent && (it.agent.state === "running" || it.agent.state === "asking")) it.agent = { ...it.agent, state: "stopped", question: undefined };
@@ -933,8 +940,8 @@ export class Session {
 
   private currentModel() {
     const cfg = this.deps.personas.get(this.personaId)?.config;
-    const m = cfg?.model ?? this.deps.settings.defaultModel;
-    return { provider: m.provider, id: m.id, effort: cfg?.model?.effort, maxTokens: cfg?.model?.maxTokens };
+    const m: ModelChoice = this.summary.ownModel ?? cfg?.model ?? this.deps.settings.defaultModel;
+    return { provider: m.provider, id: m.id, effort: m.effort, maxTokens: cfg?.model?.maxTokens };
   }
 
   private providerType(provider: string) {
@@ -955,7 +962,10 @@ export class Session {
       messages: [],
       startedAt: nowIso(),
     });
-    this.summary = { ...this.summary, epoch: n, model: { provider: m.provider, id: m.id } };
+    const model = { provider: m.provider, id: m.id };
+    // A conversation keeps the model it starts on, whatever the persona's is later. A run follows the persona.
+    const own = this.summary.ownModel ?? (this.summary.runId ? undefined : { ...model, ...(m.effort ? { effort: m.effort } : {}) });
+    this.summary = { ...this.summary, epoch: n, model, ...(own ? { ownModel: own } : {}) };
     this.touch();
   }
 
@@ -1475,6 +1485,12 @@ export class Session {
     this.touch();
   }
 
+  /** The model below the message box: this conversation's from its next turn, and no other's. */
+  setModel(m: ModelChoice) {
+    this.summary = { ...this.summary, ownModel: { provider: m.provider, id: m.id, ...(m.effort ? { effort: m.effort } : {}) } };
+    this.touch();
+  }
+
   setArchived(archived: boolean) {
     const { archived: _was, ...rest } = this.summary;
     this.summary = archived ? { ...rest, archived: true } : rest;
@@ -1708,7 +1724,7 @@ export class Session {
             tools: toolDefs,
             messages: e.messages,
             maxTokens: cfg?.model?.maxTokens ?? DEFAULT_MAX_TOKENS,
-            effort: cfg?.model?.effort,
+            effort: this.currentModel().effort,
             signal: ac.signal,
             sessionId: this.id,
           },
@@ -2156,7 +2172,7 @@ export class Session {
     }
     if (!this.deps.settings.providers[model.provider]) return `Provider "${model.provider}" is not defined in config.yaml.`;
     if (!this.deps.providers.status().find((p) => p.name === model.provider)?.ready) return `Provider "${model.provider}" has no key, so it cannot run a sub-agent.`;
-    let effort = fixed ? cfg?.model?.effort : (i.effort ?? cfg?.model?.effort);
+    let effort = fixed ? cfg?.model?.effort : (i.effort ?? this.currentModel().effort);
     const option = (await this.deps.catalog.list().catch(() => [])).find((m) => m.provider === model.provider && m.id === model.id);
     if (option && effort && !option.efforts.includes(effort)) effort = undefined; // the model takes no such setting
     return { name, fixed: !!fixed, model, ...(effort ? { effort } : {}) };
@@ -3010,7 +3026,7 @@ export class Session {
       if (slash <= 0) return { ok: false, error: `model must be "provider/model"`, why: "failed", turns: 0, itemId: "", unread: [] };
       model = { provider: o.model.slice(0, slash), id: o.model.slice(slash + 1) };
     }
-    const effort = this.deps.personas.get(this.personaId)?.config?.model?.effort;
+    const effort = this.currentModel().effort;
     if (effort && !o.model) model.effort = effort;
     // Only what a step can use: the rest would be read on every turn and then refused.
     let asking = 0; // questions it waits for the user with

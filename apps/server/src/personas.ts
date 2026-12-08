@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { promises as fs, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import chokidar from "chokidar";
 import YAML from "yaml";
 import { z } from "zod";
 import { TRACK_STATUSES } from "./tracker.js";
-import type { Effort, FolderMount, McpServerSummary, PersonaConfigView, PersonaOutsideChange, PersonaSummary, SaveResult } from "@ph/shared";
+import type { FolderMount, McpServerSummary, ModelChoice, PersonaConfigView, PersonaOutsideChange, PersonaSummary, SaveResult } from "@ph/shared";
 import { PersonaConnectionsSchema, credentialRefs } from "./connections/config.js";
 import type { ConnectionManager } from "./connections/manager.js";
 import { patternError } from "./connections/rules.js";
@@ -42,17 +43,16 @@ export function intervalMs(v: string): number {
   return n * { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[v.slice(-1) as "s"];
 }
 
+export const ModelChoiceSchema = z.strictObject({
+  provider: z.string().min(1),
+  id: z.string().min(1),
+  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+});
+
 export const PersonaSchema = z.strictObject({
   name: z.string().min(1),
   description: z.string().default(""),
-  model: z
-    .strictObject({
-      provider: z.string(),
-      id: z.string(),
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
-      maxTokens: z.number().int().positive().optional(),
-    })
-    .optional(),
+  model: ModelChoiceSchema.extend({ maxTokens: z.number().int().positive().optional() }).optional(),
   instructions: z.string().default(""),
   folders: z
     .array(
@@ -275,6 +275,12 @@ class ApprovedPersonas {
   }
 }
 
+/** The model a persona's new conversations and goals run on. */
+function modelOf(c: { model?: ModelChoice }, settings: Settings): ModelChoice {
+  const { provider, id, effort }: ModelChoice = c.model ?? settings.defaultModel;
+  return { provider, id, ...(effort ? { effort } : {}) };
+}
+
 export class PersonaStore extends TypedEmitter<Events> {
   private personas = new Map<string, Persona>();
   private approved = new ApprovedPersonas();
@@ -484,6 +490,7 @@ export class PersonaStore extends TypedEmitter<Events> {
     return {
       name: c.name,
       description: c.description,
+      model: modelOf(c, this.settings),
       instructions: c.instructions,
       folders: c.folders.map((f) => ({ path: f.path, ...(f.mount ? { mount: f.mount } : {}), mode: f.mode })),
       networkAllow: c.network.allow,
@@ -510,6 +517,12 @@ export class PersonaStore extends TypedEmitter<Events> {
     doc.set("name", v.name);
     doc.set("description", v.description);
     doc.set("instructions", v.instructions);
+    const newModel = v.model && (!before || !isDeepStrictEqual(modelOf(before, this.settings), modelOf({ model: v.model }, this.settings)));
+    if (v.model && newModel) {
+      if (!this.settings.providers[v.model.provider]) throw new Error(`unknown provider "${v.model.provider}"`);
+      const keep = before?.model?.maxTokens;
+      doc.set("model", doc.createNode({ ...modelOf({ model: v.model }, this.settings), ...(keep ? { maxTokens: keep } : {}) }));
+    }
     doc.set("folders", doc.createNode(v.folders));
     doc.setIn(["network", "allow"], doc.createNode(v.networkAllow));
     const internal = v.networkInternal ?? [];
@@ -538,6 +551,7 @@ export class PersonaStore extends TypedEmitter<Events> {
     if (!before || !eq(before.permissions, v.permissions)) appliedNow.push("permissions");
     if (!before || !eq(before.network.allow, v.networkAllow) || !eq(before.network.internal, internal) || !eq(before.network.otherCredentials, other)) appliedNow.push("network allowlist");
     if (!before || !eq(before.connections, v.connections)) appliedNow.push("credential rules (a newly named credential restarts the sandbox between turns)");
+    if (newModel) appliedNow.push("model (new conversations and goals)");
     if (!before || before.name !== v.name || before.description !== v.description) appliedNow.push("name and description");
     if (!before || before.instructions !== v.instructions || !eq(before.memory, v.memory)) nextStart.push("instructions and memory brief (next context)");
     if (!before || !eq(before.subagents, v.subagents)) appliedNow.push("sub-agents (from the next delegation)");
@@ -603,17 +617,6 @@ export class PersonaStore extends TypedEmitter<Events> {
     const doc = YAML.parseDocument(p.yaml);
     doc.setIn(["connections", conn, "rules"], doc.createNode(next));
     await this.save(id, doc.toString());
-  }
-
-  /** Composer model/effort selectors: saved to the persona, used from the next model turn. */
-  async setModel(id: string, m: { provider: string; id: string; effort?: Effort }) {
-    const p = this.personas.get(id);
-    if (!p) throw new Error("not found");
-    if (!this.settings.providers[m.provider]) throw new Error(`unknown provider "${m.provider}"`);
-    const doc = YAML.parseDocument(p.yaml);
-    const keep = p.config?.model?.maxTokens;
-    doc.set("model", doc.createNode({ provider: m.provider, id: m.id, ...(m.effort ? { effort: m.effort } : {}), ...(keep ? { maxTokens: keep } : {}) }));
-    return this.summary(await this.save(id, doc.toString()));
   }
 
   async remove(id: string): Promise<void> {

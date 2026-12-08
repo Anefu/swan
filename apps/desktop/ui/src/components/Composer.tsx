@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { Effort, ModelOption, PersonaSummary, SessionSummary, SlashCommand } from "@ph/shared";
+import type { PersonaSummary, SessionSummary, SlashCommand } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useStore, type DraftAttachment } from "../store";
 import { isWorking, plural } from "../status";
-import { ALL_EFFORTS, cls, EFFORT_LABEL, fmtBytes, loadPref, savePref } from "../util";
+import { cls, fmtBytes, loadPref, savePref } from "../util";
 import { browse, isLongPaste, pasteLabel, remember, searchHistory, withPastes } from "../composer-text";
 import { composeMessage, type DraftQuote } from "../quote";
 import { IconArrowRight, IconArrowUp, IconFile, IconMessage, IconPaperclip, IconReply, IconStop, IconX } from "./icons";
 import { MOD, Spinner } from "./ui";
+import { ModelPicker } from "./ModelPicker";
 import { addMention, insertMention, MentionChip, MentionMenu, mentionQuery, shortName, useMentionCandidates } from "./Mentions";
 
 const SWAN_COMMANDS: SlashCommand[] = [
@@ -512,7 +513,7 @@ export function Composer({
         <DecisionsShortcut className="compact" />
         {!text && !working && <span className="small muted keys-hint">? for shortcuts</span>}
         <span className="grow" />
-        <ModelSelectors persona={persona} />
+        <ConversationModel persona={persona} session={session} />
         <ContextRing session={session} />
       </div>
     </div>
@@ -681,82 +682,22 @@ function CommandOption({
   );
 }
 
-const SEP = "\u0001";
-
-function ModelSelectors({ persona }: { persona: PersonaSummary }) {
-  const { state, actions } = useStore();
+/** The open conversation's model and effort; the persona's, until it has its own. */
+function ConversationModel({ persona, session }: { persona: PersonaSummary; session: SessionSummary | null }) {
+  const { actions } = useStore();
   const [busy, setBusy] = useState(false);
-  const current = state.models?.find((m) => m.provider === persona.model.provider && m.id === persona.model.id) ?? null;
-  const options: ModelOption[] = state.models ?? [];
-  const groups = useMemo(() => {
-    const g = new Map<string, ModelOption[]>();
-    for (const m of options) {
-      const list = g.get(m.provider) ?? [];
-      list.push(m);
-      g.set(m.provider, list);
-    }
-    return [...g.entries()];
-  }, [options]);
-  const efforts: Effort[] = current ? current.efforts : state.models ? [] : persona.model.effort ? ALL_EFFORTS : [];
-
-  const change = async (body: { provider: string; id: string; effort?: Effort }) => {
-    setBusy(true);
-    await actions.setModel(persona.id, body);
-    setBusy(false);
-  };
-
   return (
     <>
-      <label className="mini-select">
-        <span className="sr-only">Model</span>
-        <select
-          value={`${persona.model.provider}${SEP}${persona.model.id}`}
-          disabled={busy || !state.models}
-          title={state.models ? "Model for the next turn (saved to the persona)" : "Model list unavailable"}
-          onChange={(e) => {
-            const [provider, id] = e.target.value.split(SEP);
-            const next = options.find((m) => m.provider === provider && m.id === id);
-            const effort = persona.model.effort && next?.efforts.includes(persona.model.effort) ? persona.model.effort : undefined;
-            void change({ provider, id, effort });
-          }}
-        >
-          {!current && (
-            <option value={`${persona.model.provider}${SEP}${persona.model.id}`}>{persona.model.id}</option>
-          )}
-          {groups.map(([provider, list]) => (
-            <optgroup key={provider} label={provider}>
-              {list.map((m) => (
-                <option key={m.id} value={`${m.provider}${SEP}${m.id}`} disabled={!m.ready && m !== current}>
-                  {m.label}
-                  {m.preview ? " · Preview" : ""}
-                  {!m.ready ? " · needs key" : ""}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-      </label>
-      {efforts.length > 0 && (
-        <label className="mini-select">
-          <span className="sr-only">Effort</span>
-          <select
-            value={persona.model.effort ?? ""}
-            disabled={busy}
-            title="Reasoning effort for the next turn (saved to the persona)"
-            onChange={(e) => {
-              const effort = (e.target.value || undefined) as Effort | undefined;
-              void change({ provider: persona.model.provider, id: persona.model.id, effort });
-            }}
-          >
-            {!persona.model.effort && <option value="">Effort: default</option>}
-            {efforts.map((ef) => (
-              <option key={ef} value={ef}>
-                Effort: {EFFORT_LABEL[ef]}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      <ModelPicker
+        value={session?.ownModel ?? persona.model}
+        disabled={busy || !session}
+        title="For this conversation, from the next turn. The persona's settings have the model new ones start with."
+        onChange={(m) => {
+          if (!session) return;
+          setBusy(true);
+          void actions.setModel(session.id, m).finally(() => setBusy(false));
+        }}
+      />
       {busy && <Spinner size={12} label="Saving model" />}
     </>
   );
