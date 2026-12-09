@@ -2,12 +2,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunIteration, type RunStep, type RunSummary } from "@ph/shared";
 import { api } from "../api";
 import { usePendingApprovals, useSelectedPersona, useStore } from "../store";
+import { stepOutput } from "../goals";
 import { cls, errorMessage, fmtDuration, readable, relTime, useNow } from "../util";
 
 import { Card, CardHead, focusPaneHead, PaneHead } from "./Cards";
 import { renderItems } from "./Conversation";
 import { useLoad } from "./MemoryUsagePane";
 import { Empty, Fold, Spinner } from "./ui";
+import { IconChevronDown } from "./icons";
 
 // ---------- what a run is doing ----------
 
@@ -247,6 +249,96 @@ function StepRow({ step, items, sessionId, persona }: { step: RunStep; items: Ch
         </div>
       )}
     </li>
+  );
+}
+
+/** What a step's card did, with what the sub-agents it started did. */
+function nestedItems(item: ChatItem | undefined, items: ChatItem[]): ChatItem[] {
+  if (!item) return [];
+  const nested = items.filter((it) => it.id === item.id || (it.kind === "tool_call" && it.parentId === item.id));
+  const helpers = new Set(nested.flatMap((it) => (it.id !== item.id && it.kind === "tool_call" && it.name === "agent" ? [it.id] : [])));
+  if (helpers.size) nested.push(...items.filter((it) => it.kind === "tool_call" && !!it.parentId && helpers.has(it.parentId)));
+  return nested;
+}
+
+/** One step of a goal's stage: an agent's (which, its prompt and answer) or the playbook code's (its output). */
+function StageStep({ step, items, sessionId, persona }: { step: RunStep; items: ChatItem[]; sessionId: string; persona: ReturnType<typeof useSelectedPersona> }) {
+  const [open, setOpen] = useState(false);
+  const [work, setWork] = useState(false);
+  const id = useId();
+  const agent = step.kind === "agent";
+  const item = step.itemId ? items.find((it) => it.id === step.itemId) : undefined;
+  const card = item?.kind === "tool_call" ? item : undefined;
+  const prompt = card && typeof (card.input as { prompt?: unknown })?.prompt === "string" ? (card.input as { prompt: string }).prompt : undefined;
+  const model = card?.agent ? `${card.agent.model.provider}/${card.agent.model.id}` : undefined;
+  const output = stepOutput(step.detail);
+  const nested = work ? nestedItems(item, items) : [];
+  const meta = step.status === "waiting" ? "Waiting" : step.status === "running" ? "Working" : step.durationMs !== undefined ? fmtDuration(step.durationMs) : "";
+  return (
+    <li className="stage-step">
+      <button type="button" className="stage-step-line" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        <span className={cls("step-tag", agent && "is-agent")}>{agent ? "Agent" : "Code"}</span>
+        <span className={cls("grow", step.kind === "run" && "mono small")}>{readable(step.label)}</span>
+        <span className={cls("small", step.status === "error" ? "tone-error" : step.status === "waiting" ? "tone-attention" : "muted")}>{step.status === "error" && !meta ? "Failed" : meta}</span>
+        <IconChevronDown size={14} className={cls("stage-step-chev", open && "is-open")} />
+      </button>
+      {open && (
+        <div className="stage-step-detail" id={id}>
+          {agent ? (
+            <>
+              <p className="small muted">
+                {card?.agent?.name && !["auto", "playbook"].includes(card.agent.name) ? `${card.agent.name} · ` : ""}
+                {model ?? "The conversation's model"}
+                {card?.agent ? ` · ${card.agent.turns} ${card.agent.turns === 1 ? "turn" : "turns"}` : ""}
+              </p>
+              <h4>Prompt</h4>
+              <pre className="code-plain">{prompt ?? readable(step.label)}</pre>
+              <h4>Output</h4>
+              <pre className="code-plain">{output || (step.status === "running" ? "Still working" : "None")}</pre>
+            </>
+          ) : (
+            <>
+              <h4>{step.kind === "run" ? "Output" : "Result"}</h4>
+              <pre className="code-plain">{output ? readable(output) : "None"}</pre>
+            </>
+          )}
+          {item && (
+            <button type="button" className="link-btn small" aria-expanded={work} onClick={() => setWork(!work)}>
+              {work ? "Hide" : "Show"} {agent ? "what it did" : "the command"}
+            </button>
+          )}
+          {nested.length > 0 && <div className="items">{renderItems(nested, sessionId, persona, null)}</div>}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** A goal's stage, opened from the stage line: who runs it and the steps done in it. */
+export function StageSteps({ name, code, steps, items, sessionId, persona, onClose }: { name: string; code: boolean; steps: RunStep[]; items: ChatItem[]; sessionId: string; persona: ReturnType<typeof useSelectedPersona>; onClose: () => void }) {
+  const ms = steps.reduce((n, s) => n + (s.durationMs ?? 0), 0);
+  return (
+    <section className="stage-panel" aria-label={`Stage ${name}`}>
+      <div className="stage-panel-head">
+        <span className={cls("step-tag", !code && "is-agent")}>{code ? "Code stage" : "Agent stage"}</span>
+        <span className="small muted grow">
+          {code ? "Run by the playbook" : "Set by the agent"} · {steps.length} {steps.length === 1 ? "step" : "steps"}
+          {ms > 0 ? ` · ${fmtDuration(ms)}` : ""}
+        </span>
+        <button type="button" className="link-btn small" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {steps.length ? (
+        <ol className="stage-steps">
+          {steps.map((s) => (
+            <StageStep key={s.id} step={s} items={items} sessionId={sessionId} persona={persona} />
+          ))}
+        </ol>
+      ) : (
+        <p className="small muted">Nothing done in this stage yet.</p>
+      )}
+    </section>
   );
 }
 

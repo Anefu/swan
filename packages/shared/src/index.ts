@@ -484,7 +484,7 @@ export type ServerEvent =
   | { type: "connections.updated"; connections: ConnectionStatus[]; changed: string[] } // changed: credential refs
   | { type: "session.updated"; session: SessionSummary }
   | { type: "session.deleted"; sessionId: string }
-  | { type: "session.snapshot"; session: SessionSummary; items: ChatItem[]; rev?: string; live?: Record<string, LiveOutput> } // reply to subscribe; rev: the items' fingerprint; live: output so far of commands still running, by item id
+  | { type: "session.snapshot"; session: SessionSummary; items: ChatItem[]; earlier?: number; rev?: string; live?: Record<string, LiveOutput> } // reply to subscribe: the latest page of events, and how many come earlier (GET /api/sessions/:id/items?before= has them); rev: the transcript's revision; live: output so far of commands still running, by item id
   | { type: "session.unchanged"; session: SessionSummary; live?: Record<string, LiveOutput> } // reply to subscribe when the client's transcript (have) is current
   | { type: "item.output"; sessionId: string; itemId: string; text: string; dropped: number } // a running command's new output (append); dropped: characters cut from the start so far
   | { type: "item.added"; sessionId: string; item: ChatItem }
@@ -597,7 +597,7 @@ export interface PersonaConfigView {
   permissions: { default: PermissionMode; allow: string[]; ask: string[]; deny: string[] };
   skills: string[];
   mcpServers: Record<string, unknown>; // raw YAML objects, edited as JSON
-  memory: { autoBrief: boolean; briefTokens: number; autoDream?: boolean }; // autoDream absent from servers before 0.2.11
+  memory: { autoBrief: boolean; briefTokens: number; autoDream?: boolean; model?: ModelChoice }; // autoDream absent from servers before 0.2.11; model (for /dream) before 0.7.5
   subagents: SubagentsConfig;
   schedules?: ScheduleView[]; // absent from servers before 0.2.1
   watchers?: WatcherView[];

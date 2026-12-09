@@ -1,4 +1,4 @@
-import { RUN_LIVE, type PlaybookSummary, type RunChecks, type RunSummary } from "@ph/shared";
+import { RUN_LIVE, type PlaybookSummary, type RunChecks, type RunIteration, type RunStep, type RunSummary } from "@ph/shared";
 import { readable } from "./util";
 
 // What the pane on the left says of goals, worked out from the runs (docs/design/goals.md).
@@ -90,4 +90,37 @@ export function matchesGoal(r: RunSummary, query: string): boolean {
 
 export function goalTitle(r: RunSummary): string {
   return r.goal?.title ?? `${r.playbook}${r.key ? ` ${r.key}` : ""}`;
+}
+
+/** Steps that are bookkeeping, not work done in a stage. */
+const NOT_WORK = new Set<RunStep["kind"]>(["stage", "checkpoint", "sleep", "log"]);
+
+/**
+ * What was done in each stage: the steps after the stage started, until another did. Steps before the
+ * first stage started count for the first stage. A stage entered twice gets the steps of both times.
+ */
+export function stepsByStage(stages: string[], iterations: RunIteration[]): Map<string, RunStep[]> {
+  const out = new Map<string, RunStep[]>(stages.map((n) => [n, []]));
+  const names = new Set(stages);
+  let cur: string | undefined = stages[0];
+  for (const s of iterations.flatMap((i) => i.steps)) {
+    if (s.kind === "stage" && names.has(s.label)) cur = s.label;
+    else if (cur && !NOT_WORK.has(s.kind)) out.get(cur)!.push(s);
+  }
+  return out;
+}
+
+/** An agent's answer as a person reads it: text as it is, anything else as indented JSON. */
+export function stepOutput(detail: string | undefined): string {
+  if (!detail) return "";
+  try {
+    const v = JSON.parse(detail) as unknown;
+    if (typeof v === "string") return v;
+    // One field of text ({ text }, { summary }): the text.
+    const fields = v && typeof v === "object" && !Array.isArray(v) ? Object.values(v) : [];
+    if (fields.length === 1 && typeof fields[0] === "string") return fields[0];
+    return JSON.stringify(v, null, 2);
+  } catch {
+    return detail;
+  }
 }

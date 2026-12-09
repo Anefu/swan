@@ -74,8 +74,18 @@ export function Conversation() {
   if (win.sid !== shownId) setWin({ sid: shownId, hidden: wanted });
   const hidden = hiddenBlocks(wanted, blocks.length);
   const anchor = useRef<{ el: Element; top: number } | null>(null);
+  const fetching = useRef(false);
   const showEarlier = (n = Infinity) => {
-    if (!hidden) return;
+    if (!hidden) {
+      // All that this client has is on screen: the server has more.
+      if (shownId && transcript?.earlier && !fetching.current) {
+        fetching.current = true;
+        const el = contentRef.current?.querySelector(".items")?.firstElementChild;
+        anchor.current = el && (scrollRef.current?.scrollTop ?? 0) < 1 ? { el, top: el.getBoundingClientRect().top } : null;
+        void actions.loadEarlier(shownId).finally(() => (fetching.current = false));
+      }
+      return;
+    }
     const el = contentRef.current?.querySelector(".items")?.firstElementChild;
     // Blocks are added above what is on screen. The browser keeps that in place, even mid smooth scroll,
     // except at the very top, where the layout effect does.
@@ -89,7 +99,7 @@ export function Conversation() {
     if (!el) return;
     if (a?.el.isConnected && !stick.current) el.scrollTop += a.el.getBoundingClientRect().top - a.top;
     if (hidden && el.scrollHeight < el.clientHeight * 2) showEarlier(BLOCKS); // short blocks: fill the view and some to scroll
-  }, [hidden, shownId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hidden, shownId, transcript?.earlier]); // eslint-disable-line react-hooks/exhaustive-deps
   const background = useMemo(
     () => items.filter((it): it is ToolItem => it.kind === "tool_call" && it.name === "agent" && !!it.agent?.background && agentLive(it)),
     [items],
@@ -136,7 +146,7 @@ export function Conversation() {
     stick.current = bottom;
     if (bottom !== atBottom) setAtBottom(bottom);
     if (shownId) scrollMemory.set(shownId, { top: el.scrollTop, atBottom: bottom, hidden });
-    if (hidden && el.scrollTop < el.clientHeight * 1.5) showEarlier(BLOCKS);
+    if ((hidden || transcript?.earlier) && el.scrollTop < el.clientHeight * 1.5) showEarlier(BLOCKS);
   };
 
   // ⌘F finds in the conversation; ⌥↑ / ⌥↓ jump between the messages you sent.

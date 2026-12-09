@@ -39,7 +39,8 @@ export async function harness(body: string, env: Partial<RunEnv> = {}, meta = GO
     return new PlaybookRun(s, files, base, { changed: () => {}, stepsChanged: () => {}, latest: async () => latest, version: async (h) => (latest?.hash === h ? latest : pb) });
   };
   const until = async (cond: () => boolean, what: string) => {
-    for (let i = 0; i < 600; i++) {
+    // By the clock, not a count of rounds: with every test file running at once a round takes longer than 5 ms.
+    for (const end = Date.now() + 15_000; Date.now() < end; ) {
       if (cond()) return;
       await new Promise((r) => setTimeout(r, 5));
     }

@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -115,15 +115,24 @@ export function requestGuard(token: string) {
 }
 
 /** Fans server events out to WebSocket clients; item-level events only to subscribers. */
-/** Fingerprint of a transcript: a client that has it already needn't be sent it again. */
-export const itemsRev = (items: ChatItem[]) => createHash("sha256").update(JSON.stringify(items)).digest("base64url").slice(0, 22);
+type Transcribed = { summary: SessionSummary; itemsRev: string; itemsPage(before?: string): { items: ChatItem[]; earlier: number }; liveOutput(): Record<string, LiveOutput> };
 
-/** The reply to a client that subscribes: the conversation, without its transcript if `have` says it has this one. */
-export function subscribed(s: { summary: SessionSummary; items: ChatItem[]; liveOutput(): Record<string, LiveOutput> }, have?: string): ServerEvent {
-  const rev = itemsRev(s.items);
+/**
+ * The reply to a client that subscribes: the conversation, without its transcript if `have` says it has this one.
+ * A transcript is its latest page; `earlier` says how many events come before it, for the client to ask for.
+ */
+export function subscribed(s: Transcribed, have?: string): ServerEvent {
   const live = s.liveOutput();
-  return have === rev ? { type: "session.unchanged", session: s.summary, live } : { type: "session.snapshot", session: s.summary, items: s.items, rev, live };
+  if (have === s.itemsRev) return { type: "session.unchanged", session: s.summary, live };
+  const page = s.itemsPage();
+  return { type: "session.snapshot", session: s.summary, items: page.items, earlier: page.earlier, rev: s.itemsRev, live };
 }
+
+/** A conversation for the REST client: its latest page of events. */
+const opened = (s: Transcribed) => {
+  const page = s.itemsPage();
+  return { session: s.summary, items: page.items, earlier: page.earlier, rev: s.itemsRev };
+};
 
 export class Hub {
   private clients = new Set<{ ws: WebSocket; subs: Set<string>; window: boolean }>();
@@ -588,9 +597,12 @@ export async function startApi(d: ApiDeps, hub: Hub) {
     if (!p.config) throw new HttpError(400, `persona "${p.id}" is invalid: ${p.errors.join("; ")}`);
     return d.sessions.create(p.id, req.body.title).summary;
   });
-  app.get("/api/sessions/:id", async (req: P) => {
+  app.get("/api/sessions/:id", async (req: P) => opened(session(req.params.id)));
+  // Earlier events, a page at a time: those before the item `before`.
+  app.get("/api/sessions/:id/items", async (req: FastifyRequest<{ Params: { id: string }; Querystring: { before?: string; limit?: string } }>) => {
     const s = session(req.params.id);
-    return { session: s.summary, items: s.items, rev: itemsRev(s.items) };
+    const limit = Math.min(2000, Math.max(1, Number(req.query.limit) || 300));
+    return s.itemsPage(req.query.before, limit);
   });
   app.patch("/api/sessions/:id", async (req: FastifyRequest<{ Params: { id: string }; Body: { title?: unknown; archived?: unknown; model?: unknown } }>) => {
     const s = session(req.params.id);
@@ -780,8 +792,7 @@ export async function startApi(d: ApiDeps, hub: Hub) {
   app.get("/api/personas/:id/conversation", async (req: P) => {
     const p = persona(req.params.id);
     if (!p.config) throw new HttpError(400, `persona "${p.id}" is invalid: ${p.errors.join("; ")}`);
-    const s = d.sessions.conversation(p.id);
-    return { session: s.summary, items: s.items, rev: itemsRev(s.items) };
+    return opened(d.sessions.conversation(p.id));
   });
   app.get("/api/personas/:id/commands", async (req: P) => {
     persona(req.params.id);

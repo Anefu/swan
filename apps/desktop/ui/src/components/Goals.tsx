@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { RUN_LIVE, type ChatItem, type PlaybookSummary, type RunDetail, type RunNeed, type RunStep, type RunSummary } from "@ph/shared";
 import { api } from "../api";
 import { rowTime } from "../conversations";
-import { checksText, goalLine, goalTitle, groupGoals, matchesGoal, startable } from "../goals";
+import { checksText, goalLine, goalTitle, groupGoals, matchesGoal, startable, stepsByStage } from "../goals";
 import { useSelectedPersona, useStore } from "../store";
 import { cls, fmtDuration, fmtSpend, fmtUsd, loadPref, readable, relTime, savePref, useNow } from "../util";
 import { renderItems } from "./Conversation";
@@ -11,7 +11,7 @@ import { AgentNames, PersonaName } from "./Items";
 import { Markdown } from "./Markdown";
 import { useLoad } from "./MemoryUsagePane";
 import { NeedsYou, SideSection } from "./SideSection";
-import { RunSteps } from "./Runs";
+import { RunSteps, StageSteps } from "./Runs";
 import { Empty, MOD, Spinner } from "./ui";
 
 const live = (r: RunSummary) => RUN_LIVE.includes(r.status);
@@ -157,9 +157,13 @@ export function NewGoal() {
 // ---------- one goal ----------
 
 /** The stages in a line, and the way to change those still to do. */
-function Stages({ r }: { r: RunSummary }) {
+function Stages({ r, detail, items }: { r: RunSummary; detail?: RunDetail; items: ChatItem[] }) {
   const { actions } = useStore();
+  const persona = useSelectedPersona();
   const stages = r.goal!.stages.filter((s) => s.status !== "skipped");
+  const [picked, setPicked] = useState<string | null>(null);
+  const byStage = useMemo(() => stepsByStage(stages.map((s) => s.name), detail?.iterations ?? []), [stages.map((s) => s.name).join("\n"), detail]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = stages.find((s) => s.name === picked);
   const open = stages.filter((s) => s.status === "todo" && !s.code).map((s) => s.name);
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -180,9 +184,11 @@ function Stages({ r }: { r: RunSummary }) {
       <ol className="goal-stages" aria-label="Stages">
         {stages.map((s, i) => (
           <li key={i} className={cls(`is-${s.status}`, !!r.need && s.status === "current" && "is-ask")} aria-current={s.status === "current" ? "step" : undefined}>
-            {s.status === "done" && <IconCheck size={14} />}
-            {s.name}
-            {s.status === "done" && <span className="sr-only"> (done)</span>}
+            <button type="button" className={cls("goal-stage-btn", picked === s.name && "is-open")} aria-pressed={picked === s.name} title={`What was done in ${s.name}`} onClick={() => setPicked(picked === s.name ? null : s.name)}>
+              {s.status === "done" && <IconCheck size={14} />}
+              {s.name}
+              {s.status === "done" && <span className="sr-only"> (done)</span>}
+            </button>
           </li>
         ))}
         {live(r) && text === null && (
@@ -193,6 +199,9 @@ function Stages({ r }: { r: RunSummary }) {
           </li>
         )}
       </ol>
+      {shown && (
+        <StageSteps name={shown.name} code={!!shown.code} steps={byStage.get(shown.name) ?? []} items={items} sessionId={r.sessionId} persona={persona} onClose={() => setPicked(null)} />
+      )}
       {text !== null && (
         <form
           className="goal-stage-form"
@@ -476,6 +485,8 @@ export function RunPage({ runId }: { runId: string }) {
   const stepsId = useId();
   const [busy, setBusy] = useState(false);
   const items: ChatItem[] = (r && state.transcripts[r.sessionId]?.items) ?? data?.items ?? [];
+  // The live transcript is its latest page: a step's card from earlier is in the run's own list.
+  const stepItems = useMemo(() => (data?.items && data.items !== items ? [...items, ...data.items.filter((it) => !items.some((x) => x.id === it.id))] : items), [items, data]);
   const agentNames = useMemo(() => new Map(items.flatMap((it) => (it.kind === "tool_call" && it.agent ? [[it.agent.id, String((it.input as { description?: string })?.description ?? it.inputPreview)] as const] : []))), [items]);
   // Sub-agents at work now, each with what it is doing. A finished one is under "Every step".
   const helpers = useMemo(() => {
@@ -567,7 +578,7 @@ export function RunPage({ runId }: { runId: string }) {
             )}
           </div>
           <div className="goal-sub">
-            {goal && <Stages key={runId} r={r} />}
+            {goal && <Stages key={runId} r={r} detail={data ?? undefined} items={stepItems} />}
             <span className={cls("goal-status", need ? "tone-attention" : r.status === "failed" ? "tone-error" : "muted")} role="status">
               {status}
             </span>

@@ -61,10 +61,17 @@ interface SdkSessionState {
   fedHash: string;
   pending: Map<string, string>; // toolCallId -> requestId
   dirty: boolean;
+  dirtyWhy?: string; // what first made it unusable: the reason a rebuild gives
   collecting: boolean;
   fail?: (e: Error) => void; // the in-flight collect()
   offEvents: () => void; // persistent listener that spots the runtime acting on its own
   offAbort?: () => void; // abort hook kept while the harness runs the tools we handed out
+}
+
+/** The runtime's history no longer matches the harness's transcript: the next turn rebuilds the session. */
+function soil(st: SdkSessionState, why: string) {
+  if (!st.dirty) st.dirtyWhy = why;
+  st.dirty = true;
 }
 
 /** What a session.error is about, from its typed fields. */
@@ -126,6 +133,21 @@ function clientAlive(c: CopilotClient): boolean {
 
 function bounded<T>(p: Promise<T>): Promise<T | undefined> {
   return Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), CLEANUP_TIMEOUT_MS).unref?.())]);
+}
+
+/** Why a turn can't go on in the live session, in a few words (logged, and shown with the rebuild notice). */
+function rebuildReason(o: { st?: SdkSessionState; entry: ClientEntry; forceRebuild: boolean; configKey: string; msgs: MessageParam[]; continues: boolean; suffix: MessageParam[]; pendingSize: number }): string {
+  const { st } = o;
+  if (!st) return "no live session (new conversation, Swan restarted, or released)";
+  if (o.forceRebuild) return st.dirtyWhy ?? "the runtime no longer had the session";
+  if (st.dirty) return st.dirtyWhy ?? "the runtime's history changed";
+  if (st.entry !== o.entry) return "the Copilot runtime was restarted";
+  if (sessionGone(st.session)) return "the runtime connection closed";
+  if (st.configKey !== o.configKey) return "the model, effort, system prompt or tools changed";
+  if (o.msgs.length <= st.fedLen || hashOf(o.msgs.slice(0, st.fedLen)) !== st.fedHash) return "earlier turns changed (rollover, undo or dropped outputs)";
+  if (o.continues && o.suffix.length !== 1) return "several messages were added at once";
+  if (o.pendingSize) return "tool results didn't match the calls the runtime is waiting for";
+  return "the new message had a form the live session can't take";
 }
 
 function blocksOf(m: MessageParam): ContentBlockParam[] {
@@ -364,7 +386,7 @@ export class CopilotProvider {
 
   /** Abort in-flight work and delete the runtime session (its transcript on disk included). */
   private async dispose(st: SdkSessionState) {
-    st.dirty = true;
+    soil(st, "released");
     st.fail?.(new ProviderError("Copilot session was released", "temporary"));
     st.offAbort?.();
     st.offAbort = undefined;
@@ -524,6 +546,8 @@ export class CopilotProvider {
         });
     } else {
       // Rebuild: fresh SDK session, earlier turns replayed as text.
+      const why = rebuildReason({ st, entry, forceRebuild, configKey, msgs, continues, suffix, pendingSize: st?.pending.size ?? 0 });
+      log.info("copilot", `${id}: ${st ? "rebuilding" : "starting"} the session: ${why}`);
       if (st) {
         this.sessions.delete(id);
         await this.dispose(st);
@@ -533,7 +557,7 @@ export class CopilotProvider {
       const history = lastIsUserText ? msgs.slice(0, -1) : said.length ? [...msgs.slice(0, -1), { role: "user" as const, content: results }] : msgs;
       const fresh = lastIsUserText ? lastBlocks : said;
       const preamble = history.length ? `${replay(history, randomId("", 8))}\n\n` : "";
-      if (history.length) notices.push("Copilot session was rebuilt; earlier turns were replayed to the model as text.");
+      if (history.length) notices.push(`Copilot session was rebuilt (${why}); earlier turns were replayed to the model as text.`);
       if (entry.notice) notices.push(entry.notice);
       const session = await this.createSession(entry, req);
       const next = this.track(entry, session, configKey);
@@ -580,21 +604,21 @@ export class CopilotProvider {
       switch (ev.type) {
         case "external_tool.completed":
           // The runtime resolved one of our calls itself (e.g. its response timeout).
-          if ([...st.pending.values()].includes(ev.data.requestId)) st.dirty = true;
+          if ([...st.pending.values()].includes(ev.data.requestId)) soil(st, "the runtime answered a tool call itself");
           break;
         case "session.idle":
-          if (st.pending.size) st.dirty = true;
+          if (st.pending.size) soil(st, "the runtime stopped waiting for tool results");
           break;
         case "external_tool.requested":
         case "assistant.message_delta":
         case "session.error":
-          st.dirty = true;
+          soil(st, `the runtime acted between turns (${ev.type})`);
           break;
         case "session.truncation":
         case "session.compaction_complete":
         case "session.context_cleared":
           // The runtime changed its history between turns: rebuild it from the harness's transcript.
-          if (contextReport(ev)?.lost) st.dirty = true;
+          if (contextReport(ev)?.lost) soil(st, "the runtime cut its history");
           break;
       }
     });
@@ -677,7 +701,7 @@ export class CopilotProvider {
         if (stopReason === "tool_use") {
           // While the harness runs these tools, an interrupt must also stop the runtime's turn.
           const onLaterAbort = () => {
-            st.dirty = true;
+            soil(st, "interrupted while tools ran");
             if (!sessionGone(st.session)) void st.session.abort().catch(() => {});
           };
           req.signal.addEventListener("abort", onLaterAbort, { once: true });
@@ -697,7 +721,7 @@ export class CopilotProvider {
         done = true;
         cleanup();
         closeBlocks();
-        st.dirty = true;
+        soil(st, req.signal.aborted ? "interrupted" : e instanceof StaleAnswer ? "the runtime no longer had the turn" : `the turn failed: ${errMsg(e).slice(0, 120)}`);
         if (!(e instanceof StaleAnswer) && !sessionGone(st.session) && clientAlive(st.entry.client)) void st.session.abort().catch(() => {});
         reject(e);
       }

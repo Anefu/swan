@@ -98,6 +98,7 @@ it("keeps it over a restart, and conversations from before go on with the model 
 
   const old = JSON.parse(await fs.readFile(file, "utf8"));
   delete old.summary.ownModel;
+  Object.assign(old, { version: 2, items: loaded.items }); // saved whole, as before 0.7.5
   const last = old.epochs.at(-1).model.id as string;
   await fs.writeFile(`${file}.old`, JSON.stringify(old));
   config.model = { provider: "fake", id: last, effort: "high" };

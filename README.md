@@ -93,7 +93,10 @@ to use one of the persona's skills.
 - **Skills**: folders of instructions and scripts (the Agent Skills format) the agent loads when a
   task needs them.
 - **MCP servers**: extra tools for the agent. Ones that run as a command run inside the sandbox; ones
-  at a URL are called from your Mac with the real credentials.
+  at a URL are called from your Mac with the real credentials. Their tools aren't sent with every request:
+  the agent sees one line per server, finds the tool it needs with `mcp_search` and calls it with `mcp_call`,
+  under that tool's own permission rules. Add `alwaysLoad: true` to a server to send all its tools every time,
+  and name MCP tools in a playbook step's `tools: [...]` to give that step exactly those.
 - **Tools in the sandbox**: git, curl, Python, Node and more are there; add others such as kubectl
   or the AWS CLI under a persona's `sandbox.tools`
   ([how](docs/DESKTOP.md#tools-in-the-sandbox)), or give a persona an image of your own
@@ -376,6 +379,15 @@ Models are set up in Swan settings → Model providers, or under `providers` in
 The model and effort below the message box are for that conversation only, from its next turn. With another model it
 goes on in a fresh context that starts with a summary of what came before. What new conversations and goals run on is in the
 persona's settings, under **Model**; changing that leaves conversations that have started as they are.
+
+Under **Memory**, /dream can have a cheaper model of its own. Checkpoints stay on the conversation's model, since a
+weak summary harms all that follows.
+
+Every request carries every earlier tool output, so Swan keeps them small: `read_file` stops at whole lines within
+the output limit and says where to read on. A large output starts with its id, and once the agent has what it needs
+from it, it marks it with `drop_outputs` and a line on what mattered. Swan removes marked outputs in batches (about
+20k tokens, or when the context would roll over anyway), because changing earlier messages costs a cache break, or a
+rebuilt session on Copilot. `history_read` gets a dropped output back.
 
 ### GitHub Copilot
 

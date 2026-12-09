@@ -1,6 +1,7 @@
 import type { RunSummary } from "@ph/shared";
 import { describe, expect, it } from "vitest";
 import { goalLine, groupGoals, matchesGoal } from "./goals";
+import { stepOutput, stepsByStage } from "./goals";
 import { versionGap } from "./util";
 
 const now = Date.parse("2026-12-02T12:00:00Z");
@@ -64,5 +65,27 @@ describe("versions of the app and the server", () => {
     expect(versionGap("0.7.1", "older")).toBe("server");
     expect(versionGap("dev", "0.7.0")).toBeNull();
     expect(versionGap(null, null)).toBeNull();
+  });
+});
+
+describe("steps by stage", () => {
+  const step = (kind: string, label: string) => ({ id: label, kind, label, status: "done", at: "t" }) as never;
+  it("puts each step under the stage it was done in", () => {
+    const its = [
+      { n: 0, startedAt: "t", summary: "", steps: [step("run", "setup"), step("stage", "Fix"), step("agent", "do it"), step("checkpoint", "saved")] },
+      { n: 1, startedAt: "t", summary: "", steps: [step("stage", "Review"), step("run", "glab mr create"), step("stage", "Fix"), step("agent", "again")] },
+    ];
+    const by = stepsByStage(["Branch", "Fix", "Review"], its as never);
+    expect([...by].map(([k, v]) => [k, v.map((s) => s.label)])).toEqual([
+      ["Branch", ["setup"]],
+      ["Fix", ["do it", "again"]],
+      ["Review", ["glab mr create"]],
+    ]);
+  });
+  it("shows an answer as text or indented JSON", () => {
+    expect(stepOutput('"done"')).toBe("done");
+    expect(stepOutput('{"a":1}')).toBe('{\n  "a": 1\n}');
+    expect(stepOutput('{"text":"found it"}')).toBe("found it");
+    expect(stepOutput("plain")).toBe("plain");
   });
 });

@@ -176,10 +176,21 @@ export function builtinTools(): ToolDef[] {
         const start = (i.offset ?? 1) - 1;
         const slice = lines.slice(start, start + (i.limit ?? 2000));
         const width = String(start + slice.length).length;
-        let out = slice.map((l, n) => `${String(start + n + 1).padStart(width)}\t${l.length > 2000 ? l.slice(0, 2000) + "…" : l}`).join("\n");
-        if (start + slice.length < lines.length) out += `\n… (${lines.length - start - slice.length} more lines; use offset to continue)`;
+        // Whole lines up to the output limit: every later request carries what this returns.
+        const shown: string[] = [];
+        let size = 0;
+        for (const [n, l] of slice.entries()) {
+          const line = `${String(start + n + 1).padStart(width)}\t${l.length > 2000 ? l.slice(0, 2000) + "…" : l}`;
+          if (shown.length && size + line.length + 1 > ctx.outputLimit) break;
+          shown.push(line);
+          size += line.length + 1;
+        }
+        let out = shown.join("\n");
+        const next = start + shown.length;
+        if (next < lines.length)
+          out += `\n… (${lines.length - next} more lines${shown.length < slice.length ? ", stopped at the output limit" : ""}; read on with offset: ${next + 1}, or look for what you need with grep)`;
         if (lines.length === 0) out = "(empty file)";
-        return { text: truncateMiddle(out, ctx.outputLimit * 3) };
+        return { text: out };
       },
     }),
     zodTool({

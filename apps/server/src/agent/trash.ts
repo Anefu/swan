@@ -13,11 +13,29 @@ export function trashFile(id: string) {
   return path.join(paths.trash, `${id}.json`);
 }
 
+/** The folder beside a saved conversation: its transcript and earlier contexts (since 0.7.5). */
+const folderOf = (file: string) => file.replace(/\.json$/, "");
+
+/** Moves a file and, if it has one, the folder beside it. */
+async function moveWithFolder(from: string, to: string) {
+  try {
+    await fs.rename(folderOf(from), folderOf(to));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  await fs.rename(from, to);
+}
+
+/** Back from the trash, with its folder. */
+export async function restoreFromTrash(id: string, to: string) {
+  await moveWithFolder(trashFile(id), to);
+}
+
 /** Moves a conversation's saved file into the trash; its modification time is when it was deleted. */
 export async function moveToTrash(file: string, id: string) {
   await fs.mkdir(paths.trash, { recursive: true, mode: 0o700 });
   const dest = trashFile(id);
-  await fs.rename(file, dest);
+  await moveWithFolder(file, dest);
   const now = new Date();
   await fs.utimes(dest, now, now);
 }
@@ -47,6 +65,7 @@ export async function purgeTrash(now = Date.now()): Promise<string[]> {
       const st = await fs.stat(file);
       if (now - st.mtimeMs < TRASH_DAYS * 86_400_000) continue;
       await fs.rm(file);
+      await fs.rm(folderOf(file), { recursive: true, force: true });
       purged.push(f.slice(0, -5));
     } catch (e) {
       log.warn("trash", `${f}: ${errMsg(e)}`);

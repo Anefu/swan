@@ -1122,6 +1122,20 @@ function PersonaSettings({
             <input type="checkbox" checked={d.memory.autoDream !== false} onChange={(e) => update((x) => void (x.memory.autoDream = e.target.checked))} />
             <span>Tidy memory with /dream when a context fills up, and when a conversation you wrote in has been quiet for 10 minutes</span>
           </label>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={!!d.memory.model}
+              onChange={(e) => update((x) => void (x.memory.model = e.target.checked && model ? { provider: model.provider, id: model.id } : undefined))}
+            />
+            <span>Tidy memory with another model</span>
+          </label>
+          {d.memory.model && (
+            <div className="row gap wrap">
+              <ModelPicker value={d.memory.model} title="For /dream" onChange={(m) => update((x) => void (x.memory.model = m))} />
+            </div>
+          )}
+          {d.memory.model && <p className="hint">A cheaper model makes /dream cost less. Checkpoints stay on the conversation's model.</p>}
           <p className="hint">Memory is private to this persona. Review what it holds in Memory, from the overview.</p>
         </Section>
       </div>

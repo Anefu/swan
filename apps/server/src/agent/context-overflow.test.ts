@@ -101,9 +101,9 @@ describe("the size of the next request", () => {
     await send(x, "read the log");
     expect(x.epoch.measuredAt).toBe(1);
     expect(x.rolloverReason()).toBeNull();
-    // A reply and a tool result of ~700k characters: far past the window, though the last request was small.
+    // A reply and a tool result of ~900k characters: far past the window, though the last request was small.
     x.epoch.messages.push({ role: "assistant", content: [{ type: "tool_use", id: "t1", name: "read", input: {} }] });
-    x.epoch.messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x".repeat(700_000) }] });
+    x.epoch.messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x".repeat(900_000) }] });
     expect(x.rolloverReason()).toMatch(/next request would be/);
     await done();
   });

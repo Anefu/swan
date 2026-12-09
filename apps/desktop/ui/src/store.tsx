@@ -62,8 +62,10 @@ export interface Transcript {
   items: ChatItem[];
   /** ws = live snapshot; rest = fetched over HTTP; stale = no longer live. */
   source: "ws" | "rest" | "stale";
-  /** The server's fingerprint of exactly these items; gone once one changes. */
+  /** The server's revision of exactly these items; gone once one changes. */
   rev?: string;
+  /** Events before the first of these that the server has and this client hasn't fetched. */
+  earlier?: number;
 }
 
 export interface UiPrefs {
@@ -343,13 +345,14 @@ type Action =
   | { type: "sessions"; sessions: SessionSummary[] }
   | { type: "session.upsert"; session: SessionSummary }
   | { type: "session.remove"; id: string }
-  | { type: "conversation"; personaId: string; session: SessionSummary; items: ChatItem[]; rev?: string ; keepPage?: boolean }
+  | { type: "conversation"; personaId: string; session: SessionSummary; items: ChatItem[]; earlier?: number; rev?: string; keepPage?: boolean }
   | { type: "conversation.show"; personaId: string; sessionId: string }
   | { type: "conversation.error"; personaId: string; error: string | null }
-  | { type: "transcript.set"; sessionId: string; items: ChatItem[]; source: "ws" | "rest"; rev?: string }
+  | { type: "transcript.set"; sessionId: string; items: ChatItem[]; earlier?: number; source: "ws" | "rest"; rev?: string }
+  | { type: "transcript.earlier"; sessionId: string; items: ChatItem[]; earlier: number }
   | { type: "transcript.live"; sessionId: string }
   | { type: "transcripts.stale" }
-  | { type: "item.put"; sessionId: string; item: ChatItem }
+  | { type: "item.put"; sessionId: string; item: ChatItem; added?: boolean }
   | { type: "item.deltas"; deltas: Array<{ sessionId: string; itemId: string; delta: string }> }
   | { type: "egress.merge"; events: EgressEvent[] }
   | { type: "egress.add"; event: EgressEvent }
@@ -522,7 +525,7 @@ function reducer(state: State, a: Action): State {
       const transcripts =
         cur?.source === "ws"
           ? state.transcripts
-          : { ...state.transcripts, [a.session.id]: { items: reuseItems(cur?.items, a.items), source: "rest" as const, rev: a.rev } };
+          : { ...state.transcripts, [a.session.id]: { items: reuseItems(cur?.items, a.items), source: "rest" as const, rev: a.rev, earlier: a.earlier } };
       const conversationError = { ...state.conversationError };
       delete conversationError[a.personaId];
       return {
@@ -558,7 +561,13 @@ function reducer(state: State, a: Action): State {
     case "transcript.set": {
       const cur = state.transcripts[a.sessionId];
       if (a.source === "rest" && cur?.source === "ws") return state;
-      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { items: reuseItems(cur?.items, a.items), source: a.source, rev: a.rev } } };
+      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { items: reuseItems(cur?.items, a.items), source: a.source, rev: a.rev, earlier: a.earlier } } };
+    }
+    case "transcript.earlier": {
+      const cur = state.transcripts[a.sessionId];
+      if (!cur) return state;
+      const have = new Set(cur.items.map((it) => it.id));
+      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { ...cur, items: [...a.items.filter((it) => !have.has(it.id)), ...cur.items], earlier: a.earlier } } };
     }
     case "transcript.live": {
       const cur = state.transcripts[a.sessionId];
@@ -573,7 +582,9 @@ function reducer(state: State, a: Action): State {
     case "item.put": {
       const cur = state.transcripts[a.sessionId];
       if (!cur) return state;
-      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { items: putItem(cur.items, a.item), source: cur.source } } };
+      // An event that changed before the page this client has: it isn't shown, so there's nothing to update.
+      if (!a.added && cur.earlier && lastIndexById(cur.items, a.item.id) === -1) return state;
+      return { ...state, transcripts: { ...state.transcripts, [a.sessionId]: { items: putItem(cur.items, a.item), source: cur.source, earlier: cur.earlier } } };
     }
     case "item.deltas": {
       let transcripts = state.transcripts;
@@ -583,7 +594,7 @@ function reducer(state: State, a: Action): State {
         const items = appendDelta(cur.items, d.itemId, d.delta);
         if (items === cur.items) continue;
         if (transcripts === state.transcripts) transcripts = { ...transcripts };
-        transcripts[d.sessionId] = { items, source: cur.source };
+        transcripts[d.sessionId] = { items, source: cur.source, earlier: cur.earlier };
       }
       return transcripts === state.transcripts ? state : { ...state, transcripts };
     }
@@ -736,6 +747,8 @@ export interface Actions {
   openUsage(): void;
   setComposer(personaId: string, text: string): void;
   setQuotes(personaId: string, quotes: DraftQuote[]): void;
+  /** Fetches the page of events before the earliest one this client has. */
+  loadEarlier(sessionId: string): Promise<void>;
   setNetwork(patch: Partial<NetworkFilters>): void;
   openPersonaMenu(): void;
   jumpToApproval(a?: PendingApproval): void;
@@ -896,7 +909,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await api.session(sessionId);
-        dispatch({ type: "conversation", personaId, session: res.session, items: res.items, rev: res.rev });
+        dispatch({ type: "conversation", personaId, session: res.session, items: res.items, earlier: res.earlier, rev: res.rev });
       } catch (e) {
         if (!(e instanceof ApiError && e.unreachable)) dispatch({ type: "conversation.error", personaId, error: errorMessage(e) });
       }
@@ -909,7 +922,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (existing) return existing;
       const p = (async () => {
         try {
-          let res: { session: SessionSummary; items: ChatItem[]; rev?: string };
+          let res: { session: SessionSummary; items: ChatItem[]; earlier?: number; rev?: string };
           try {
             res = await api.conversation(personaId);
           } catch (e) {
@@ -918,7 +931,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const session = list[0] ?? (await api.createSession(personaId));
             res = await api.session(session.id);
           }
-          dispatch({ type: "conversation", personaId, session: res.session, items: res.items, rev: res.rev, keepPage: true });
+          dispatch({ type: "conversation", personaId, session: res.session, items: res.items, earlier: res.earlier, rev: res.rev, keepPage: true });
         } catch (e) {
           if (e instanceof ApiError && e.unreachable) return;
           dispatch({ type: "conversation.error", personaId, error: errorMessage(e) });
@@ -1049,6 +1062,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       openUsage: () => dispatch({ type: "dock", dock: "usage" }),
       setComposer: (personaId, text) => dispatch({ type: "composer", personaId, text }),
       setQuotes: (personaId, quotes) => dispatch({ type: "quotes", personaId, quotes }),
+      loadEarlier: async (sessionId) => {
+        const cur = stateRef.current.transcripts[sessionId];
+        const first = cur?.items[0];
+        if (!cur?.earlier || !first) return;
+        try {
+          const page = await api.earlierItems(sessionId, first.id);
+          dispatch({ type: "transcript.earlier", sessionId, items: page.items, earlier: page.earlier });
+        } catch (e) {
+          reportError(e, "Couldn't load earlier events");
+        }
+      },
       setNetwork: (patch) => dispatch({ type: "network", patch }),
       addAttachments: (personaId, files) => {
         const sessionId = stateRef.current.conversations[personaId];
@@ -1528,7 +1552,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         break;
       case "session.snapshot":
         dispatch({ type: "session.upsert", session: ev.session });
-        dispatch({ type: "transcript.set", sessionId: ev.session.id, items: ev.items, source: "ws", rev: ev.rev });
+        dispatch({ type: "transcript.set", sessionId: ev.session.id, items: ev.items, earlier: ev.earlier, source: "ws", rev: ev.rev });
         // Only a reply to subscribe says what is running; other snapshots (a rewind) leave it be.
         if (ev.live) setLive(ev.live, ev.items.flatMap((it) => (it.kind === "tool_call" ? [it.id] : [])));
         break;
@@ -1540,7 +1564,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case "item.added":
       case "item.updated":
         if (ev.item.kind === "tool_call" && ev.item.status !== "running") dropLive(ev.item.id);
-        dispatch({ type: "item.put", sessionId: ev.sessionId, item: ev.item });
+        dispatch({ type: "item.put", sessionId: ev.sessionId, item: ev.item, added: ev.type === "item.added" });
         break;
       case "egress":
         dispatch({ type: "egress.add", event: ev.event });

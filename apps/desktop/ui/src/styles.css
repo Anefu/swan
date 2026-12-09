@@ -4822,6 +4822,111 @@ html[data-highlight="off"] .md .tok {
   margin-right: 4px;
   background: var(--line);
 }
+.goal-stage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: -3px -6px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.goal-stage-btn:hover {
+  background: var(--hover);
+}
+.goal-stage-btn.is-open {
+  background: var(--raised);
+  color: var(--ink);
+}
+.stage-panel {
+  order: 3;
+  flex-basis: 100%;
+  margin-top: 4px;
+  padding: 10px 14px 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+.stage-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 6px;
+}
+.step-tag {
+  flex: none;
+  font-size: 11.5px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  color: var(--ink-2);
+}
+.step-tag.is-agent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.stage-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.stage-step {
+  border-top: 1px solid var(--line-soft);
+}
+.stage-step-line {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.stage-step-line .grow {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stage-step-chev {
+  flex: none;
+  color: var(--ink-2);
+  transition: transform 0.15s;
+}
+.stage-step-chev.is-open {
+  transform: rotate(180deg);
+}
+.stage-step-detail {
+  padding: 0 0 12px;
+}
+.stage-step-detail p {
+  margin: 0 0 6px;
+}
+.stage-step-detail h4 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.stage-step-detail pre {
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r);
+  background: var(--sunken);
+}
+.stage-step-detail .link-btn {
+  margin-top: 8px;
+}
 .goal-stages .is-current {
   font-weight: 600;
   color: var(--accent-text);

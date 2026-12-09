@@ -24,11 +24,13 @@ const McpStdio = z.strictObject({
   env: z.record(z.string(), z.string()).default({}),
   cwd: z.string().optional(),
   enabled: z.boolean().default(true),
+  alwaysLoad: z.boolean().optional(), // every tool's schema in every request, not found with mcp_search
 });
 const McpHttp = z.strictObject({
   url: z.url(),
   headers: z.record(z.string(), z.string()).default({}),
   enabled: z.boolean().default(true),
+  alwaysLoad: z.boolean().optional(), // every tool's schema in every request, not found with mcp_search
 });
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
@@ -91,6 +93,7 @@ export const PersonaSchema = z.strictObject({
       autoBrief: z.boolean().default(true), // load saved memories at the start of each context
       briefTokens: z.number().int().min(0).max(8000).default(1500),
       autoDream: z.boolean().default(true), // run /dream when a context rolls over and when a conversation goes quiet
+      model: ModelChoiceSchema.optional(), // /dream's model; without one, the conversation's
     })
     .prefault({}),
   permissions: z
@@ -534,6 +537,7 @@ export class PersonaStore extends TypedEmitter<Events> {
     doc.set("permissions", doc.createNode(v.permissions));
     doc.set("skills", doc.createNode(v.skills));
     doc.set("mcpServers", doc.createNode(v.mcpServers));
+    if (v.memory.model && !this.settings.providers[v.memory.model.provider]) throw new Error(`unknown provider "${v.memory.model.provider}"`);
     doc.set("memory", doc.createNode(v.memory));
     const sub = v.subagents;
     if (sub.agents.length || sub.maxBackground !== 4 || sub.maxTurns !== 200 || doc.has("subagents")) doc.set("subagents", doc.createNode(sub));

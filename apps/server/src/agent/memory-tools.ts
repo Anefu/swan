@@ -7,14 +7,14 @@ import { zodTool, type ToolDef } from "./tools.js";
 /** Read-only memory/history tools run without asking unless the persona denies them. */
 export const MEMORY_READ_TOOLS = new Set(["memory_search", "memory_read", "history_search", "history_read"]);
 
-const itemText = (it: ChatItem): string => {
+const itemText = (it: ChatItem, outputChars = 1500): string => {
   switch (it.kind) {
     case "user":
       return `User: ${it.text}`;
     case "assistant_text":
       return `Assistant: ${it.text}`;
     case "tool_call":
-      return `Tool ${it.name} (${it.status}): ${it.inputPreview}${it.output ? `\n${truncateMiddle(it.output, 1500)}` : ""}`;
+      return `Tool ${it.name} (${it.status}): ${it.inputPreview}${it.output ? `\n${truncateMiddle(it.output, outputChars)}` : ""}`;
     case "notice":
       return `Notice: ${it.text}`;
     case "receipt":
@@ -93,7 +93,8 @@ export function memoryTools(o: { memory: MemoryStore; personaId: string; items: 
         const idx = items.findIndex((it) => it.id === i.event_id);
         if (idx < 0) return { text: "No such event.", isError: true };
         const n = i.surrounding ?? 2;
-        return { text: items.slice(Math.max(0, idx - n), idx + n + 1).map((it) => `[${it.id} · ${it.ts}] ${itemText(it)}`).join("\n\n") };
+        // The event asked for in full (a dropped tool output comes back this way), what surrounds it shortened.
+        return { text: items.slice(Math.max(0, idx - n), idx + n + 1).map((it) => `[${it.id} · ${it.ts}] ${itemText(it, it.id === i.event_id ? 120_000 : 1500)}`).join("\n\n") };
       },
     }),
     zodTool({

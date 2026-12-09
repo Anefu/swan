@@ -21,6 +21,8 @@ import { CONNECTION_TOOLS, SessionCredentials } from "./session-credentials.js";
 import { envFile, fallbackWorkdir } from "../sandbox/layout.js";
 import { MEMORY_READ_TOOLS, memoryTools } from "./memory-tools.js";
 import { TRACKER_TOOLS, trackerTools } from "./tracker-tools.js";
+import { DROP_OUTPUTS, DROPPABLE_CHARS, applyDrops, dropTool, outputHeader } from "./drop-outputs.js";
+import { MCP_CALL, MCP_SEARCH, McpCallInput, mcpCallTool, mcpSearchTool, mcpServerLines } from "./mcp-search.js";
 import { SCHEDULE_TOOLS, triggerTools } from "./trigger-tools.js";
 import { ASK_USER, askUserTool, questionResult, type AskInput } from "./ask-user.js";
 import type { TrackerStore } from "../tracker.js";
@@ -34,7 +36,7 @@ import { CONVERSATIONS, conversationAsks, conversationTools, type ConversationAc
 import { hasTools } from "../sandbox/image.js";
 import { agentHome, inWorkspace } from "../sandbox/layout.js";
 import { PermissionPolicy, type Evaluation } from "./permissions.js";
-import { inTrash, moveToTrash, purgeTrash, trashFile } from "./trash.js";
+import { inTrash, moveToTrash, purgeTrash, restoreFromTrash, trashFile } from "./trash.js";
 import { isContextOverflow, messageChars, overflowLimit } from "./context-size.js";
 import { ProviderError, systemText, type ContentBlockParam, type MessageParam, type ProviderRegistry, type SystemPrompt, type ToolUse, type TurnResult, troubleOf } from "./providers.js";
 import { z } from "zod";
@@ -146,6 +148,51 @@ interface Epoch {
   contextTokens?: number; // input context of the latest request in this epoch
   measuredAt?: number; // how many messages that request carried; later ones are not in contextTokens yet
   dropped?: string; // the provider removed or summarised history on its own: the next step starts a new context
+  archived?: boolean; // an earlier context: its prompt and messages are in <dir>/epoch-<n>.json, read only to rewind into it
+}
+
+/** Change-log lines after which the transcript is written whole again, and the log starts over. */
+const ITEMS_LOG_MAX = 4000;
+/** Items a client gets when it opens a conversation; earlier ones it asks for page by page. */
+export const ITEMS_WINDOW = 300;
+/** Changes every time the server starts, so a client's revision from an earlier run never matches. */
+const BOOT = randomId("", 6);
+
+/**
+ * A saved conversation: <id>.json holds everything but the transcript and the earlier contexts, which are
+ * kept beside it in <id>/: items.json (the transcript when last written whole), items.log (one line per
+ * item added or changed since, replayed in order), and epoch-<n>.json (a context once a newer one began,
+ * never written again). Saving writes the small main file and appends to the log, instead of the whole
+ * conversation every time.
+ */
+export const sessionDir = (file: string) => file.replace(/\.json$/, "");
+
+async function readItems(dir: string): Promise<ChatItem[] | null> {
+  let items: ChatItem[];
+  try {
+    items = JSON.parse(await fs.readFile(path.join(dir, "items.json"), "utf8")) as ChatItem[];
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+  let text = "";
+  try {
+    text = await fs.readFile(path.join(dir, "items.log"), "utf8");
+  } catch {}
+  const at = new Map(items.map((it, i) => [it.id, i]));
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let it: ChatItem;
+    try {
+      it = JSON.parse(line) as ChatItem;
+    } catch {
+      continue; // a line cut short by a crash: the version before it stands
+    }
+    const i = at.get(it.id);
+    if (i === undefined) at.set(it.id, items.push(it) - 1);
+    else items[i] = it;
+  }
+  return items;
 }
 
 interface Persisted {
@@ -158,6 +205,7 @@ interface Persisted {
   proxyToken: string;
   dreamedThrough?: string; // id of the last event /dream has read in this conversation
   marks?: Record<string, ContextMark>; // where each user message entered the model context, for rewinding
+  migrate?: boolean; // in memory only: loaded from a version 2 file
 }
 
 /**
@@ -212,6 +260,7 @@ function systemPrompt(o: {
   credHosts: string[]; // bound hosts of usable credentials
   credentialLines: string[];
   skills: { name: string; description: string }[];
+  mcp: string[]; // servers whose tools are found with mcp_search
   brief: string;
   epoch: number;
   step: boolean; // for a playbook's agent step, which has no conversation
@@ -235,6 +284,7 @@ function systemPrompt(o: {
   );
   lines.push(
     "- Some tool calls require the user's approval. If a call is denied, adjust your plan instead of retrying the same call. Give bash calls a short reason: the user sees it when asked to approve the command or a website it reaches.",
+    "- Every later request carries every tool output. A large one starts with its id ([output id: …]): once you have what you need from it, mark it with drop_outputs, with a line on what still matters, alongside your next tool calls. Read files in parts and filter command output rather than taking all of it.",
     ...(o.step ? ["- The user may say something while you work; it arrives with your tool results. Take it into account before your next step."] : CONVERSATION_LINES),
     "",
     "# Memory",
@@ -246,6 +296,14 @@ function systemPrompt(o: {
       "# Skills",
       "Skills are read-only folders of instructions and scripts. When a task matches a skill, call load_skill with its name before starting, then follow it.",
       ...o.skills.map((s) => `- ${s.name}: ${s.description}`),
+    );
+  }
+  if (o.mcp.length) {
+    lines.push(
+      "",
+      "# MCP servers",
+      "These servers' tools are not in your tool list: find the one you need with mcp_search, which gives its input schema, then call it with mcp_call.",
+      ...o.mcp,
     );
   }
   // What changes from one context to the next goes in a second part, so the first stays cached.
@@ -308,6 +366,10 @@ function allowedByDefault(name: string): string | null {
   // A playbook's agent step hands back its answer; listing playbooks only reads.
   if (name === STEP_RESULT || name === STAGES) return "playbook step";
   if (name === PLAYBOOK_LIST) return "playbooks";
+  // Only reads the schemas of tools the persona has; mcp_call is checked as the tool it calls.
+  if (name === MCP_SEARCH) return "MCP search";
+  // Only changes what the agent's own context carries.
+  if (name === DROP_OUTPUTS) return "context";
   return null;
 }
 
@@ -342,6 +404,8 @@ export class Session {
   private container: string | null = null;
   private mcp: SessionMcp | null = null;
   private liveTools = new Map<string, ToolDef>();
+  private mcpTools = new Map<string, ToolDef>(); // every MCP tool, also those found with mcp_search
+  private mcpLines: string[] = []; // the servers whose tools are found with mcp_search, for the system prompt
   /** bash calls running now, by id: what a swan-tool call from inside one runs under. */
   /** Output so far of the commands running now, by call id, for windows that open the conversation meanwhile. */
   private live = new Map<string, LiveOutputBuffer>();
@@ -376,6 +440,12 @@ export class Session {
   private turnHosts = new Set<string>(); // allowed once: until the running turn ends
   private foreignNoticed = new Set<string>(); // hosts already named in a notice this run
   private persistSoon = debounce(() => void this.persist(), 400);
+  readonly migrate: boolean; // loaded from one whole file, as Swan saved before 0.7.5
+  private dirtyItems = new Set<string>(); // added or changed since the last save
+  private itemsWhole = true; // the next save writes the transcript whole (new, migrated, or items removed)
+  private logLines = 0;
+  private itemsVersion = 0;
+  private saving: Promise<void> = Promise.resolve();
   private changesSoon = debounce(() => this.deps.broadcast({ type: "changes.updated", sessionId: this.id }), 300);
   readonly creds: SessionCredentials;
 
@@ -384,6 +454,7 @@ export class Session {
     data: Persisted,
   ) {
     this.summary = { ...data.summary, messages: data.items.filter((it) => it.kind === "user").length };
+    this.migrate = !!data.migrate;
     this.items = data.items;
     this.epochs = data.epochs;
     this.carry = data.carry;
@@ -443,7 +514,15 @@ export class Session {
   static async load(deps: SessionDeps, file: string): Promise<Session> {
     const raw = JSON.parse(await fs.readFile(file, "utf8"));
     let data: Persisted;
-    if (raw.version === 2) data = raw;
+    if (raw.version === 3) {
+      const items = await readItems(sessionDir(file));
+      if (!items) throw new Error("its transcript (items.json) is missing");
+      data = { ...raw, version: 2, items };
+      const s = Session.settle(deps, data, "Swan restarted before the sign-in finished");
+      s.itemsWhole = false;
+      return s;
+    }
+    if (raw.version === 2) data = { ...raw, migrate: true };
     else {
       // v1: one transcript with one frozen prompt -> a single epoch.
       data = {
@@ -529,13 +608,87 @@ export class Session {
     };
   }
 
-  async persist(): Promise<void> {
+  private itemChanged(id: string) {
+    this.dirtyItems.add(id);
+    this.itemsVersion++;
+  }
+
+  private itemsRemoved() {
+    this.itemsWhole = true;
+    this.itemsVersion++;
+  }
+
+  /** What a client has when its transcript is current: changes with every item added or changed. */
+  get itemsRev() {
+    return `${BOOT}.${this.id}.${this.itemsVersion}`;
+  }
+
+  /** The last `limit` items before `before` (the end without it), from a user message where one is near, and how many come earlier. */
+  itemsPage(before?: string, limit = ITEMS_WINDOW): { items: ChatItem[]; earlier: number } {
+    const end = before === undefined ? this.items.length : this.items.findIndex((it) => it.id === before);
+    if (end < 0) return { items: [], earlier: 0 };
+    let start = Math.max(0, end - limit);
+    // Open on a turn's start rather than in the middle of one, if one starts within another page.
+    for (let i = start; i > Math.max(0, start - limit); i--) if (this.items[i]!.kind === "user") ((start = i), (i = 0));
+    return { items: this.items.slice(start, end), earlier: start };
+  }
+
+  private get dir() {
+    return sessionDir(this.file);
+  }
+
+  /** Saves in order: a later save never lands before an earlier one, and log lines never interleave. */
+  persist(): Promise<void> {
+    const next = this.saving.then(() => this.save());
+    this.saving = next.catch(() => {});
+    return next;
+  }
+
+  private async save() {
     if (this.deleted) return;
     try {
-      await writeFileAtomic(this.file, JSON.stringify(this.snapshot()), 0o600);
+      await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+      // Earlier contexts go to their own files once, and leave memory.
+      for (const e of this.epochs.slice(0, -1)) {
+        if (e.archived) continue;
+        await writeFileAtomic(path.join(this.dir, `epoch-${e.n}.json`), JSON.stringify(e), 0o600);
+        Object.assign(e, { archived: true, frozen: { system: "", tools: [] }, messages: [], contextTokens: undefined, measuredAt: undefined });
+      }
+      const log = path.join(this.dir, "items.log");
+      if (this.itemsWhole || this.logLines >= ITEMS_LOG_MAX) {
+        this.itemsWhole = false;
+        this.dirtyItems.clear();
+        await writeFileAtomic(path.join(this.dir, "items.json"), JSON.stringify(this.items), 0o600);
+        await writeFileAtomic(log, "", 0o600);
+        this.logLines = 0;
+      } else if (this.dirtyItems.size) {
+        const ids = this.dirtyItems;
+        this.dirtyItems = new Set();
+        const lines = this.items.filter((it) => ids.has(it.id)).map((it) => JSON.stringify(it) + "\n");
+        await fs.appendFile(log, lines.join(""), { mode: 0o600 });
+        this.logLines += lines.length;
+      }
+      const { items: _items, ...main } = this.snapshot();
+      await writeFileAtomic(this.file, JSON.stringify({ ...main, version: 3 }), 0o600);
     } catch (e) {
+      this.itemsWhole = true; // what failed is written whole next time
       log.error("session", `persist ${this.id}: ${errMsg(e)}`);
     }
+  }
+
+  /** A fork's earlier contexts are the source's files: copied, so either can rewind into them. */
+  async copyEarlierContexts(src: Session) {
+    const archived = this.epochs.filter((e) => e.archived);
+    if (!archived.length) return;
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+    for (const e of archived) await fs.copyFile(path.join(src.dir, `epoch-${e.n}.json`), path.join(this.dir, `epoch-${e.n}.json`));
+  }
+
+  /** An earlier context as it was saved: to rewind into it. */
+  private async loadEpoch(e: Epoch): Promise<Epoch> {
+    if (!e.archived) return e;
+    const full = JSON.parse(await fs.readFile(path.join(this.dir, `epoch-${e.n}.json`), "utf8")) as Epoch;
+    return { ...full, archived: undefined };
   }
 
   /** Stops saving; the file goes to the trash, or is removed with `purge`. */
@@ -543,9 +696,12 @@ export class Session {
     if (!purge) await this.persist();
     this.deleted = true;
     this.cancelIdleDream();
+    await this.saving;
     if (!(await exists(this.file))) return;
-    if (purge) await fs.rm(this.file);
-    else await moveToTrash(this.file, this.id);
+    if (purge) {
+      await fs.rm(this.file);
+      await fs.rm(this.dir, { recursive: true, force: true });
+    } else await moveToTrash(this.file, this.id);
   }
 
   // ---------- events ----------
@@ -574,12 +730,14 @@ export class Session {
 
   private addItem(item: ChatItem) {
     this.items.push(item);
+    this.itemChanged(item.id);
     if (item.kind === "user") this.summary = { ...this.summary, messages: (this.summary.messages ?? 0) + 1 };
     this.deps.broadcast({ type: "item.added", sessionId: this.id, item });
     this.persistSoon();
   }
 
   private updateItem(item: ChatItem) {
+    this.itemChanged(item.id);
     this.deps.broadcast({ type: "item.updated", sessionId: this.id, item });
     this.persistSoon();
   }
@@ -876,10 +1034,16 @@ export class Session {
       throw e;
     }
 
+    const mcpAll = await this.mcp.tools();
+    this.mcpTools = new Map(mcpAll.map((t) => [t.name, t]));
+    const always = new Set(Object.entries(cfg.mcpServers).flatMap(([name, c]) => (c.alwaysLoad ? [name] : [])));
+    const onDemand = mcpAll.filter((t) => !always.has(t.server ?? ""));
+    this.mcpLines = mcpServerLines(onDemand);
     const tools = [
       ...this.hostTools(!!(cfg.skills.length || connectionSkills.length)),
       ...(await this.agentTools()),
-      ...(await this.mcp.tools()),
+      ...mcpAll.filter((t) => always.has(t.server ?? "")),
+      ...(onDemand.length ? [mcpSearchTool(() => [...this.mcpTools.values()]), mcpCallTool()] : []),
     ];
     this.liveTools = new Map(tools.map((t) => [t.name, t]));
 
@@ -900,6 +1064,8 @@ export class Session {
     await this.mcp?.close().catch(() => {});
     this.mcp = null;
     this.liveTools.clear();
+    this.mcpTools.clear();
+    this.mcpLines = [];
     this.deps.proxy.unregister(this.id);
     this.creds.release();
     if (this.container) await this.deps.runtime.stopSession(this.id).catch(() => {});
@@ -984,6 +1150,7 @@ export class Session {
       credHosts: this.creds.namedRefs().flatMap((ref) => this.deps.connections.usable(ref)?.hosts ?? []),
       credentialLines: this.creds.promptLines(),
       skills: cfg.skills.flatMap((s) => (skills.get(s) ? [{ name: s, description: skills.get(s)!.description }] : [])),
+      mcp: this.mcpLines,
       brief,
       epoch,
       step: step !== undefined,
@@ -1026,6 +1193,22 @@ export class Session {
     if (tokens) this.budget = { key, tokens };
   }
 
+  /**
+   * Remove the outputs the model marked with drop_outputs, once they come to a batch or the context would
+   * roll over anyway: one change to earlier messages (a cache break, or a Copilot rebuild) for many outputs.
+   */
+  private dropMarked() {
+    const e = this.epoch;
+    if (!e?.messages.length) return;
+    const full = this.projectedTokens(e) > this.contextLimit() * this.deps.settings.rolloverAt;
+    const saved = applyDrops(e.messages, { full });
+    if (!saved) return;
+    // The last measurement counted them: estimate from the messages until the next one.
+    e.contextTokens = e.measuredAt = undefined;
+    this.persistSoon();
+    log.info("session", `${this.id}: removed outputs the agent dropped (${Math.round(saved / 1000)}k characters)`);
+  }
+
   private rolloverReason(incoming = 0): string | null {
     const e = this.epoch;
     if (!e || !e.messages.length) return null;
@@ -1060,7 +1243,9 @@ export class Session {
 
   /** One model call outside the conversation (checkpoint, /dream), not cached: nothing reads it back. Usage is recorded under its purpose. */
   private async auxCall(system: string, prompt: string, purpose: UsagePurpose): Promise<{ text: string; result: TurnResult }> {
-    const m = this.currentModel();
+    // /dream may have a cheaper model of its own; checkpoints stay on the conversation's, since a weak one harms all that follows.
+    const own = purpose === "dream" ? this.deps.personas.get(this.personaId)?.config?.memory.model : undefined;
+    const m = own && this.deps.settings.providers[own.provider] ? own : this.currentModel();
     const auxId = `${this.id}:${purpose}:${randomId("", 4)}`; // of its own: two contexts may be condensed at once
     const ac = new AbortController();
     const abortAux = () => ac.abort();
@@ -1429,9 +1614,10 @@ export class Session {
       }
     }
     if (mode !== "files") {
-      this.truncateBefore(i);
+      await this.truncateBefore(i);
       if (snaps) await snaps.dropFrom(this.id, ids);
-      this.deps.broadcast({ type: "session.snapshot", session: this.summary, items: this.items });
+      const page = this.itemsPage();
+      this.deps.broadcast({ type: "session.snapshot", session: this.summary, items: page.items, earlier: page.earlier, rev: this.itemsRev });
     }
     if (restored.length || lost.length) this.deps.broadcast({ type: "changes.updated", sessionId: this.id });
     await this.persist();
@@ -1446,12 +1632,16 @@ export class Session {
   }
 
   /** The transcript and the model context as they were before items[index], a user message with a mark. */
-  truncateBefore(index: number) {
+  async truncateBefore(index: number) {
     const msg = this.items[index]!;
     const mark = this.marks[msg.id];
     if (!mark) throw new Error("This message is from before Swan could rewind conversations, so it can't be rewound or forked from.");
+    const at = this.epochs.findIndex((x) => x.n === mark.epoch);
+    // An earlier context comes back from its file, to go on in it.
+    if (at >= 0 && this.epochs[at]!.archived) this.epochs[at] = await this.loadEpoch(this.epochs[at]!);
     const removed = new Set(this.items.slice(index).map((it) => it.id));
     this.items = this.items.slice(0, index);
+    this.itemsRemoved();
     const e = this.epochs.find((x) => x.n === mark.epoch);
     this.epochs = this.epochs.filter((x) => x.n <= mark.epoch);
     if (e) {
@@ -1691,6 +1881,7 @@ export class Session {
     for (let turn = 0; turn < MAX_TURNS_PER_MESSAGE; turn++) {
       if (ac.signal.aborted) return;
       if (turn > 0) {
+        this.dropMarked();
         const reason = this.rolloverReason();
         if (reason) {
           await this.rollover(reason);
@@ -2014,6 +2205,7 @@ export class Session {
       ...triggerTools({ personas: this.deps.personas, personaId: this.personaId }),
       ...this.conversationTools(),
       askUserTool(),
+      dropTool(),
       planTool({ set: (plan) => this.setPlan(plan) }),
       ...playbookTools({ access: () => this.deps.playbooks, personaId: this.personaId, sessionId: () => this.id, title: () => this.summary.title, isRun: () => !!this.summary.runId }),
       ...this.diffTools(),
@@ -2225,6 +2417,7 @@ export class Session {
       { id, name, model: { ...model, ...(effort ? { effort } : {}) }, auto: !fixed, context: i.context ?? "brief", background: !!i.background, maxTurns, brief: i.prompt },
       {
         runTurn: async (r) => {
+          applyDrops(r.messages);
           const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
           this.recordUsage(res, "subagent", r.model.provider, r.model.id);
           fitting.measured(res);
@@ -2506,6 +2699,14 @@ export class Session {
   }
 
   private async runOne(tu: ToolUse, policy: PermissionPolicy, signal: AbortSignal, unattended: boolean, parentId?: string, tools?: Map<string, ToolDef>, via?: string, waits = false): Promise<ContentBlockParam> {
+    // mcp_call is the tool it names: shown, checked and approved as that tool, answering the model's call id.
+    if (tu.name === MCP_CALL && tu.invalid === undefined && (!tools || tools.has(MCP_CALL))) {
+      const c = McpCallInput.safeParse(tu.input);
+      const inner = c.success ? this.mcpTools.get(c.data.tool) : undefined;
+      if (c.success && inner) return this.runOne({ ...tu, name: inner.name, input: c.data.arguments }, policy, signal, unattended, parentId, new Map([[inner.name, inner]]), via, waits);
+      const text = !c.success ? `Invalid input: ${c.error.issues.map((x) => `${x.path.join(".") || "input"}: ${x.message}`).join("; ")}` : `No MCP tool "${c.data.tool}". Find it with mcp_search first.`;
+      return { type: "tool_result", tool_use_id: tu.id, is_error: true, content: text };
+    }
     const frozenDef = this.epoch?.frozen.tools.find((t) => t.name === tu.name);
     const tool = (tools ?? this.liveTools).get(tu.name) ?? (frozenDef ? this.unavailableTool(frozenDef) : undefined);
     const item: Extract<ChatItem, { kind: "tool_call" }> = {
@@ -2540,13 +2741,15 @@ export class Session {
         out.itemPatch,
       );
       show();
+      // A large output carries its id, so the model can drop it once it has what it needs (drop_outputs).
+      const text = out.text.length >= DROPPABLE_CHARS ? outputHeader(tu.id) + out.text : out.text;
       return {
         type: "tool_result",
         tool_use_id: tu.id,
         is_error: out.isError || undefined,
         content: out.images?.length
-          ? [{ type: "text", text: out.text }, ...out.images.map((img) => ({ type: "image" as const, source: { type: "base64" as const, media_type: img.mediaType as "image/png", data: img.data } }))]
-          : out.text,
+          ? [{ type: "text", text }, ...out.images.map((img) => ({ type: "image" as const, source: { type: "base64" as const, media_type: img.mediaType as "image/png", data: img.data } }))]
+          : text,
       };
     };
 
@@ -2670,7 +2873,7 @@ export class Session {
   async callFromSandbox(req: ToolRequest): Promise<{ status: number; body: string }> {
     const call = this.scriptCalls.get(req.callId);
     if (!call) return { status: 403, body: "swan-tool works only while the bash command that runs it is still running.\n" };
-    const available = [...(call.tools ?? this.liveTools).values()].filter(scriptable);
+    const available = [...(call.tools ?? new Map([...this.liveTools, ...this.mcpTools])).values()].filter(scriptable);
     const byName = (n: string) => available.find((t) => t.name === decodeURIComponent(n));
     const [, kind, name] = /^\/(tools|call)(?:\/([^/]+))?\/?$/.exec(req.path) ?? [];
     if (req.method === "GET" && kind === "tools") {
@@ -2750,7 +2953,7 @@ export class Session {
     const policy = this.policy();
     const cfg = this.deps.personas.get(this.personaId)?.config;
     const defs = this.liveTools.size
-      ? [...this.liveTools.values()]
+      ? [...this.liveTools.values(), ...[...this.mcpTools.values()].filter((t) => !this.liveTools.has(t.name))]
       : this.hostTools(!!cfg?.skills.length);
     return defs.map((t) => ({ name: t.name, source: t.source, server: t.server, description: t.description, permission: allowedByDefault(t.name) && policy.describe(permissionView(t)) !== "deny" ? "allow" : policy.describe(permissionView(t)) }));
   }
@@ -2973,6 +3176,7 @@ export class Session {
     let extra = this.items.filter(own).length - STEPS_KEPT;
     if (extra <= 0) return;
     this.items = this.items.filter((x) => !(extra > 0 && own(x) && extra--));
+    this.itemsRemoved();
   }
 
   /** approve(): a decision with no command attached. It waits for the user however long it takes. */
@@ -3039,7 +3243,11 @@ export class Session {
         const def = live ? { ...live, description: f.description, inputSchema: f.inputSchema } : this.unavailableTool(f);
         return f.name === ASK_USER ? { ...def, run: async (i) => (asking++, { text: await o.goal!.askUser(i as AskInput).finally(() => asking--) }) } : def;
       });
-    if (o.tools && !all) defs = defs.filter((d) => o.tools!.includes(d.name) || d.name === ASK_USER);
+    if (o.tools && !all) {
+      defs = defs.filter((d) => o.tools!.includes(d.name) || d.name === ASK_USER);
+      // An MCP tool a step names goes in its tool list, though the conversation finds it with mcp_search.
+      for (const n of o.tools) if (!defs.some((d) => d.name === n) && this.mcpTools.has(n)) defs.push(this.mcpTools.get(n)!);
+    }
     let subTurns = 0;
     let limit: string | null = null;
     const over = (more = 0) => o.overBudget() ?? (o.turnsLeft !== undefined && turns + subTurns + more >= o.turnsLeft ? "the run's agent turns are used" : null);
@@ -3101,6 +3309,7 @@ export class Session {
             limit = over(sub.run.turns);
             if (limit) throw new ProviderError(limit);
             void o.keep?.({ provider: model.provider, model: model.id, system, messages });
+            applyDrops(r.messages);
             const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
             this.recordUsage(res, "subagent", r.model.provider, r.model.id);
             fitting.measured(res);
@@ -3266,6 +3475,7 @@ export class Session {
             signal = r.signal;
             const limit = o.over();
             if (limit) throw new ProviderError(limit);
+            applyDrops(r.messages);
             const res = await this.deps.providers.runTurn(r.model.provider, { model: r.model.id, system: r.system, tools: r.tools, messages: r.messages, maxTokens, effort: r.model.effort, signal: r.signal, sessionId: r.sessionId }, noop);
             o.turn();
             waits = 0;
@@ -3612,6 +3822,8 @@ export class SessionManager {
       try {
         const s = await Session.load(this.deps, path.join(paths.sessions, f));
         this.sessions.set(s.id, s);
+        // Saved whole by an earlier Swan: split into a main file, the transcript and its earlier contexts, once.
+        if (s.migrate) await s.persist();
       } catch (e) {
         log.warn("sessions", `skipping ${f}: ${errMsg(e)}`);
       }
@@ -3636,7 +3848,8 @@ export class SessionManager {
     const at = before === undefined ? -1 : src.items.findIndex((it) => it.id === before && it.kind === "user");
     if (before !== undefined && at < 0) throw new Error("That message is no longer in the conversation.");
     const s = src.fork(forkTitle(src.summary.title, new Set([...this.sessions.values()].map((x) => x.summary.title))));
-    if (at >= 0) s.truncateBefore(at);
+    await s.copyEarlierContexts(src);
+    if (at >= 0) await s.truncateBefore(at);
     this.sessions.set(s.id, s);
     const own = new Set(s.items.map((it) => it.id));
     const kept = new Set(s.userMessageIds());
@@ -3703,7 +3916,7 @@ export class SessionManager {
     if (!(await inTrash(id))) throw new Error("That conversation is no longer in the trash.");
     const s = await Session.load(this.deps, trashFile(id));
     if (!this.deps.personas.get(s.personaId)) throw new Error("Its persona was deleted.");
-    await fs.rename(trashFile(id), path.join(paths.sessions, `${id}.json`));
+    await restoreFromTrash(id, path.join(paths.sessions, `${id}.json`));
     this.sessions.set(s.id, s);
     this.deps.broadcast({ type: "session.updated", session: s.summary });
     return s;
