@@ -231,7 +231,8 @@ function StepRow({ step, items, sessionId, persona }: { step: RunStep; items: Ch
         : step.durationMs !== undefined && step.kind !== "checkpoint" && step.kind !== "sleep"
           ? fmtDuration(step.durationMs)
           : "";
-  const canOpen = !!step.detail || nested.length > 0;
+  const { actions } = useStore();
+  const canOpen = !!step.detail || nested.length > 0 || !!step.runId;
   return (
     <li className="run-step">
       <button type="button" className="run-step-line" aria-expanded={canOpen ? open : undefined} disabled={!canOpen} onClick={() => setOpen(!open)}>
@@ -244,7 +245,12 @@ function StepRow({ step, items, sessionId, persona }: { step: RunStep; items: Ch
           {nested.length > 0 ? (
             <div className="items">{renderItems(nested, sessionId, persona, null)}</div>
           ) : (
-            <pre className="code-plain">{readable(step.detail!)}</pre>
+            step.detail && <pre className="code-plain">{readable(step.detail)}</pre>
+          )}
+          {step.runId && (
+            <button type="button" className="link-btn small" onClick={() => actions.openRun(step.runId!)}>
+              Open the playbook's run
+            </button>
           )}
         </div>
       )}
@@ -266,6 +272,7 @@ function StageStep({ step, items, sessionId, persona }: { step: RunStep; items: 
   const [open, setOpen] = useState(false);
   const [work, setWork] = useState(false);
   const id = useId();
+  const { actions } = useStore();
   const agent = step.kind === "agent";
   const item = step.itemId ? items.find((it) => it.id === step.itemId) : undefined;
   const card = item?.kind === "tool_call" ? item : undefined;
@@ -277,7 +284,7 @@ function StageStep({ step, items, sessionId, persona }: { step: RunStep; items: 
   return (
     <li className="stage-step">
       <button type="button" className="stage-step-line" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-        <span className={cls("step-tag", agent && "is-agent")}>{agent ? "Agent" : "Code"}</span>
+        <span className={cls("step-tag", agent && "is-agent")}>{agent ? "Agent" : step.kind === "playbook" ? "Playbook" : "Code"}</span>
         <span className={cls("grow", step.kind === "run" && "mono small")}>{readable(step.label)}</span>
         <span className={cls("small", step.status === "error" ? "tone-error" : step.status === "waiting" ? "tone-attention" : "muted")}>{step.status === "error" && !meta ? "Failed" : meta}</span>
         <IconChevronDown size={14} className={cls("stage-step-chev", open && "is-open")} />
@@ -305,6 +312,11 @@ function StageStep({ step, items, sessionId, persona }: { step: RunStep; items: 
           {item && (
             <button type="button" className="link-btn small" aria-expanded={work} onClick={() => setWork(!work)}>
               {work ? "Hide" : "Show"} {agent ? "what it did" : "the command"}
+            </button>
+          )}
+          {step.runId && (
+            <button type="button" className="link-btn small" onClick={() => actions.openRun(step.runId!)}>
+              Open the playbook's run
             </button>
           )}
           {nested.length > 0 && <div className="items">{renderItems(nested, sessionId, persona, null)}</div>}

@@ -131,6 +131,7 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
 
   private changed(r: RunSummary) {
     this.emit("updated", this.withSpend(r));
+    if (r.origin.parentRunId) this.runs.get(r.origin.parentRunId)?.childChanged(r);
     if (r.status === "sleeping" && r.wakeAt && Date.parse(r.wakeAt) - Date.now() > LONG_SLEEP_MS && !this.runs.get(r.id)?.working) this.hosts.idle(r.sessionId);
     this.idleWhileAsking(r);
     if (RUN_LIVE.includes(r.status)) return;
@@ -321,6 +322,14 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     const files = this.lib.store.files(id);
     await files.ensure();
     await files.saveSummary(summary);
+    // A goal started again for the same thing goes on counting what the earlier tries spent.
+    const before = summary.goal && summary.key ? this.earlierTry(summary) : undefined;
+    const carried = before && this.spend.get(before.id);
+    if (carried) {
+      const s: Spend = { byDay: { ...carried.byDay }, unpriced: carried.unpriced, ...(carried.credits ? { credits: carried.credits } : {}) };
+      this.spend.set(id, s);
+      await files.saveSpend(s);
+    }
     const run = this.attach(summary, files);
     const waiting = holders.length && pb.meta.concurrency!.ifRunning === "queue";
     if (waiting) {
@@ -331,6 +340,15 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     if (summary.goal && origin.kind === "hand") this.hosts.started(sessionId, String(inputs[pb.meta.goal!.from]));
     log.info("playbooks", `started ${id}: ${personaId}/${name} (${origin.label})`);
     return this.withSpend(run.summary);
+  }
+
+  /** The latest earlier run of the same goal: the same playbook, persona and key. */
+  private earlierTry(r: RunSummary): RunSummary | undefined {
+    const all = [...[...this.runs.values()].map((x) => x.summary), ...this.finished.values()];
+    return all
+      .filter((x) => x.id !== r.id && x.personaId === r.personaId && x.playbook === r.playbook && x.key === r.key && !!x.goal)
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+      .at(-1);
   }
 
   private startQueued(r: PlaybookRun) {
@@ -350,6 +368,9 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
         return { status: "failed" as const, reason: errMsg(e) };
       }
     }
+    // What it is doing, and asking, from the start (it may have been asking before Swan restarted).
+    const kid = this.runs.get(id);
+    if (kid) this.runs.get(parent.id)?.childChanged(kid.summary);
     const onAbort = () => this.runs.get(id)?.stop();
     signal.addEventListener("abort", onAbort, { once: true });
     const end = await this.waitFor(id);
@@ -388,7 +409,10 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
 
   async detail(id: string): Promise<RunDetail> {
     const live = this.runs.get(id);
-    if (live) return { ...live.detail(), run: this.withSpend(live.summary), items: this.hosts.items(live.summary.sessionId), approvals: this.hosts.approvals(live.summary.sessionId) };
+    if (live) {
+      const approvals = [live, ...this.kidsOf(live)].flatMap((x) => this.hosts.approvals(x.summary.sessionId));
+      return { ...live.detail(), run: this.withSpend(live.summary), items: this.hosts.items(live.summary.sessionId), approvals };
+    }
     const s = this.finished.get(id);
     if (!s) throw new Error(`no run ${id}`);
     const files = this.lib.store.files(id);
@@ -399,11 +423,14 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
   control(id: string, action: string): RunSummary {
     const r = this.runs.get(id);
     if (!r) throw new Error(`run ${id} isn't running`);
-    if (action === "pause") r.pause();
-    else if (action === "resume") r.resume();
-    else if (action === "stop") r.stop();
-    else if (action === "wake") r.wake();
-    else throw new Error(`unknown action ${action}`);
+    if (!["pause", "resume", "stop", "wake"].includes(action)) throw new Error(`unknown action ${action}`);
+    // The run it started with playbook() pauses, resumes and wakes with it (stop reaches it by the abort).
+    for (const x of action === "stop" ? [r] : [r, ...this.kidsOf(r)]) {
+      if (action === "pause") x.pause();
+      else if (action === "resume") x.resume();
+      else if (action === "stop") x.stop();
+      else x.wake();
+    }
     return this.withSpend(r.summary);
   }
 
@@ -413,16 +440,28 @@ export class RunManager extends TypedEmitter<{ updated: [RunSummary]; step: [str
     return r;
   }
 
-  /** Answer ask(), an agent's question, or a run that is stuck. */
+  /** The live runs it is waiting on through playbook(). */
+  private kidsOf(r: PlaybookRun): PlaybookRun[] {
+    return r.waitingOnRuns.map((id) => this.runs.get(id)).filter((x): x is PlaybookRun => !!x && x.live);
+  }
+
+  /** Answer ask(), an agent's question, or a run that is stuck: its own, or one a run it started asks. */
   reply(id: string, needId: string, r: Reply): RunSummary {
     const run = this.live(id);
-    run.reply(needId, r);
+    const kid = run.asks(needId) ? undefined : this.kidsOf(run).find((k) => k.summary.need?.id === needId);
+    (kid ?? run).reply(needId, r);
     return this.withSpend(run.summary);
   }
 
+  /** While it waits on a run it started and no agent of its own is at work, what the user says goes to that run. */
   async comment(id: string, text: string): Promise<RunSummary> {
     const run = this.live(id);
-    await run.comment(text);
+    const kids = run.steering ? [] : this.kidsOf(run);
+    if (!kids.length) await run.comment(text);
+    else {
+      for (const k of kids) await k.comment(text);
+      for (const k of kids) run.passedOn(text, k.summary.playbook);
+    }
     return this.withSpend(run.summary);
   }
 

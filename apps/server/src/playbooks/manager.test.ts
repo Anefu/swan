@@ -218,6 +218,22 @@ describe("runs", () => {
     expect(s.notes.filter((n) => /limits\.credits/.test(n))).toHaveLength(1);
   });
 
+  it("go on counting what a goal spent when it is started again for the same thing", async () => {
+    let m!: RunManager;
+    let run = "";
+    const s = await setup(async (r) => (m.recordUsage(m.get(run)!.summary.sessionId, 0.5, new Date().toISOString(), 4), { code: 0, stdout: r.line, stderr: "" }));
+    m = s.m;
+    await s.lib.save("p", "g", `export const meta = { name: "g", inputs: { t: "string" }, goal: { from: "t" } };\nawait run\`x\`;`);
+    const start = async (t: string) => {
+      run = (await m.start("p", "g", { t }, { kind: "hand", label: "you" })).id;
+      await ended(m, run);
+      return m.list({ all: true }).find((x) => x.id === run)!;
+    };
+    expect(await start("T-1")).toMatchObject({ creditsTotal: 4, usdTotal: 0.5 });
+    expect(await start("T-1")).toMatchObject({ creditsTotal: 8, usdTotal: 1, usdWeek: 1 }); // started again
+    expect(await start("T-2")).toMatchObject({ creditsTotal: 4, usdTotal: 0.5 }); // another goal
+  });
+
   it("run another playbook as a step, one level deep", async () => {
     const { lib, m } = await setup();
     await lib.save("p", "child", `export const meta = { name: "child", inputs: { n: "number" } };\nreturn inputs.n * 2;`);
@@ -227,6 +243,33 @@ describe("runs", () => {
     expect((await ended(m, r.id)).result).toBe(42);
     const d = await m.start("p", "deep", {}, { kind: "hand", label: "you" });
     expect((await ended(m, d.id)).statusDetail).toMatch(/one level deep/);
+  });
+
+  it("show what the playbook they run is doing and asking, and pass it comments, pause and resume", async () => {
+    const { lib, m } = await setup();
+    await lib.save("p", "helper", `export const meta = { name: "helper" };\nconst a = await ask("Ship it?", { options: ["Yes", "No"] });\nlet said;\nwhile (!(said = await comments()).length) await sleep("4h");\nreturn [a, said[0].text];`);
+    await lib.save("p", "lead", `export const meta = { name: "lead" };\nreturn (await playbook("helper", {})).value;`);
+    const r = await m.start("p", "lead", {}, { kind: "hand", label: "you" });
+    const parent = () => m.get(r.id)!.summary;
+    await vi.waitFor(() => expect(parent().need?.what).toBe("Ship it?"));
+    expect(parent().status).toBe("waiting");
+    expect(parent().statusDetail).toBe("helper: Ship it?");
+    const step = m.get(r.id)!.detail().iterations.flatMap((i) => i.steps).find((s) => s.kind === "playbook")!;
+    const kid = m.get(step.runId!)!;
+    expect(kid.summary.playbook).toBe("helper");
+    m.reply(r.id, parent().need!.id, { option: "Yes" });
+    await vi.waitFor(() => expect(kid.summary.status).toBe("sleeping"));
+    expect(parent().need).toBeUndefined();
+    expect(parent().status).toBe("running");
+    expect(parent().statusDetail).toBe("helper: sleeping");
+    m.control(r.id, "pause");
+    expect(kid.summary.status).toBe("paused");
+    m.control(r.id, "resume");
+    expect(kid.summary.status).toBe("sleeping");
+    await m.comment(r.id, "go ahead");
+    expect((await ended(m, r.id)).result).toEqual([{ option: "Yes" }, "go ahead"]);
+    const steps = (await m.detail(r.id)).iterations.flatMap((i) => i.steps);
+    expect(steps.some((s) => s.kind === "comment" && s.label === "You: go ahead · passed to helper")).toBe(true);
   });
 });
 

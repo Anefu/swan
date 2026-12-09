@@ -257,8 +257,14 @@ export type ToolCallStatus =
   | "denied"
   | "interrupted";
 
+/** Where a pasted text sits in a sent message (characters): the conversation shows it folded. */
+export interface PasteSpan {
+  at: number;
+  length: number;
+}
+
 export type ChatItem =
-  | { kind: "user"; id: string; ts: string; text: string; attachments?: AttachmentMeta[]; mentions?: Mention[]; trigger?: string } // trigger: the watcher or schedule that sent it
+  | { kind: "user"; id: string; ts: string; text: string; attachments?: AttachmentMeta[]; mentions?: Mention[]; pastes?: PasteSpan[]; trigger?: string } // trigger: the watcher or schedule that sent it
   | { kind: "assistant_text"; id: string; ts: string; text: string; streaming?: boolean }
   | { kind: "thinking"; id: string; ts: string; text: string; streaming?: boolean }
   | {
@@ -1110,6 +1116,7 @@ export interface RunStep {
   at: string;
   durationMs?: number;
   itemId?: string; // the host session's item (a command line, an agent card)
+  runId?: string; // playbook(): the run it started
 }
 
 export interface RunIteration {

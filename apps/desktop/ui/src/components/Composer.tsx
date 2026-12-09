@@ -4,7 +4,7 @@ import { api } from "../api";
 import { usePendingApprovals, useStore, type DraftAttachment } from "../store";
 import { isWorking, plural } from "../status";
 import { cls, fmtBytes, loadPref, savePref } from "../util";
-import { browse, isLongPaste, pasteLabel, remember, searchHistory, withPastes } from "../composer-text";
+import { browse, isLongPaste, pasteLabel, pasteSpans, remember, searchHistory, withPastes } from "../composer-text";
 import { composeMessage, type DraftQuote } from "../quote";
 import { IconArrowRight, IconArrowUp, IconFile, IconMessage, IconPaperclip, IconReply, IconStop, IconX } from "./icons";
 import { MOD, Spinner } from "./ui";
@@ -161,7 +161,7 @@ export function Composer({
   const quotes = state.quotes[persona.id] ?? [];
   const setQuotes = (q: DraftQuote[]) => actions.setQuotes(persona.id, q);
   // A comment on a diff with nothing written isn't sent, so on its own it is no message.
-  const sendable = quotes.filter((q) => !q.on || q.reply.trim());
+  const sendable = quotes.filter((q) => !q.on || q.reply.trim() || q.pastes?.length);
   const canSend = (!!text.trim() || ready.length > 0 || sendable.length > 0 || pastes.length > 0 || mentions.length > 0) && !uploading && !failed && !sending;
 
   // A quote added from the conversation gets the cursor in its reply box. A comment on a diff is
@@ -181,6 +181,8 @@ export function Composer({
     const raw = withPastes(typed, sentPastes.map((p) => p.text));
     const value = sentQuotes.length ? composeMessage(sentQuotes, raw) : raw.trim();
     const sentMentions = mentions;
+    // Where each paste landed, so the conversation shows it folded.
+    const spans = pasteSpans(value, [...sentQuotes.flatMap((q) => q.pastes ?? []), ...sentPastes.map((p) => p.text)]);
     if (sending || (!value && ready.length === 0 && sentMentions.length === 0)) return;
     if (blockReason) {
       actions.toast("info", `${blockReason}.`);
@@ -202,6 +204,7 @@ export function Composer({
       ready.map((a) => a.meta!.id),
       working ? mode : undefined,
       sentMentions,
+      spans,
     );
     setSending(false);
     if (ok) {
@@ -408,6 +411,7 @@ export function Composer({
                 key={q.id}
                 quote={q}
                 onReply={(reply) => setQuotes(quotes.map((x) => (x.id === q.id ? { ...x, reply } : x)))}
+                onPastes={(p) => setQuotes(quotes.map((x) => (x.id === q.id ? { ...x, pastes: p } : x)))}
                 onRemove={(moveFocus) => {
                   setQuotes(quotes.filter((x) => x.id !== q.id));
                   if (!moveFocus) return;
@@ -427,24 +431,17 @@ export function Composer({
               </li>
             ))}
             {pastes.map((p) => (
-              <li key={p.id} className="att-chip paste-chip" title={p.text.slice(0, 400)}>
-                <button
-                  type="button"
-                  className="paste-open"
-                  aria-label={`Pasted text, ${pasteLabel(p.text)}. Put it in the message box`}
-                  onClick={() => {
-                    setPastes(pastes.filter((x) => x.id !== p.id));
-                    setText(text ? `${text}\n${p.text}` : p.text);
-                    taRef.current?.focus();
-                  }}
-                >
-                  <span>Pasted text</span>
-                  <span className="small muted">{pasteLabel(p.text)}</span>
-                </button>
-                <button type="button" className="icon-btn sm" aria-label="Remove pasted text" onClick={() => setPastes(pastes.filter((x) => x.id !== p.id))}>
-                  <IconX size={12} />
-                </button>
-              </li>
+              <PasteChip
+                key={p.id}
+                text={p.text}
+                into="the message box"
+                onOpen={() => {
+                  setPastes(pastes.filter((x) => x.id !== p.id));
+                  setText(text ? `${text}\n${p.text}` : p.text);
+                  taRef.current?.focus();
+                }}
+                onRemove={() => setPastes(pastes.filter((x) => x.id !== p.id))}
+              />
             ))}
             {atts.map((a) => (
               <AttachmentChip key={a.key} a={a} onRemove={() => actions.removeAttachment(persona.id, a.key)} />
@@ -520,20 +517,39 @@ export function Composer({
   );
 }
 
-/** A passage quoted from the conversation, on one line, with its own reply box. */
+/** A long paste waiting to be sent, as a chip: open puts it back in its box. */
+function PasteChip({ text, into, onOpen, onRemove }: { text: string; into: string; onOpen: () => void; onRemove: () => void }) {
+  return (
+    <li className="att-chip paste-chip" title={text.slice(0, 400)}>
+      <button type="button" className="paste-open" aria-label={`Pasted text, ${pasteLabel(text)}. Put it in ${into}`} onClick={onOpen}>
+        <span>Pasted text</span>
+        <span className="small muted">{pasteLabel(text)}</span>
+      </button>
+      <button type="button" className="icon-btn sm" aria-label="Remove pasted text" onClick={onRemove}>
+        <IconX size={12} />
+      </button>
+    </li>
+  );
+}
+
+/** A passage quoted from the conversation, on one line, with its own reply box; a long paste into it waits as a chip. */
 function QuoteCard({
   quote,
   onReply,
+  onPastes,
   onRemove,
   onSend,
 }: {
   quote: DraftQuote;
   onReply: (reply: string) => void;
+  onPastes: (pastes: string[]) => void;
   onRemove: (moveFocus: boolean) => void;
   onSend: () => void;
 }) {
   const oneLine = quote.text.replace(/\s+/g, " ").trim();
   const where = quote.on?.label;
+  const pastes = quote.pastes ?? [];
+  const box = useRef<HTMLTextAreaElement>(null);
   return (
     <div className="quote-card">
       <div className="quote-head">
@@ -546,8 +562,15 @@ function QuoteCard({
         </button>
       </div>
       <textarea
+        ref={box}
         rows={1}
         value={quote.reply}
+        onPaste={(e) => {
+          const pasted = e.clipboardData.files.length ? "" : e.clipboardData.getData("text/plain");
+          if (!pasted || !isLongPaste(pasted)) return;
+          e.preventDefault();
+          onPastes([...pastes, pasted]);
+        }}
         aria-label={where ? `Your comment on ${where}` : `Your reply to “${oneLine.slice(0, 80)}”`}
         placeholder={where ? "Your comment…" : "Your reply to this…"}
         onChange={(e) => onReply(e.target.value)}
@@ -555,13 +578,30 @@ function QuoteCard({
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             onSend();
-          } else if (e.key === "Backspace" && !quote.reply) {
+          } else if (e.key === "Backspace" && !quote.reply && !pastes.length) {
             e.preventDefault();
             onRemove(true);
           }
         }}
         spellCheck
       />
+      {pastes.length > 0 && (
+        <ul className="att-chips quote-pastes" aria-label="Pasted into this reply">
+          {pastes.map((p, i) => (
+            <PasteChip
+              key={i}
+              text={p}
+              into="this reply"
+              onOpen={() => {
+                onPastes(pastes.filter((_, j) => j !== i));
+                onReply(quote.reply ? `${quote.reply}\n${p}` : p);
+                box.current?.focus();
+              }}
+              onRemove={() => onPastes(pastes.filter((_, j) => j !== i))}
+            />
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

@@ -46,7 +46,7 @@ import type {
   RuntimeStatus,
   SessionSummary,
   SkillSummary,
-  ToolSummary, PersonaOutsideChange, PlaybookSource, PlaybookSummary, RunDetail, RunSummary } from "@ph/shared";
+  ToolSummary, PersonaOutsideChange, PlaybookSource, PlaybookSummary, RunDetail, RunSummary, PasteSpan } from "@ph/shared";
 
 // Matches the un-substituted placeholder without spelling it out, so a server that
 // rewrites the placeholder in served files can never rewrite this check.
@@ -251,8 +251,8 @@ export const api = {
   earlierItems: (id: string, before: string) => request<{ items: ChatItem[]; earlier: number }>("GET", `/api/sessions/${enc(id)}/items?before=${enc(before)}`),
   sessionTools: (id: string) => request<ToolSummary[]>("GET", `/api/sessions/${enc(id)}/tools`),
   /** mode "next" waits for the running turn to end; "steer" (the default) is read before the next step. */
-  sendMessage: (id: string, text: string, attachments?: string[], mode?: "steer" | "next", mentions?: Mention[]) =>
-    request<Ok>("POST", `/api/sessions/${enc(id)}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(mode === "next" ? { mode } : {}), ...(mentions?.length ? { mentions } : {}) }),
+  sendMessage: (id: string, text: string, attachments?: string[], mode?: "steer" | "next", mentions?: Mention[], pastes?: PasteSpan[]) =>
+    request<Ok>("POST", `/api/sessions/${enc(id)}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(mode === "next" ? { mode } : {}), ...(mentions?.length ? { mentions } : {}), ...(pastes?.length ? { pastes } : {}) }),
   changes: (id: string, scope: ChangesScope) => request<TrackedChanges>("GET", `/api/sessions/${enc(id)}/changes?scope=${scope}`),
   keepChanges: (id: string, paths: string[], scope: ChangesScope, hunk?: number) => request<Ok>("POST", `/api/sessions/${enc(id)}/changes/keep`, { paths, scope, ...(hunk !== undefined ? { hunk } : {}) }),
   undoChanges: (id: string, files: { path: string; hash: string }[], scope: ChangesScope, hunk?: number) =>

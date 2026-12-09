@@ -26,7 +26,7 @@ import type {
   SaveResult,
   ServerEvent,
   SessionSummary,
-  SkillSummary, PlaybookSummary, RunSummary } from "@ph/shared";
+  SkillSummary, PlaybookSummary, RunSummary, PasteSpan } from "@ph/shared";
 import { RUN_LIVE } from "@ph/shared";
 import { api, ApiError, configureApi, probeToken, readToken, uploadAttachment, type ApiHealth, type ConnectionAction } from "./api";
 import { errorMessage, isMissingEndpoint, loadPref, newerRun, savePref } from "./util";
@@ -799,7 +799,7 @@ export interface Actions {
   refreshModels(): Promise<void>;
 
   /** mode "next" waits for the running turn to end (Tab); "steer" is read before the next step (Enter). */
-  sendMessage(sessionId: string, text: string, attachmentIds?: string[], mode?: "steer" | "next", mentions?: Mention[]): Promise<boolean>;
+  sendMessage(sessionId: string, text: string, attachmentIds?: string[], mode?: "steer" | "next", mentions?: Mention[], pastes?: PasteSpan[]): Promise<boolean>;
   addAttachments(personaId: string, files: File[]): void;
   removeAttachment(personaId: string, key: string): void;
   clearAttachments(personaId: string, keys: string[]): void;
@@ -1357,9 +1357,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refreshProviders,
       refreshModels,
 
-      sendMessage: async (sessionId, text, attachmentIds, mode, mentions) => {
+      sendMessage: async (sessionId, text, attachmentIds, mode, mentions, pastes) => {
         try {
-          await api.sendMessage(sessionId, text, attachmentIds, mode, mentions);
+          await api.sendMessage(sessionId, text, attachmentIds, mode, mentions, pastes);
           return true;
         } catch (e) {
           reportError(e, "Message not sent");

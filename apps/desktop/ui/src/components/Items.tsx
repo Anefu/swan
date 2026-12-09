@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AgentRun, ApprovalDecision, ChatItem, PersonaSummary } from "@ph/shared";
 import {
   AGENT_CONTROL_TOOLS,
@@ -22,6 +22,7 @@ import { IconChevronDown, IconChevronRight, IconEdit, IconFile, IconFork, IconRe
 import { EditMessage, RewindMenu } from "./Rewind";
 import { MentionChip } from "./Mentions";
 import { splitQuotes } from "../quote";
+import { isLongText, lineCount, pasteLabel, splitPastes } from "../composer-text";
 import { Markdown } from "./Markdown";
 import { CopyButton, Fold, Kbd, Spinner } from "./ui";
 import { useLiveOutput } from "../live-output";
@@ -127,13 +128,7 @@ function SentMessage({ item, sessionId }: { item: Extract<ChatItem, { kind: "use
             )}
             {item.text && (
               <div className="user-block">
-                {/^>( |$)/m.test(item.text)
-                  ? splitQuotes(item.text).map((p, i) => (
-                      <div key={i} className={p.quote ? "user-quote" : "user-reply"}>
-                        {p.text}
-                      </div>
-                    ))
-                  : item.text}
+                {splitPastes(item.text, item.pastes).map((p, i) => (p.paste ? <SentPaste key={i} text={p.text} /> : <FoldedText key={i} text={p.text} />))}
               </div>
             )}
           </>
@@ -1476,6 +1471,53 @@ function AskParentLines({ item }: { item: ToolItem }) {
           </div>
         </div>
       )}
+    </>
+  );
+}
+
+/** What was pasted into a sent message, folded to a chip that opens it in place. */
+function SentPaste({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="sent-paste-wrap">
+      <button type="button" className="sent-paste" aria-expanded={open} aria-controls={id} title={open ? undefined : text.slice(0, 400)} onClick={() => setOpen(!open)}>
+        <IconFile size={14} className="att-icon" />
+        <span>Pasted text</span>
+        <span className="small muted">{pasteLabel(text)}</span>
+        <IconChevronDown size={13} className={cls("sent-paste-chev", open && "is-open")} />
+      </button>
+      {open && (
+        <div className="sent-paste-text" id={id}>
+          {text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Text of a sent message, with its quotes; a long one shows its first lines and "Show all". */
+function FoldedText({ text }: { text: string }) {
+  const long = isLongText(text);
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const body = /^>( |$)/m.test(text)
+    ? splitQuotes(text).map((p, i) => (
+        <div key={i} className={p.quote ? "user-quote" : "user-reply"}>
+          {p.text}
+        </div>
+      ))
+    : text;
+  if (!long) return <>{body}</>;
+  return (
+    <>
+      <div className={cls("user-fold", !open && "is-folded")} id={id}>
+        {body}
+      </div>
+      <button type="button" className="show-all" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        {open ? "Show less" : `Show all · ${lineCount(text)} lines`}
+        <IconChevronDown size={13} className={cls("sent-paste-chev", open && "is-open")} />
+      </button>
     </>
   );
 }

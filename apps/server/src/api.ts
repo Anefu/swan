@@ -5,7 +5,7 @@ import path from "node:path";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import type { AttachmentMeta, ApprovalBody, ChangesScope, ChatItem, LiveOutput, Mention, SessionSummary, UndoResult, ClientMessage, CredentialUpsert, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
+import type { AttachmentMeta, ApprovalBody, PasteSpan, ChangesScope, ChatItem, LiveOutput, Mention, SessionSummary, UndoResult, ClientMessage, CredentialUpsert, FileEntry, MemoryType, PersonaConfigView, PersonaImportChoices, ServerEvent, TrackStatus } from "@ph/shared";
 import type { AttachmentStore } from "./attachments.js";
 import type { ConnectionManager } from "./connections/manager.js";
 import { dismissMigrationNote, readMigrationNote } from "./connections/migrate.js";
@@ -62,6 +62,15 @@ export interface ApiDeps {
 }
 
 /** Mentions sent with a message, checked: a few kinds, short labels. */
+/** The pasted parts of a message: at most 20 spans of whole characters. */
+function pastesOf(v: unknown): PasteSpan[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 20).flatMap((p): PasteSpan[] => {
+    const { at, length } = (p ?? {}) as Record<string, unknown>;
+    return Number.isInteger(at) && Number.isInteger(length) && (at as number) >= 0 && (length as number) > 0 ? [{ at: at as number, length: length as number }] : [];
+  });
+}
+
 function mentionsOf(v: unknown): Mention[] {
   if (!Array.isArray(v)) return [];
   return v.slice(0, 20).flatMap((m): Mention[] => {
@@ -744,10 +753,10 @@ export async function startApi(d: ApiDeps, hub: Hub) {
       .header("cache-control", "private, max-age=3600")
       .send(data);
   });
-  app.post("/api/sessions/:id/messages", async (req: FastifyRequest<{ Params: { id: string }; Body: { text: string; attachments?: string[]; mode?: string; mentions?: unknown } }>) => {
+  app.post("/api/sessions/:id/messages", async (req: FastifyRequest<{ Params: { id: string }; Body: { text: string; attachments?: string[]; mode?: string; mentions?: unknown; pastes?: unknown } }>) => {
     const mode = req.body?.mode ?? "steer";
     if (mode !== "steer" && mode !== "next") throw new HttpError(400, "mode must be steer or next");
-    await session(req.params.id).sendMessage(String(req.body?.text ?? ""), Array.isArray(req.body?.attachments) ? req.body.attachments.map(String) : [], mode, mentionsOf(req.body?.mentions));
+    await session(req.params.id).sendMessage(String(req.body?.text ?? ""), Array.isArray(req.body?.attachments) ? req.body.attachments.map(String) : [], mode, mentionsOf(req.body?.mentions), pastesOf(req.body?.pastes));
     return { ok: true };
   });
   app.patch("/api/sessions/:id/queue/:qid", async (req: FastifyRequest<{ Params: { id: string; qid: string }; Body: { text?: unknown } }>) => {

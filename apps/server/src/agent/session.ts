@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { DiffSummary, ApprovalBody, ChatItem, LiveOutput, Mention, RewindInfo, RewindMode, RewindResult, Checkpoint, Effort, FolderMount, MemoryRecord, ModelChoice, PendingApproval, ServerEvent, SessionStatus, SessionSummary, SlashCommand, ToolCallStatus, ToolSummary } from "@ph/shared";
-import type { AttachmentMeta, QueuedMessage } from "@ph/shared";
+import type { AttachmentMeta, PasteSpan, QueuedMessage } from "@ph/shared";
 import type { AttachmentStore } from "../attachments.js";
 import type { MemoryStore } from "../memory.js";
 import type { PersonaStore } from "../personas.js";
@@ -417,7 +417,7 @@ export class Session {
   private restarting: Promise<void> | null = null;
   // A user message sent while the agent works has an id: it shows as pending (and can be edited or
   // removed) until it is read, and its transcript item is added then.
-  private queue: { text: string | ContentBlockParam[]; id?: string; itemId?: string; mentions?: Mention[]; display?: string; mode?: QueuedMessage["mode"]; files?: { meta: AttachmentMeta; data: Buffer }[]; fromAgent?: boolean; trigger?: string; delivered?: boolean; hops?: number }[] = [];
+  private queue: { text: string | ContentBlockParam[]; id?: string; itemId?: string; mentions?: Mention[]; pastes?: PasteSpan[]; display?: string; mode?: QueuedMessage["mode"]; files?: { meta: AttachmentMeta; data: Buffer }[]; fromAgent?: boolean; trigger?: string; delivered?: boolean; hops?: number }[] = [];
   private unattended = false; // the turn running was started by a watcher, a schedule or another conversation
   private deliveredTurn = false; // the turn running was started by another conversation
   private turnHops = 0; // sends in the chain that started the running turn
@@ -1430,8 +1430,11 @@ export class Session {
     ];
   }
 
-  async sendMessage(text: string, attachmentIds: string[] = [], mode: QueuedMessage["mode"] = "steer", mentions: Mention[] = []) {
+  async sendMessage(text: string, attachmentIds: string[] = [], mode: QueuedMessage["mode"] = "steer", mentions: Mention[] = [], pasted: PasteSpan[] = []) {
     const trimmed = text.trim();
+    // Spans count in the text as sent; what trim() took off the start moves them.
+    const lead = text.length - text.trimStart().length;
+    const pastes = pasted.map((p) => ({ at: p.at - lead, length: p.length })).filter((p) => p.at >= 0 && p.at + p.length <= trimmed.length);
     if (!trimmed && !attachmentIds.length) throw new Error("empty message");
     if (trimmed.startsWith("/") && !attachmentIds.length) return this.command(trimmed);
     if (attachmentIds.length > 20) throw new Error("at most 20 attachments per message");
@@ -1439,13 +1442,13 @@ export class Session {
     // A message while a question waits is the answer: otherwise it would queue behind the question.
     const asked = [...this.approvals.values()].find((a) => a.info.name === ASK_USER);
     if (asked && !files.length) {
-      this.addItem({ kind: "user", id: randomId("it_", 6), ts: nowIso(), text: trimmed });
+      this.addItem({ kind: "user", id: randomId("it_", 6), ts: nowIso(), text: trimmed, ...(pastes.length ? { pastes } : {}) });
       asked.resolve({ decision: "allow", answer: { selected: [], other: trimmed } });
       return;
     }
     const resolved = mentions.length ? await resolveMentions(mentions, this.deps.personas.get(this.personaId)?.folders ?? []) : null;
     const content = Session.messageContent(trimmed, files);
-    this.enqueue(trimmed, resolved ? withMentions(content, resolved) : content, files, mode, mentions);
+    this.enqueue(trimmed, resolved ? withMentions(content, resolved) : content, files, mode, mentions, pastes);
   }
 
   /** Images reach the model as images and PDFs as documents; every file is also in the sandbox. */
@@ -1467,7 +1470,7 @@ export class Session {
     const trimmed = text.trim();
     if (!q) return false;
     if (!trimmed && !q.files?.length) throw new Error("empty message: remove it instead");
-    Object.assign(q, { display: trimmed, text: Session.messageContent(trimmed, q.files ?? []) });
+    Object.assign(q, { display: trimmed, text: Session.messageContent(trimmed, q.files ?? []), pastes: undefined }); // edited: the spans no longer fit
     this.touch();
     return true;
   }
@@ -1484,7 +1487,7 @@ export class Session {
   private showQueued(q: (typeof this.queue)[number]): string | undefined {
     if (!q.id) return q.itemId;
     const id = randomId("it_", 6);
-    this.addItem({ kind: "user", id, ts: nowIso(), text: q.display ?? "", ...(q.files?.length ? { attachments: q.files.map((f) => f.meta) } : {}), ...(q.mentions?.length ? { mentions: q.mentions } : {}) });
+    this.addItem({ kind: "user", id, ts: nowIso(), text: q.display ?? "", ...(q.files?.length ? { attachments: q.files.map((f) => f.meta) } : {}), ...(q.mentions?.length ? { mentions: q.mentions } : {}), ...(q.pastes?.length ? { pastes: q.pastes } : {}) });
     return id;
   }
 
@@ -1716,17 +1719,17 @@ export class Session {
     return this.deps.runtime.exec(this.container, argv, { timeoutMs });
   }
 
-  private enqueue(display: string, content: string | ContentBlockParam[], files?: { meta: AttachmentMeta; data: Buffer }[], mode: QueuedMessage["mode"] = "steer", mentions?: Mention[]) {
+  private enqueue(display: string, content: string | ContentBlockParam[], files?: { meta: AttachmentMeta; data: Buffer }[], mode: QueuedMessage["mode"] = "steer", mentions?: Mention[], pastes?: PasteSpan[]) {
     this.unattended = false; // someone is here now
     this.attended = true;
     this.stopWhenDone = this.deleteWhenDone = false;
     if (this.summary.archived) this.setArchived(false);
     if (this.summary.title === "New conversation" || this.summary.title === "New session")
       this.summary = { ...this.summary, title: display.replace(/\s+/g, " ").slice(0, 60) };
-    if (this.loopRunning) this.queue.push({ text: content, id: randomId("q_", 6), display, mode, files, mentions });
+    if (this.loopRunning) this.queue.push({ text: content, id: randomId("q_", 6), display, mode, files, mentions, pastes });
     else {
       const itemId = randomId("it_", 6);
-      this.addItem({ kind: "user", id: itemId, ts: nowIso(), text: display, ...(files?.length ? { attachments: files.map((f) => f.meta) } : {}), ...(mentions?.length ? { mentions } : {}) });
+      this.addItem({ kind: "user", id: itemId, ts: nowIso(), text: display, ...(files?.length ? { attachments: files.map((f) => f.meta) } : {}), ...(mentions?.length ? { mentions } : {}), ...(pastes?.length ? { pastes } : {}) });
       this.queue.push({ text: content, files, itemId });
     }
     this.touch();

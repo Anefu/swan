@@ -1,13 +1,40 @@
 import { describe, expect, it } from "vitest";
-import { browse, isLongPaste, pasteLabel, remember, searchHistory, withPastes } from "./composer-text";
+import { browse, isLongPaste, isLongText, pasteLabel, pasteSpans, remember, searchHistory, splitPastes, withPastes } from "./composer-text";
+import { composeMessage } from "./quote";
 import { tokenize } from "./highlight";
 
 describe("long pastes", () => {
-  it("become a chip from 40 lines or 4,000 characters", () => {
-    expect(isLongPaste("a\n".repeat(39))).toBe(false);
-    expect(isLongPaste("a\n".repeat(40))).toBe(true);
-    expect(isLongPaste("x".repeat(3999))).toBe(false);
-    expect(isLongPaste("x".repeat(4000))).toBe(true);
+  it("become a chip from 12 lines or 1,200 characters", () => {
+    expect(isLongPaste("a\n".repeat(11))).toBe(false);
+    expect(isLongPaste("a\n".repeat(12))).toBe(true);
+    expect(isLongPaste("x".repeat(1199))).toBe(false);
+    expect(isLongPaste("x".repeat(1200))).toBe(true);
+  });
+
+  it("are found where they landed in the message, in a quote's reply or after the text", () => {
+    const log = "step 1 ok\nstep 2 ok\n";
+    const diff = "  - a\n  + b";
+    const value = composeMessage([{ id: "q", text: "the key", reply: "Here's the diff:", pastes: [diff] }], withPastes("And the log?", [log]));
+    const spans = pasteSpans(value, [diff, log]);
+    expect(spans.map((s) => value.slice(s.at, s.at + s.length))).toEqual(["  - a\n  + b", "step 1 ok\nstep 2 ok"]);
+    expect(splitPastes(value, spans)).toEqual([
+      { paste: false, text: "> the key\n\nHere's the diff:" },
+      { paste: true, text: "  - a\n  + b" },
+      { paste: false, text: "And the log?" },
+      { paste: true, text: "step 1 ok\nstep 2 ok" },
+    ]);
+  });
+
+  it("leave a message without spans, or with spans that don't fit, whole", () => {
+    expect(splitPastes("hi")).toEqual([{ paste: false, text: "hi" }]);
+    expect(splitPastes("hi", [{ at: 1, length: 9 }])).toEqual([{ paste: false, text: "hi" }]);
+  });
+
+  it("fold a sent message's text from 7 lines or 701 characters", () => {
+    expect(isLongText("a\n".repeat(5) + "a")).toBe(false);
+    expect(isLongText("a\n".repeat(6) + "a")).toBe(true);
+    expect(isLongText("x".repeat(700))).toBe(false);
+    expect(isLongText("x".repeat(701))).toBe(true);
   });
 
   it("are labelled by lines, or characters for one long line", () => {

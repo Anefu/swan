@@ -153,3 +153,14 @@ it("gives a client the latest page of events, from the start of a turn, and earl
   expect(before.earlier + before.items.length).toBe(last.earlier);
   for (const c of m.list("p")) await m.remove(c.id, true);
 });
+
+it("keeps where pastes are in a sent message, moved by what trim() took off", async () => {
+  const { open, send } = setup();
+  const s = open();
+  await s.sendMessage("  look:\n\nlong log", [], "steer", [], [{ at: 9, length: 8 }, { at: 40, length: 3 }]);
+  for (let i = 0; (s as unknown as { loopRunning: boolean }).loopRunning && i < 400; i++) await new Promise((r) => setTimeout(r, 5));
+  const item = x(s).items.find((it) => it.kind === "user") as { text: string; pastes?: { at: number; length: number }[] };
+  expect(item.pastes).toEqual([{ at: 7, length: 8 }]);
+  expect(item.text.slice(7, 15)).toBe("long log");
+  void send;
+});

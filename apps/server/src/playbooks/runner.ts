@@ -264,6 +264,8 @@ export class PlaybookRun {
   private steer: ((text: string) => boolean) | null = null; // the agent at work
   private given = new Map<string, Reply[]>(); // answers from before a restart, by question: not asked twice
   private children = new Map<string, string>(); // runs it was waiting for when it started again from the top
+  private kids = new Map<string, string>(); // playbook() runs it waits on now: id → name
+  private kidNeeds = new Map<string, RunNeed>(); // what those runs wait for the user with, by run
   private claimed = false; // this pass of the body has called nextStage()
   private checkStarted = 0;
   private busyAgents = new Set<string>(); // named agents at work
@@ -288,6 +290,54 @@ export class PlaybookRun {
 
   get live() {
     return ["queued", "running", "sleeping", "waiting", "paused"].includes(this.summary.status);
+  }
+
+  /** An agent of its own is at work and hears comments. */
+  get steering() {
+    return !!this.steer;
+  }
+
+  /** The playbook() runs it is waiting on. */
+  get waitingOnRuns(): string[] {
+    return [...this.kids.keys()];
+  }
+
+  /** Whether it waits for this answer itself (not through a run it started). */
+  asks(needId: string) {
+    return this.replies.has(needId);
+  }
+
+  /**
+   * A run it started with playbook() changed: its page shows what that run is doing, and what it
+   * asks the user, since the run it started isn't listed on its own.
+   */
+  childChanged(c: RunSummary) {
+    const name = this.kids.get(c.id);
+    if (!name || !this.live) return;
+    const before = this.kidNeeds.get(c.id);
+    if (c.need && c.need.kind !== "paused") this.kidNeeds.set(c.id, c.need);
+    else this.kidNeeds.delete(c.id);
+    const asking = this.kidNeeds.get(c.id);
+    if (before && before.id !== asking?.id) this.needs = this.needs.filter((n) => n.id !== before.id);
+    if (asking && !this.needs.some((n) => n.id === asking.id)) this.needs.push(asking);
+    const detail = asking ? `${name}: ${oneLine(asking.what, 100)}` : `${name}: ${c.statusDetail ? oneLine(c.statusDetail, 100) : c.status === "sleeping" ? "sleeping" : c.status}`;
+    const status = this.resumeGate ? "paused" : this.needs.length ? "waiting" : this.summary.status === "waiting" ? "running" : this.summary.status;
+    this.showNeed({ status, statusDetail: detail, waitingOn: c.waitingOn });
+  }
+
+  /** A comment that went to the run it started (playbook()): this run's page shows it too. */
+  passedOn(text: string, to: string) {
+    const said = text.trim();
+    this.addStep("comment", `You: ${oneLine(said, 240)} · passed to ${to}`, said.length > 240 ? said : undefined, "done");
+  }
+
+  private forgetKid(id: string) {
+    this.kids.delete(id);
+    const n = this.kidNeeds.get(id);
+    this.kidNeeds.delete(id);
+    if (n) this.needs = this.needs.filter((x) => x.id !== n.id);
+    if (!this.live) return;
+    this.showNeed({ ...(this.resumeGate ? {} : { status: this.needs.length ? "waiting" : "running" }), statusDetail: undefined, waitingOn: undefined });
   }
 
   /** A command or an agent is at work (another part of the body may be waiting meanwhile). */
@@ -701,7 +751,8 @@ export class PlaybookRun {
   approvalsChanged(list: PendingApproval[]) {
     if (!this.live) return;
     const ids = new Set(list.map((a) => a.toolUseId));
-    for (const n of this.needs.filter((x) => x.kind === "approval" && !ids.has(x.id))) this.unneed(n.id);
+    const theirs = new Set([...this.kidNeeds.values()].map((n) => n.id)); // a card in the session of a run it started
+    for (const n of this.needs.filter((x) => x.kind === "approval" && !ids.has(x.id) && !theirs.has(x.id))) this.unneed(n.id);
     for (const a of list) if (!this.needs.some((n) => n.id === a.toolUseId)) this.needs.push({ id: a.toolUseId, kind: "approval", what: a.inputPreview || a.name, tool: a.name, since: a.since });
     this.showNeed();
   }
@@ -1506,11 +1557,18 @@ export class PlaybookRun {
     dl.signal.addEventListener("abort", () => !pass.aborted && stop.abort(), { once: true });
     const left = new Promise<never>((_res, rej) => pass.addEventListener("abort", () => rej(new HostError("StopError", "The run was stopped.")), { once: true }));
     left.catch(() => {});
+    const watch = (id: string) => {
+      this.kids.set(id, a.name);
+      if (step.runId !== id) this.endStep(step, step.status, undefined, { runId: id });
+    };
+    if (entry.ref) watch(entry.ref);
+    this.set({ statusDetail: `Running playbook ${a.name}`, waitingOn: undefined });
     try {
       const r = await Promise.race([left, this.env.playbook(a.name, a.inputs ?? {}, stop.signal, {
         ...(entry.ref ? { id: entry.ref } : {}),
         started: async (id) => {
           entry.ref = id;
+          watch(id);
           await this.files.appendRecord(entry);
         },
       })]);
@@ -1522,6 +1580,7 @@ export class PlaybookRun {
       return this.settle(entry, { value: r.value ?? null, reason: r.reason ?? "" });
     } finally {
       dl.clear();
+      if (entry.ref) this.forgetKid(entry.ref);
     }
   }
 }

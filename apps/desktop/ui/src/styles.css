@@ -1697,8 +1697,12 @@ button.line:hover .line-live {
   display: block;
   width: 100%;
   min-height: 28px;
+  max-height: calc(4 * 1.4em + 8px); /* about 4 lines, then it scrolls: quotes don't push the conversation away */
   padding: 4px 0 4px 22px;
   font-size: 15px;
+}
+.quote-card .quote-pastes {
+  padding: 0 0 6px 22px;
 }
 /* The Reply button over text selected in the conversation. */
 .quote-btn {
@@ -1717,6 +1721,70 @@ button.line:hover .line-live {
 }
 .quote-btn:hover {
   background: var(--hover);
+}
+/* A paste in a sent message, folded to a chip that opens it in place. */
+.sent-paste-wrap + .sent-paste-wrap,
+.sent-paste-wrap {
+  margin: 6px 0 2px;
+}
+.sent-paste-wrap:first-child {
+  margin-top: 2px;
+}
+.sent-paste {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 10px;
+  background: var(--sunken);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.sent-paste:hover {
+  background: var(--hover);
+}
+.sent-paste-chev {
+  color: var(--ink-2);
+  transition: transform 0.12s;
+}
+.sent-paste-chev.is-open {
+  transform: rotate(180deg);
+}
+.sent-paste-text {
+  margin-top: 6px;
+  max-height: 360px;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--sunken);
+  border-radius: var(--r-sm);
+  font-size: 13.5px;
+}
+/* A long message shows its first lines, fading, and "Show all". */
+.user-fold.is-folded {
+  max-height: calc(4 * 1.5em);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 60%, transparent);
+  mask-image: linear-gradient(#000 60%, transparent);
+}
+.show-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.show-all:hover {
+  color: var(--ink);
 }
 /* Quoted passages in a sent message. */
 .user-quote {
@@ -1746,7 +1814,7 @@ button.line:hover .line-live {
   field-sizing: content; /* grows with its text, without measuring the page on every key */
   min-width: 0;
   min-height: 36px;
-  max-height: min(260px, 30vh); /* a short window keeps room for the conversation */
+  max-height: min(calc(8 * 1.4em + 18px), 30vh); /* about 8 lines; a short window keeps room for the conversation */
   padding: 9px 0;
   background: transparent;
   border: none;
@@ -4845,6 +4913,9 @@ html[data-highlight="off"] .md .tok {
 .stage-panel {
   order: 3;
   flex-basis: 100%;
+  /* A flex item: without these it grows to its longest line (a command, a prompt) instead of the page. */
+  min-width: 0;
+  max-width: 100%;
   margin-top: 4px;
   padding: 10px 14px 6px;
   border: 1px solid var(--line-soft);
@@ -4937,6 +5008,7 @@ html[data-highlight="off"] .md .tok {
 .goal-stage-form {
   order: 3;
   flex-basis: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
